@@ -35,6 +35,10 @@ public final class WatchLinkModule extends XposedModule {
     private volatile AlarmObserverInstaller currentInstaller;
     private volatile HealthDaemonLiveBridge daemonLiveBridge;
     private volatile HealthPurificationBridge purificationBridge;
+    private volatile HealthSyncBridge healthSyncBridge;
+    private volatile HealthSyncWatchIdentity healthSyncWatchIdentity;
+    private volatile OHealthUiBridge oHealthUiBridge;
+    private volatile OHealthHrvBridge oHealthHrvBridge;
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
@@ -44,6 +48,22 @@ public final class WatchLinkModule extends XposedModule {
 
     @Override public void onPackageReady(PackageReadyParam param) {
         if (Build.VERSION.SDK_INT < 34 || processName == null || !param.isFirstPackage()) return;
+        if ("com.heytap.health".equals(param.getPackageName())) {
+            if (!"com.heytap.health:SportDaemonService".equals(processName) && !"com.heytap.health".equals(processName)) return;
+            ApplicationInfo owner=getModuleApplicationInfo();
+            if(owner==null||owner.uid<0||!BuildConfig.APPLICATION_ID.equals(owner.packageName)) return;
+            if (!scheduled.compareAndSet(false, true)) return;
+            hostLoader = param.getClassLoader();
+            hostSources = extractSources(param.getApplicationInfo());
+            Consumer<Application> start = app -> {
+                Context ctx = app != null ? app.getApplicationContext() : currentHostApplication();
+                if (ctx != null) { hostContext = ctx; launchHealthSync(hostLoader, ctx); }
+            };
+            bootstrapHandle = HostApplicationReady.observe(this, param.getPackageName(),
+                    param.getApplicationInfo().className, hostLoader, start);
+            if (bootstrapHandle == null) start.accept(null);
+            return;
+        }
         TargetProfile profile = TargetProfile.fromPackage(param.getPackageName());
         if (profile == null) return;
 
@@ -138,6 +158,9 @@ public final class WatchLinkModule extends XposedModule {
 
     @Override public boolean onHotReloading(HotReloadingParam param) {
         if (Build.VERSION.SDK_INT < 34) return false;
+        if (healthSyncBridge != null && healthSyncBridge.busy()) {
+            ProbeLog.info("MODULE_HOT_RELOAD_DEFERRED source=HEALTH_SYNC"); return false;
+        }
         AlarmObserverInstaller installer = currentInstaller;
         if ((purificationBridge != null && purificationBridge.busy())
                 || (earlyHostCapture != null && earlyHostCapture.busy())
@@ -152,6 +175,10 @@ public final class WatchLinkModule extends XposedModule {
             purification.close();
         }
         ProbeLog.info("MODULE_HOT_RELOADING" + (activeProfile != null ? " source=" + activeProfile : ""));
+        if (healthSyncBridge != null) { healthSyncBridge.close(); healthSyncBridge = null; }
+        if (oHealthHrvBridge != null) { oHealthHrvBridge.close(); oHealthHrvBridge = null; }
+        if (oHealthUiBridge != null) { oHealthUiBridge.close(); oHealthUiBridge = null; }
+        if (healthSyncWatchIdentity != null) { healthSyncWatchIdentity.close(); healthSyncWatchIdentity = null; }
         XposedInterface.HookHandle boot = bootstrapHandle;
         bootstrapHandle = null;
         if (boot != null) {
@@ -226,6 +253,12 @@ public final class WatchLinkModule extends XposedModule {
             savedSources = extractSources(savedContext.getApplicationInfo());
         }
         if (savedLoader == null) return;
+        if ("com.heytap.health".equals(pkg) && ("com.heytap.health:SportDaemonService".equals(processName) || "com.heytap.health".equals(processName))) {
+            hostContext = savedContext; hostLoader = savedLoader; hostSources = savedSources;
+            scheduled.set(true);
+            if (hostContext != null) launchHealthSync(hostLoader, hostContext);
+            return;
+        }
 
         TargetProfile profile = TargetProfile.fromPackage(pkg);
         if (profile == null) return;
@@ -290,7 +323,13 @@ public final class WatchLinkModule extends XposedModule {
         currentInstaller = installer;
         Thread worker = new Thread(() -> {
             try {
-                installer.installReminder(sources, readyContext, ctx -> hostContext = ctx);
+                installer.installReminder(sources, readyContext, ctx -> {
+                    hostContext = ctx;
+                    if(profile==TargetProfile.HEALTH && profile.isReminderProcess(processName) && healthSyncWatchIdentity==null) {
+                        HealthSyncWatchIdentity identity=new HealthSyncWatchIdentity(ctx,loader);
+                        healthSyncWatchIdentity=identity; identity.install();
+                    }
+                });
             } catch (RuntimeException | LinkageError error) {
                 ProbeLog.failure("ALARM_INSTALL_WORKER_FAILED", error);
             }
@@ -310,11 +349,26 @@ public final class WatchLinkModule extends XposedModule {
 
     @RequiresApi(34)
     private void launchDaemonBridge(ClassLoader loader, Context ctx, String threadName) {
+        launchHealthSync(loader, ctx);
         HealthDaemonLiveBridge bridge = new HealthDaemonLiveBridge(this, loader, ctx, openRemotePreferences());
         daemonLiveBridge = bridge;
         Thread worker = new Thread(bridge::install, threadName);
         worker.setDaemon(true);
         worker.start();
+    }
+
+    private void launchHealthSync(ClassLoader loader, Context ctx) {
+        if("com.heytap.health".equals(ctx.getPackageName())) {
+            OHealthHrvBridge hrv=new OHealthHrvBridge(this,loader,ctx,openRemotePreferences()); oHealthHrvBridge=hrv;
+            new Thread(()->hrv.install("com.heytap.health".equals(processName)),"WatchLink-hrv-ui").start();
+        }
+        if ("com.heytap.health".equals(processName)) {
+            OHealthUiBridge ui=new OHealthUiBridge(this,loader,ctx,openRemotePreferences()); oHealthUiBridge=ui;
+            new Thread(ui::install,"WatchLink-health-ui").start(); return;
+        }
+        HealthSyncBridge bridge = new HealthSyncBridge(this, ctx, loader, openRemotePreferences());
+        healthSyncBridge = bridge;
+        bridge.install();
     }
 
     private static String[] extractSources(ApplicationInfo info) {

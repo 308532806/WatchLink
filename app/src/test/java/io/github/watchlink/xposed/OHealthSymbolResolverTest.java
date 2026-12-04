@@ -1,0 +1,13 @@
+package io.github.watchlink.xposed;
+import org.junit.Test;
+import org.junit.Assume;
+import static org.junit.Assert.*;
+public class OHealthSymbolResolverTest {
+    @Test public void optionalInstalledApkContractsResolveUniquely() throws Exception {
+        String apk=System.getenv("WATCHLINK_OHEALTH_APK"); Assume.assumeTrue(apk!=null);
+        var symbols=OHealthSymbolResolver.resolve(null,apk);
+        assertEquals(5,symbols.size());
+        assertTrue(symbols.containsKey("WristTemperatureCard"));
+        assertTrue(symbols.containsKey("HrvRepository"));
+    }
+}

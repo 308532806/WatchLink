@@ -1,0 +1,30 @@
+package io.github.watchlink.healthsync;
+
+import java.time.ZoneId;
+
+/** Numeric, normalized data only. Identifiers are scoped hashes, never account names or MACs. */
+public record SyncRecord(int kind, long start, long end, long value, long distance,
+                         long calories, int mode, String zone) {
+    public static final int ACTIVITY = 1, HEART = 2, OXYGEN = 3, STRESS = 4, SLEEP = 5, BREATH = 6, SLEEP_WINDOW = 7, HRV = 8, WRIST = 11;
+    public SyncRecord {
+        if (kind < ACTIVITY || (kind > HRV && kind != WRIST) || start <= 0 || end <= start
+                || end - start > 2L * 86400000 || zone == null || zone.length() > 80)
+            throw new IllegalArgumentException("INVALID_RECORD");
+        ZoneId.of(zone);
+        boolean valid = switch (kind) {
+            case ACTIVITY -> value >= 0 && value <= 200000 && distance >= 0 && distance <= 1000000
+                    && calories >= 0 && calories <= 100000000;
+            case HEART -> value > 0 && value <= 250 && (mode == 0 || mode == 3 || mode == 6);
+            case OXYGEN -> value > 0 && value <= 100 && (mode == 10 || mode == 3);
+            case STRESS -> value > 0 && value <= 100 && (mode == 0 || mode == 1);
+            case SLEEP -> value >= 2 && value <= 6;
+            case BREATH -> value >= 60 && value <= 500;
+            case WRIST -> value>=2000&&value<=4200&&mode==0;
+            case HRV -> value > 0 && value <= 200 && mode == 0;
+            case SLEEP_WINDOW -> value == 0 && end-start <= 86400000;
+            default -> false;
+        };
+        if (!valid) throw new IllegalArgumentException("INVALID_METRIC");
+    }
+    @Override public String toString() { return "SyncRecord(kind=" + kind + ")"; }
+}

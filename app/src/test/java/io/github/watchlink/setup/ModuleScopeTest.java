@@ -143,15 +143,16 @@ public class ModuleScopeTest {
         String wireless = TargetProfile.WIRELESS_SETTINGS.packageName;
         String ums = TargetProfile.UMS.packageName;
         String myDevices = TargetProfile.MY_DEVICES.packageName;
-        assertEquals(Set.of(clock, calendar, health, wireless, ums, myDevices), Set.copyOf(declared));
+        String ohealth = "com.heytap.health";
+        assertEquals(Set.of(clock, calendar, health, wireless, ums, myDevices, ohealth), Set.copyOf(declared));
         assertFalse(declared.contains("com.android.systemui"));
         assertEquals(List.of(clock, health), ModuleScope.missingFrom(List.of()));
         assertEquals(List.of(clock), ModuleScope.missingFrom(List.of(health)));
         assertEquals(List.of(health), ModuleScope.missingFrom(List.of(clock)));
         assertTrue(ModuleScope.missingFrom(List.of(clock, health)).isEmpty());
-        assertEquals(List.of(calendar, wireless, ums, myDevices),
+        assertEquals(List.of(calendar, wireless, ums, myDevices, ohealth),
                 ModuleScope.missingPackages(ModuleScope.OPTIONAL_PACKAGES, List.of(clock, health)));
         assertTrue(ModuleScope.missingPackages(ModuleScope.OPTIONAL_PACKAGES,
-                List.of(clock, health, calendar, wireless, ums, myDevices)).isEmpty());
+                List.of(clock, health, calendar, wireless, ums, myDevices, ohealth)).isEmpty());
     }
 }

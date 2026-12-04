@@ -1,0 +1,274 @@
+package io.github.watchlink.healthsync;
+
+import android.content.Context;
+import android.database.Cursor;
+import org.json.JSONObject;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+/** Worker-only adapter for Health 17.0.10.330. Uses the signed-in user's current watch. */
+public final class HuaweiHealthReader {
+    private final Context app;
+    private final ClassLoader loader;
+    private final HostDatabase db;
+    public HuaweiHealthReader(Context app, ClassLoader loader) throws Exception {
+        if(app.getPackageManager().getPackageInfo(HealthSyncConfig.HUAWEI,0).getLongVersionCode()!=1700010330L)
+            throw new IllegalStateException("HUAWEI_VERSION_UNVERIFIED");
+        this.app = app; this.loader = loader; db = HostDatabase.huawei(loader);
+    }
+    private String account() throws Exception {
+        Class<?> type = Class.forName("com.huawei.login.ui.login.LoginInit", false, loader);
+        Object login = type.getMethod("getInstance", Context.class).invoke(null, app);
+        if (!Boolean.TRUE.equals(HostDatabase.call(login, "getIsLogined")))
+            throw new IllegalStateException("HUAWEI_LOGIN_REQUIRED");
+        String id = (String) HostDatabase.call(login, "getUsetId");
+        if (id == null || id.isBlank()) throw new IllegalStateException("HUAWEI_LOGIN_REQUIRED");
+        return id;
+    }
+    public SyncBatch read(String mac, int mask) throws Exception {
+        if (mac == null || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))
+            throw new IllegalStateException("ACTIVE_WATCH_UNAVAILABLE");
+        String account = account();
+        long user;
+        try (Cursor c = db.query("SELECT _id FROM hihealth_user WHERE huid=?", account)) {
+            if (!c.moveToFirst()) throw new IllegalStateException("HUAWEI_USER_MISSING");
+            user = c.getLong(0);
+            if (c.moveToNext()) throw new IllegalStateException("HUAWEI_USER_AMBIGUOUS");
+        }
+        List<String> clients = new ArrayList<>();
+        try (Cursor c = db.query("SELECT dc._id FROM hihealth_dataclient dc JOIN hihealth_device d ON d._id=dc.device_id"
+                + " WHERE dc.user_id=? AND dc.app_id=1 AND UPPER(d.device_mac)=?", Long.toString(user), mac.toUpperCase(Locale.ROOT))) {
+            while (c.moveToNext()) { long id = c.getLong(0); if (id > 0) clients.add(Long.toString(id)); }
+        }
+        if (clients.isEmpty() || clients.size() > 32) throw new IllegalStateException("WATCH_CLIENT_UNAVAILABLE");
+        String scoped = " client_id IN (" + String.join(",", clients) + ") ";
+        if ((mask & (1<<30))!=0) { inspectExtended(scoped); inspectWeight(user); }
+        long until = System.currentTimeMillis();
+        long from = Instant.ofEpochMilli(until).atZone(ZoneId.systemDefault()).toLocalDate().minusDays(7)
+                .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        List<SyncRecord> rows = new ArrayList<>();
+        if ((mask & (1 << SyncRecord.HEART)) != 0) {
+            points(rows, scoped, from, until, 2002, SyncRecord.HEART, 0);
+            points(rows, scoped, from, until, 2105, SyncRecord.HEART, 6);
+        }
+        if ((mask & (1 << SyncRecord.HRV))!=0) {
+            Class<?> dictionary=Class.forName("com.huawei.hihealth.dictionary.utils.DicDataTypeUtil$DataType",false,loader);
+            int hrv=((Number)HostDatabase.call(dictionary.getField("HEART_RATE_VARIABILITY_RMSSD").get(null),"value")).intValue();
+            points(rows,scoped,from,until,hrv,SyncRecord.HRV,0);
+        }
+        if((mask&(1<<SyncRecord.WRIST))!=0) {
+            // assets/dict_config.txt: SKIN_TEMPERATURE / skinTemperature, Celsius, 20..42.
+            try(Cursor c=db.query("SELECT start_time,value,unit_id,timeZone FROM sample_point_health WHERE"+scoped
+                    +" AND type_id=400012430 AND sync_status!=2 AND start_time>=? AND start_time<? ORDER BY modified_time LIMIT 30001",
+                    Long.toString(from),Long.toString(until))) {
+                while(c.moveToNext()) {
+                    if(c.getInt(2)!=0)throw new IllegalStateException("WRIST_UNIT_UNVERIFIED");
+                    add(rows,new SyncRecord(SyncRecord.WRIST,c.getLong(0),c.getLong(0)+1,WristTemperature.centiCelsius(c.getDouble(1)),0,0,0,zone(c.getString(3))));
+                }
+            }
+        }
+        if ((mask & (1 << SyncRecord.OXYGEN)) != 0) points(rows, scoped, from, until, 2103, SyncRecord.OXYGEN, 10);
+        if ((mask & (1 << SyncRecord.STRESS)) != 0) {
+            try (Cursor c = db.query("SELECT start_time,end_time,value,metadata,timeZone FROM sample_point_health_stress WHERE"
+                    + scoped + " AND type_id=2034 AND start_time>=? AND end_time<=? ORDER BY modified_time LIMIT 30001",
+                    Long.toString(from), Long.toString(until))) {
+                while (c.moveToNext()) {
+                    JSONObject metadata = new JSONObject(c.getString(3));
+                    int measure = metadata.optInt("measureType", -1);
+                    if (measure < 0 || measure > 2 || metadata.optInt("score", -1) != c.getInt(2)) continue;
+                    add(rows, new SyncRecord(SyncRecord.STRESS, c.getLong(0), c.getLong(1), integer(c, 2), 0, 0,
+                            measure == 1 ? 0 : 1, zone(c.getString(4))));
+                }
+            }
+        }
+        if ((mask & (1 << SyncRecord.SLEEP)) != 0) {
+            try (Cursor c = db.query("SELECT start_time,end_time,type_id,timezone FROM sample_session_core WHERE"
+                    + scoped + " AND type_id IN (22101,22102,22103,22104,22105) AND start_time>=? AND end_time<=?"
+                    + " ORDER BY modified_time LIMIT 30001", Long.toString(from), Long.toString(until))) {
+                while (c.moveToNext()) {
+                    int stage = SleepStages.fromHuawei(c.getInt(2));
+                    add(rows, new SyncRecord(SyncRecord.SLEEP, c.getLong(0), c.getLong(1), stage, 0, 0, 0, zone(c.getString(3))));
+                }
+            }
+            try (Cursor c = db.query("SELECT start_time,end_time,meta_data,timeZone FROM sample_sequence WHERE" + scoped
+                    + " AND type_id=700013 AND start_time>=? AND end_time<=? ORDER BY modified_time LIMIT 128",
+                    Long.toString(from), Long.toString(until))) {
+                while (c.moveToNext()) {
+                    add(rows, new SyncRecord(SyncRecord.SLEEP_WINDOW, c.getLong(0), c.getLong(1), 0, 0, 0, 0, zone(c.getString(3))));
+                    if (c.isNull(2)) continue;
+                    double breath = new JSONObject(c.getString(2)).optDouble("avgBreathrate", Double.NaN);
+                    if (Double.isFinite(breath) && breath >= 6 && breath <= 50)
+                        add(rows, new SyncRecord(SyncRecord.BREATH, c.getLong(0), c.getLong(1), Math.round(breath*10), 0, 0, 0, zone(c.getString(3))));
+                }
+            }
+        }
+        if ((mask & (1 << SyncRecord.ACTIVITY)) != 0) daily(rows, user, from, until);
+        List<WorkoutRecord> workouts=(mask&(1<<HealthSyncConfig.WORKOUT_BIT))!=0?workouts(scoped,until):List.of();
+        if (!account.equals(account())) throw new IllegalStateException("HUAWEI_ACCOUNT_CHANGED");
+        // Late updates replace the same native record key; identical duplicated clients do not multiply data.
+        Map<String, SyncRecord> unique = new LinkedHashMap<>();
+        for (SyncRecord r : rows) unique.put(r.kind()+":"+r.start()+":"+r.mode(), r);
+        return new SyncBatch(hash(account+"\n"+mac.toUpperCase(Locale.ROOT)), from, until, new ArrayList<>(unique.values()),workouts,(mask&(1<<HealthSyncConfig.SCALE_BIT))!=0?scales(account,user,until):List.of());
+    }
+    private List<ScaleRecord> scales(String owner,long user,long until) throws Exception {
+        Map<String,Map<Integer,Double>> fields=new LinkedHashMap<>(); Map<String,String> sources=new HashMap<>(); Map<String,Long> times=new HashMap<>();
+        // Recognize scale clients by co-timed weight, fat and muscle measurements; DB device_type is not HwDevice productType.
+        String types=ScaleRecord.TYPES.stream().sorted().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        try(Cursor c=db.query("SELECT p.start_time,p.type_id,p.value,p.unit_id,d.device_unique_code,d._id,p.client_id FROM sample_point_health p"
+                +" JOIN hihealth_dataclient dc ON dc._id=p.client_id JOIN hihealth_device d ON d._id=dc.device_id"
+                +" WHERE dc.user_id=? AND dc.app_id=1 AND EXISTS (SELECT 1 FROM sample_point_health w JOIN sample_point_health f ON f.client_id=w.client_id AND f.start_time=w.start_time AND f.type_id=2001 AND f.sync_status!=2 JOIN sample_point_health m ON m.client_id=w.client_id AND m.start_time=w.start_time AND m.type_id=2023 AND m.sync_status!=2 WHERE w.client_id=p.client_id AND w.type_id=2004 AND w.sync_status!=2) AND p.type_id IN ("+types+") AND p.sync_status!=2"
+                +" AND p.start_time>=? AND p.start_time<=? ORDER BY p.modified_time LIMIT 10001",
+                Long.toString(user),Long.toString(until-90L*86400000),Long.toString(until))) {
+            int count=0;
+            while(c.moveToNext()) {
+                if(++count>10000)throw new IllegalStateException("SCALE_WINDOW_TOO_LARGE");
+                if(c.getInt(3)!=0)throw new IllegalStateException("SCALE_UNIT_UNVERIFIED");
+                double value=c.getDouble(2); if(!Double.isFinite(value)||value<=0)continue;
+                String origin=c.getString(4); if(origin==null||origin.isBlank())origin="local:"+c.getLong(5);
+                String source=hash(owner+"\nscale\n"+origin),key=source+":"+c.getLong(0);
+                sources.put(key,source);times.put(key,c.getLong(0));
+                fields.computeIfAbsent(key,k->new HashMap<>()).put(c.getInt(1),value);
+            }
+        }
+        List<ScaleRecord> result=new ArrayList<>();
+        for(var e:fields.entrySet())if(e.getValue().containsKey(2004))result.add(new ScaleRecord(sources.get(e.getKey()),times.get(e.getKey()),e.getValue()));
+        result.sort(Comparator.comparingLong(ScaleRecord::time));
+        if(!owner.equals(account()))throw new IllegalStateException("HUAWEI_ACCOUNT_CHANGED");
+        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_SCALE_READ count="+result.size());
+        return result;
+    }
+    private List<WorkoutRecord> workouts(String scoped,long until) throws Exception {
+        Map<String,WorkoutRecord> unique=new LinkedHashMap<>(); int skipped=0;
+        try(Cursor c=db.query("SELECT start_time,end_time,meta_data,timeZone FROM sample_sequence WHERE"+scoped
+                +" AND type_id IN (30001,30003) AND start_time>=? AND end_time<=? ORDER BY modified_time LIMIT 129",
+                Long.toString(until-90L*86400000),Long.toString(until))) {
+            int count=0;
+            while(c.moveToNext()) {
+                if(++count>128)throw new IllegalStateException("WORKOUT_WINDOW_TOO_LARGE");
+                String json=c.getString(2);
+                // External metadata files require a separately verified source contract.
+                if(json==null || !json.startsWith("{")) { skipped++; continue; }
+                JSONObject m=new JSONObject(json); int type=m.optInt("sportType",-1);
+                if(type!=257 && type!=140) { skipped++; continue; }
+                WorkoutRecord r=new WorkoutRecord(c.getLong(0),c.getLong(1),type,m.getLong("totalTime"),
+                        m.getLong("totalDistance"),m.getLong("totalCalories"),m.optInt("totalSteps",0),
+                        m.optInt("avgHeartRate",0),pace(m.optDouble("avgPace",0)),pace(m.optDouble("bestPace",0)),zone(c.getString(3)));
+                unique.put(type+":"+r.start(),r);
+            }
+        }
+        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_READ count="+unique.size()+" unsupported="+skipped);
+        return new ArrayList<>(unique.values());
+    }
+    private static int pace(double value) { return Double.isFinite(value)&&value>=30&&value<=7200?(int)Math.round(value):0; }
+    private void inspectWeight(long user) throws Exception {
+        try(Cursor c=db.query("SELECT dc.app_id,d.device_type,COUNT(*),COUNT(DISTINCT p.start_time),MIN(p.value)>=1 AND MAX(p.value)<=300 FROM sample_point_health p"
+                +" JOIN hihealth_dataclient dc ON dc._id=p.client_id LEFT JOIN hihealth_device d ON dc.device_id=d._id"
+                +" WHERE dc.user_id=? AND p.type_id=2004 AND p.start_time>=? GROUP BY dc.app_id,d.device_type",
+                Long.toString(user),Long.toString(System.currentTimeMillis()-90L*86400000))) {
+            while(c.moveToNext()) io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_SCALE_SOURCE app="+c.getInt(0)+" deviceType="+c.getInt(1)+" count="+c.getLong(2)+" times="+c.getLong(3)+" kgRange="+(c.getInt(4)==1));
+        }
+        // Current signed-in person only; scale clients must not be restricted to the active watch.
+        try(Cursor c=db.query("SELECT type_id,unit_id,COUNT(*),COUNT(DISTINCT client_id) FROM sample_point_health WHERE client_id IN"
+                +" (SELECT _id FROM hihealth_dataclient WHERE user_id=?) AND type_id IN (2004,2001,2022,2023,2024,2033,2026,2027,2028,2030,2051,2053)"
+                +" AND start_time>=? GROUP BY type_id,unit_id",Long.toString(user),Long.toString(System.currentTimeMillis()-90L*86400000))) {
+            while(c.moveToNext()) io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_SCALE_PROBE type="+c.getInt(0)+" unit="+c.getInt(1)+" count="+c.getLong(2)+" clients="+c.getLong(3));
+        }
+    }
+    private void inspectExtended(String scoped) throws Exception {
+        inspectWorkouts(scoped);
+        Class<?> dictionary=Class.forName("com.huawei.hihealth.dictionary.utils.DicDataTypeUtil$DataType",false,loader);
+        for(String name:List.of("HEART_RATE_VARIABILITY_RMSSD","SKIN_TEMPERATURE","AVERAGE_WRIST_TEMPERATURE_ALL_NIGHT_VALUE")) {
+            int type=((Number)HostDatabase.call(dictionary.getField(name).get(null),"value")).intValue();
+            try(Cursor c=db.query("SELECT unit_id,COUNT(*),SUM(CASE WHEN value>0 THEN 1 ELSE 0 END) FROM sample_point_health WHERE"
+                    +scoped+" AND type_id=? AND start_time>=? GROUP BY unit_id",Integer.toString(type),Long.toString(System.currentTimeMillis()-7L*86400000))) {
+                if(c.getCount()==0)io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_EXTENDED kind="+name+" type="+type+" count=0");
+                while(c.moveToNext()) io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_EXTENDED kind="+name+" type="+type+" unit="+c.getInt(0)+" count="+c.getLong(1)+" positive="+c.getLong(2));
+            }
+        }
+        try(Cursor c=db.query("SELECT type_id,COUNT(*) FROM sample_sequence WHERE"+scoped
+                +" AND type_id BETWEEN 30001 AND 30030 AND start_time>=? GROUP BY type_id",Long.toString(System.currentTimeMillis()-90L*86400000))) {
+            while(c.moveToNext()) io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_SAMPLE type="+c.getInt(0)+" count="+c.getLong(1));
+        }
+    }
+    private void inspectWorkouts(String scoped) throws Exception {
+        int count=0;
+        try(Cursor c=db.query("SELECT start_time,end_time,meta_data,LENGTH(data),type_id FROM sample_sequence WHERE"+scoped
+                +" AND type_id BETWEEN 30001 AND 30030 AND start_time>=? LIMIT 64",Long.toString(System.currentTimeMillis()-90L*86400000))) {
+            while(c.moveToNext()) {
+                JSONObject meta=new JSONObject(c.getString(2)); count++;
+                int sport=meta.optInt("sportType",-1);
+                io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_CONTRACT type="+c.getInt(4)+" sport="+sport+" inlineBytes="+c.getLong(3)
+                    +" recent="+(c.getLong(0)>=System.currentTimeMillis()-7L*86400000)
+                    +" durationMillis="+(meta.optLong("totalTime",-1)<=c.getLong(1)-c.getLong(0))
+                    +" gps="+meta.optBoolean("hasTrackPoint",false));
+            }
+        }
+    }
+    private void points(List<SyncRecord> rows, String scoped, long from, long until, int type, int kind, int mode) throws Exception {
+        try (Cursor c = db.query("SELECT start_time,end_time,value,timeZone FROM sample_point_health WHERE" + scoped
+                + " AND type_id=? AND start_time>=? AND end_time<=? ORDER BY modified_time LIMIT 30001",
+                Integer.toString(type), Long.toString(from), Long.toString(until))) {
+            while (c.moveToNext()) {
+                long start = c.getLong(0), end = c.getLong(1), value = integer(c, 2);
+                if(kind==SyncRecord.HRV) end=start+1; // Native instantaneous RMSSD; 1 ms is the wire interval only.
+                if (value <= 0 || end <= start || end>until) continue;
+                add(rows, new SyncRecord(kind, start, end, value, 0, 0, mode, zone(c.getString(3))));
+            }
+        }
+    }
+    private void daily(List<SyncRecord> rows, long user, long from, long until) throws Exception {
+        String aggregate;
+        try (Cursor c = db.query("SELECT _id FROM hihealth_dataclient WHERE user_id=? AND app_id=0 AND device_id=0", Long.toString(user))) {
+            if (!c.moveToFirst()) return;
+            aggregate = c.getString(0);
+            if (c.moveToNext()) throw new IllegalStateException("DAILY_AGGREGATE_AMBIGUOUS");
+        }
+        Map<String, long[]> days = new LinkedHashMap<>();
+        Map<String, String> zones = new HashMap<>();
+        try (Cursor c = db.query("SELECT date,stat_type,value,timeZone,unit_id FROM hihealth_stat_day WHERE user_id=?"
+                + " AND client_id=? AND hihealth_type=0 AND date>=? AND stat_type IN (40002,40004,40003) ORDER BY modified_time",
+                Long.toString(user), aggregate, Instant.ofEpochMilli(from).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE))) {
+            while (c.moveToNext()) {
+                String day = c.getString(0), zone = zone(c.getString(3));
+                if (zones.containsKey(day) && !zones.get(day).equals(zone)) throw new IllegalStateException("DAILY_ZONE_CONFLICT");
+                zones.put(day, zone);
+                long[] values = days.computeIfAbsent(day, ignored -> new long[]{-1,-1,-1});
+                int index = switch(c.getInt(1)) { case 40002 -> 0; case 40004 -> 1; default -> 2; };
+                values[index] = integer(c, 2);
+            }
+        }
+        for (var entry : days.entrySet()) {
+            long[] values = entry.getValue();
+            if (Arrays.stream(values).anyMatch(v -> v < 0)) continue;
+            ZoneId zone = ZoneId.of(zones.get(entry.getKey()));
+            LocalDate date = LocalDate.parse(entry.getKey(), DateTimeFormatter.BASIC_ISO_DATE);
+            long start = date.atStartOfDay(zone).toInstant().toEpochMilli();
+            long end = Math.min(until, date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli());
+            if (start >= from && start < end)
+                add(rows, new SyncRecord(SyncRecord.ACTIVITY, start, end, values[0], values[1], values[2], 0, zone.getId()));
+        }
+    }
+    static long integer(Cursor c, int index) {
+        double value = c.getDouble(index);
+        if (c.isNull(index) || !Double.isFinite(value) || value != Math.rint(value))
+            throw new IllegalArgumentException("NON_INTEGER_METRIC");
+        return (long)value;
+    }
+    public static String zone(String value) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("SOURCE_TIMEZONE_MISSING");
+        return ZoneId.of(value.trim()).getId();
+    }
+    private static void add(List<SyncRecord> rows, SyncRecord r) {
+        if (rows.size() >= SyncBatch.MAX_RECORDS) throw new IllegalStateException("SOURCE_WINDOW_TOO_LARGE");
+        rows.add(r);
+    }
+    public static String hash(String value) throws Exception {
+        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        StringBuilder result = new StringBuilder();
+        for (byte b : bytes) result.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return result.toString();
+    }
+}

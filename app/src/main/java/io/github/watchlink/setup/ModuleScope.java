@@ -32,7 +32,7 @@ public final class ModuleScope {
             TargetProfile.CALENDAR.packageName,
             TargetProfile.WIRELESS_SETTINGS.packageName,
             TargetProfile.UMS.packageName,
-            TargetProfile.MY_DEVICES.packageName);
+            TargetProfile.MY_DEVICES.packageName, "com.heytap.health");
 
     public record TargetRuntime(String state, long loadedVersionCode) {
         public static final TargetRuntime UNSUPPORTED = new TargetRuntime("UNSUPPORTED", 0);
@@ -279,6 +279,11 @@ public final class ModuleScope {
     private static boolean clockActive, healthActive, calendarActive, wirelessActive, umsActive, myDevicesActive;
 
     public static View inspect() { return snapshot; }
+
+    public static void writeHealthSyncSwitch(String key, boolean enabled, Consumer<Boolean> callback) {
+        if (!io.github.watchlink.healthsync.HealthSyncConfig.KEYS.contains(key)) throw new IllegalArgumentException("Unknown sync switch");
+        writeRemoteBoolean(key, enabled, callback);
+    }
 
     static List<String> missingFrom(List<String> granted) {
         return missingPackages(REQUIRED_PACKAGES, granted);
@@ -691,6 +696,10 @@ public final class ModuleScope {
     /** Prompts LSPosed for the optional ColorOS MyDevices scope for native watch device-space card. */
     public static void requestMyDevices(Context owner) {
         requestPackages(owner, List.of(TargetProfile.MY_DEVICES.packageName));
+    }
+
+    public static void requestHealthSync(Context owner) {
+        requestPackages(owner, List.of("com.heytap.health"));
     }
 
     public static void requestTarget(Context owner, TargetProfile target) {
