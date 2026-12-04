@@ -5,13 +5,17 @@ import java.time.ZoneId;
 /** Numeric, normalized data only. Identifiers are scoped hashes, never account names or MACs. */
 public record SyncRecord(int kind, long start, long end, long value, long distance,
                          long calories, int mode, String zone) {
-    public static final int ACTIVITY = 1, HEART = 2, OXYGEN = 3, STRESS = 4, SLEEP = 5, BREATH = 6, SLEEP_WINDOW = 7, HRV = 8, WRIST = 11;
+    public static final int ACTIVITY = 1, HEART = 2, OXYGEN = 3, STRESS = 4, SLEEP = 5, BREATH = 6, SLEEP_WINDOW = 7, HRV = 8, WRIST = 11, ACTIVITY_MINUTE = 12, SLEEP_HEART = 13, SLEEP_OXYGEN = 14, SLEEP_HRV = 15;
     public SyncRecord {
-        if (kind < ACTIVITY || (kind > HRV && kind != WRIST) || start <= 0 || end <= start
+        if (kind < ACTIVITY || (kind > HRV && kind != WRIST && kind != ACTIVITY_MINUTE && kind != SLEEP_HEART && kind != SLEEP_OXYGEN && kind != SLEEP_HRV) || start <= 0 || end <= start
                 || end - start > 2L * 86400000 || zone == null || zone.length() > 80)
             throw new IllegalArgumentException("INVALID_RECORD");
         ZoneId.of(zone);
         boolean valid = switch (kind) {
+            case SLEEP_HEART, SLEEP_OXYGEN, SLEEP_HRV -> value>0&&value<=(kind==SLEEP_HEART?250:kind==SLEEP_OXYGEN?100:200)
+                    &&(mode==0||mode==1)&&((distance==0&&calories==0)||(distance>0&&distance<=value&&calories>=value&&calories<=(kind==SLEEP_HEART?250:kind==SLEEP_OXYGEN?100:200)));
+            case ACTIVITY_MINUTE -> value>=0&&value<=1000&&distance>=0&&distance<=10000&&calories>=0&&calories<=100000
+                    &&(mode==0||mode==1)&&start%60000==0&&end-start==60000;
             case ACTIVITY -> value >= 0 && value <= 200000 && distance >= 0 && distance <= 1000000
                     && calories >= 0 && calories <= 100000000;
             case HEART -> value > 0 && value <= 250 && (mode == 0 || mode == 3 || mode == 6);

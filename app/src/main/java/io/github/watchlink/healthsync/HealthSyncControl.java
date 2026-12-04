@@ -15,6 +15,7 @@ import java.util.function.Consumer;
 public final class HealthSyncControl {
     public static final String ACTION = BuildConfig.APPLICATION_ID + ".healthsync.CONTROL_V1";
     public static void request(Context app, String target, String command, Consumer<String> result) {
+        if (android.os.Build.VERSION.SDK_INT < 34) { result.accept("健康同步需要 Android 14 或更高版本"); return; }
         Handler main = new Handler(Looper.getMainLooper());
         AtomicBoolean finished = new AtomicBoolean();
         int uid;

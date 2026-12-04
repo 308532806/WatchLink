@@ -21,9 +21,9 @@ public final class SleepTimeline {
     }
     public static List<Night> normalize(List<SyncRecord> records) {
         List<SyncRecord> stages = records.stream().filter(r -> r.kind() == SyncRecord.SLEEP)
-                .distinct().sorted(Comparator.comparingLong(SyncRecord::start).thenComparingLong(SyncRecord::end)).toList();
+                .distinct().sorted(Comparator.comparingLong(SyncRecord::start).thenComparingLong(SyncRecord::end)).collect(java.util.stream.Collectors.toList());
         List<SyncRecord> windows = records.stream().filter(r -> r.kind()==SyncRecord.SLEEP_WINDOW)
-                .distinct().sorted(Comparator.comparingLong(SyncRecord::start)).toList();
+                .distinct().sorted(Comparator.comparingLong(SyncRecord::start)).collect(java.util.stream.Collectors.toList());
         if(!windows.isEmpty()) {
             List<Night> nights=new ArrayList<>(); long previousEnd=0;
             for(SyncRecord window:windows) {

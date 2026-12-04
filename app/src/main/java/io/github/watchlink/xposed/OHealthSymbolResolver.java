@@ -32,7 +32,7 @@ final class OHealthSymbolResolver {
                                 candidates.get("UiAccount").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+m.getName());
                         }
                         for(var method:cls.getMethods()) {
-                            if(method.getParameterTypes().stream().map(Object::toString).toList().equals(List.of("J","J","I","Lcom/heytap/health/hrv/hrv/util/HrvDataType;"))
+                            if(method.getParameterTypes().stream().map(Object::toString).collect(java.util.stream.Collectors.toList()).equals(List.of("J","J","I","Lcom/heytap/health/hrv/hrv/util/HrvDataType;"))
                                     && method.getReturnType().equals("Lio/reactivex/rxjava3/core/Observable;"))
                                 candidates.get("HrvRepository").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+method.getName());
                             if(method.getReturnType().equals("V") && method.getParameterTypes().size()==1

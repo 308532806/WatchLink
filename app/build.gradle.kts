@@ -17,8 +17,8 @@ android {
         applicationId = "io.github.maimaiguanfan.watchlink"
         minSdk = 26
         targetSdk = 37
-        versionCode = 170
-        versionName = "0.77.0-dev"
+        versionCode = 171
+        versionName = "0.78.0-dev"
         buildConfigField("int", "XPOSED_MIN_API", xposedMetadata.getProperty("minApiVersion"))
         buildConfigField("int", "XPOSED_TARGET_API", xposedMetadata.getProperty("targetApiVersion"))
     }

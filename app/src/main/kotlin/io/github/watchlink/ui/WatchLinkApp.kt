@@ -715,7 +715,7 @@ private fun LazyListScope.healthSyncPage() {
         var saving by remember { mutableStateOf(false) }
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(title = "华为运动健康 → OPPO 健康", summary = status)
-            BasicComponent(title = "健康指标近七天 · 运动与体重秤近 90 天", summary = "导入数据可随 OPPO 健康上传至当前账号。两款应用运行时每 15 分钟检查一次；所有开关默认关闭。")
+            BasicComponent(title = "健康指标近七天 · 运动、体重秤与心电近 90 天", summary = "导入数据可随 OPPO 健康上传至当前账号。两款应用运行时每 15 分钟检查一次；所有开关默认关闭。")
             Menu("申请 OPPO 健康作用域", "需在 LSPosed 中允许并重新打开 OPPO 健康") {
                 ModuleScope.requestHealthSync(context)
                 status = "作用域请求已提交，请查看 LSPosed 授权提示"
@@ -735,7 +735,7 @@ private fun LazyListScope.healthSyncPage() {
                 })
             }
             val syncKeys = io.github.watchlink.healthsync.HealthSyncConfig.KEYS
-            val titles = listOf("开启健康同步", "每日活动", "心率", "血氧", "压力", "睡眠与睡眠呼吸均值", "运动记录（近 90 天）", "HRV（RMSSD）", "体重秤与身体成分（近 90 天）", "腕温（皮肤温度）")
+            val titles = listOf("开启健康同步", "每日活动", "心率", "血氧", "压力", "睡眠分期与夜间生理统计", "运动记录（近 90 天）", "HRV（RMSSD）", "体重秤与身体成分（近 90 天）", "腕温（皮肤温度）", "ECG 心电记录（近 90 天，最多 32 条）")
             for ((index, key) in syncKeys.withIndex()) {
                 var checked by remember(key) { mutableStateOf(ModuleScope.inspect().settings().toggle(key) == true) }
                 SwitchRow(titles[index], if (index == 0) "停用后停止后续导入，已导入记录保留" else "仅在总开关开启时同步", checked, !saving && (!working || (index == 0 && checked))) { value ->

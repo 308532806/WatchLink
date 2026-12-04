@@ -5,7 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Bounded binary IPC. Encoding is independent of host/model ClassLoaders. */
-public record SyncBatch(String source, long from, long until, List<SyncRecord> records, List<WorkoutRecord> workouts, List<ScaleRecord> scales) {
+public record SyncBatch(String source, long from, long until, List<SyncRecord> records, List<WorkoutRecord> workouts, List<ScaleRecord> scales,List<EcgRecord> ecgs) {
+    public SyncBatch(String source,long from,long until,List<SyncRecord> records,List<WorkoutRecord> workouts,List<ScaleRecord> scales){this(source,from,until,records,workouts,scales,List.of());}
     public static final int MAX_RECORDS = 30000;
     public static final int MAX_BYTES = 4 * 1024 * 1024;
     public SyncBatch(String source,long from,long until,List<SyncRecord> records) { this(source,from,until,records,List.of(),List.of()); }
@@ -16,6 +17,8 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
             throw new IllegalArgumentException("INVALID_BATCH");
         if(scales==null||scales.size()>512)throw new IllegalArgumentException("SCALE_LIMIT");
         scales=List.copyOf(scales);
+        if(ecgs==null||ecgs.size()>32)throw new IllegalArgumentException("ECG_LIMIT");ecgs=List.copyOf(ecgs);
+        for(var r:ecgs)if(r.start()<until-90L*86400000||r.end()>until)throw new IllegalArgumentException("ECG_OUTSIDE_WINDOW");
         for(ScaleRecord r:scales)if(r.time()<until-90L*86400000||r.time()>until)throw new IllegalArgumentException("SCALE_OUTSIDE_WINDOW");
         records = List.copyOf(records);
         if(workouts==null || workouts.size()>128)throw new IllegalArgumentException("WORKOUT_LIMIT");
@@ -27,7 +30,7 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
     public byte[] encode() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(0x57485333); out.writeUTF(source); out.writeLong(from); out.writeLong(until);
+            out.writeInt(0x57485334); out.writeUTF(source); out.writeLong(from); out.writeLong(until);
             out.writeInt(records.size());
             for (SyncRecord r : records) {
                 out.writeInt(r.kind()); out.writeLong(r.start()); out.writeLong(r.end());
@@ -45,6 +48,8 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
                 out.writeUTF(r.source()); out.writeLong(r.time()); out.writeInt(r.values().size());
                 for(var e:new java.util.TreeMap<>(r.values()).entrySet()) {out.writeInt(e.getKey());out.writeDouble(e.getValue());}
             }
+            out.writeInt(ecgs.size());
+            for(var r:ecgs){out.writeLong(r.start());out.writeLong(r.end());out.writeInt(r.averageHeart());out.writeUTF(r.sourceVersion());out.writeLong(r.sourceResult());out.writeInt(r.samples().size());for(float value:r.samples())out.writeFloat(value);}
         }
         if (bytes.size() > MAX_BYTES) throw new IOException("BATCH_TOO_LARGE");
         return bytes.toByteArray();
@@ -52,7 +57,7 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
     public static SyncBatch decode(byte[] bytes) throws IOException {
         if (bytes == null || bytes.length > MAX_BYTES) throw new IOException("BATCH_TOO_LARGE");
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            if (in.readInt() != 0x57485333) throw new IOException("WIRE_VERSION");
+            if (in.readInt() != 0x57485334) throw new IOException("WIRE_VERSION");
             String source = in.readUTF(); long from = in.readLong(), until = in.readLong();
             int count = in.readInt();
             if (count < 0 || count > MAX_RECORDS) throw new IOException("RECORD_LIMIT");
@@ -73,8 +78,10 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
                 for(int k=0;k<fields;k++)if(values.put(in.readInt(),in.readDouble())!=null)throw new IOException("SCALE_DUPLICATE_FIELD");
                 scales.add(new ScaleRecord(scaleSource,time,values));
             }
+            int ecgCount=in.readInt();if(ecgCount<0||ecgCount>32)throw new IOException("ECG_LIMIT");List<EcgRecord> ecgs=new ArrayList<>();
+            for(int i=0;i<ecgCount;i++){long start=in.readLong(),end=in.readLong();int heart=in.readInt();String version=in.readUTF();long result=in.readLong();int samples=in.readInt();if(samples!=EcgRecord.SAMPLES)throw new IOException("ECG_SAMPLES");List<Float> values=new ArrayList<>(samples);for(int j=0;j<samples;j++)values.add(in.readFloat());ecgs.add(new EcgRecord(start,end,heart,values,version,result));}
             if (in.read() != -1) throw new IOException("TRAILING_BYTES");
-            return new SyncBatch(source, from, until, rows,workouts,scales);
+            return new SyncBatch(source, from, until, rows,workouts,scales,ecgs);
         } catch (IllegalArgumentException malformed) { throw new IOException("INVALID_BATCH", malformed); }
     }
     @Override public String toString() { return "SyncBatch(records=" + records.size() + ")"; }

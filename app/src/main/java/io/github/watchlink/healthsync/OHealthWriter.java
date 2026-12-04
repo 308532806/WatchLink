@@ -1,5 +1,6 @@
 package io.github.watchlink.healthsync;
 
+import androidx.annotation.RequiresApi;
 import android.content.Context;
 import android.database.Cursor;
 import io.github.watchlink.alarm.probe.ProbeLog;
@@ -11,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /** OHealth 6.11.11 native models/API. Native merge, statistics and cloud synchronization stay enabled. */
+@RequiresApi(34)
 public final class OHealthWriter {
     private static final String MODEL = "com.heytap.databaseengine.model.";
     private final ClassLoader loader;
@@ -55,6 +57,7 @@ public final class OHealthWriter {
                 .sorted(Comparator.comparingLong(SyncRecord::start).reversed()).limit(1).toList() : batch.records();
         // Validate the complete sleep plan before the first native mutation.
         List<SleepTimeline.Night> nights = SleepTimeline.normalize(records);
+        activityMinutes(records,batch.from(),batch.until());
         for (int kind : new int[]{SyncRecord.HEART, SyncRecord.OXYGEN, SyncRecord.STRESS, SyncRecord.ACTIVITY}) {
             ProbeLog.info("HEALTH_SYNC_IMPORT kind="+kind+" count="+records.stream().filter(r->r.kind()==kind).count());
             List<Object> pending = new ArrayList<>(); List<SyncRecord> expected = new ArrayList<>();
@@ -67,14 +70,93 @@ public final class OHealthWriter {
             if (!pending.isEmpty()) flush(table(kind), pending, expected);
         }
         if (!nights.isEmpty()) sleep(nights,batch.from(),batch.until());
-        for (SyncRecord r : records) if (r.kind() == SyncRecord.BREATH) breathAverage(r);
         hrv(records);
+        sleepVitals(records,nights);
         for(var r:records)if(r.kind()==SyncRecord.WRIST)wrist(r);
         if(!singleHeart) for(WorkoutRecord r:batch.workouts())workout(r);
         if(!singleHeart)for(ScaleRecord r:batch.scales())scale(r);
+        if(!singleHeart)for(var r:batch.ecgs())ecg(r);
+        verifyActivity(records,batch.from(),batch.until());
         guard();
         ProbeLog.info("HEALTH_SYNC_WRITE_OK changed=" + inserted + " unchanged=" + unchanged + " sessions=" + nights.size());
-        return "同步完成：更新 " + inserted + " 条，已一致 " + unchanged + " 条；睡眠 " + nights.size() + " 段；运动记录 "+(singleHeart?0:batch.workouts().size())+" 条；体重秤 "+(singleHeart?0:batch.scales().size())+" 次";
+        return "同步完成：更新 " + inserted + " 条，已一致 " + unchanged + " 条；睡眠 " + nights.size() + " 段；运动记录 "+(singleHeart?0:batch.workouts().size())+" 条；体重秤 "+(singleHeart?0:batch.scales().size())+" 次；ECG "+(singleHeart?0:batch.ecgs().size())+" 条";
+    }
+    private Map<Long,long[]> readActivityMinutes(long from,long until)throws Exception {
+        Map<Long,long[]> result=new HashMap<>();
+        try(Cursor c=db.query("SELECT start_time,end_time,steps,distance,calories,sport_mode,display,sync_status,workout FROM DBSportDataDetail WHERE ssoid=? AND device_unique_id=? AND start_time>=? AND start_time<?",account,device,Long.toString(from),Long.toString(until))) {
+            while(c.moveToNext())result.put(c.getLong(0),new long[]{c.getLong(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getLong(8)});
+        }
+        return result;
+    }
+    private boolean sameMinute(long[] old,SyncRecord r) {return old!=null&&old[0]==r.end()&&old[1]==r.value()&&old[2]==r.distance()&&old[3]==r.calories()&&old[4]==0&&old[7]==r.mode();}
+    private void activityMinutes(List<SyncRecord> records,long from,long until)throws Exception {
+        var minutes=records.stream().filter(r->r.kind()==SyncRecord.ACTIVITY_MINUTE).toList();if(minutes.isEmpty())return;
+        guard();Map<Long,long[]> old=readActivityMinutes(from,until);Map<Long,SyncRecord> repairs=new HashMap<>();List<SyncRecord> changes=new ArrayList<>();
+        for(var r:minutes) {
+            long[] previous=old.get(r.start());
+            if(previous!=null&&(previous[5]==2||previous[6]==2)){unchanged++;continue;}
+            if(sameMinute(previous,r)){unchanged++;continue;}
+            changes.add(r);if(previous!=null)repairs.put(r.start(),r);
+        }
+        // Native merge replaces existing source values only when calories grow. Repair decreases and
+        // same-calorie step revisions via the verified Room DAO, then run native merge/stat again.
+        if(!repairs.isEmpty())inRoomTransaction(()->{
+            Object dao=HostDatabase.call(db.room,"G0");List<?> stored=(List<?>)HostDatabase.call(dao,"g",new Class<?>[]{long.class,long.class,String.class},from,until,account);
+            List<Object> updates=new ArrayList<>();
+            for(Object row:stored) {
+                if(!account.equals(HostDatabase.call(row,"getSsoid"))||!device.equals(HostDatabase.call(row,"getDeviceUniqueId")))continue;
+                SyncRecord r=repairs.get(((Number)HostDatabase.call(row,"getStartTimestamp")).longValue());if(r==null)continue;
+                if(((Number)HostDatabase.call(row,"getSyncStatus")).intValue()==2||((Number)HostDatabase.call(row,"getDisplay")).intValue()==2)throw new IllegalStateException("ACTIVITY_MINUTE_CHANGED");
+                set(row,"setEndTimestamp",r.end());set(row,"setSteps",(int)r.value());set(row,"setDistance",(int)r.distance());set(row,"setCalories",r.calories());set(row,"setSportMode",0);set(row,"setWorkout",r.mode());
+                set(row,"setSyncStatus",0);set(row,"setUpdated",1);updates.add(row);
+            }
+            if(updates.size()!=repairs.size()||((Number)HostDatabase.call(dao,"a",new Class<?>[]{List.class},updates)).intValue()!=updates.size())throw new IllegalStateException("ACTIVITY_MINUTE_UPDATE_FAILED");
+        });
+        List<Object> pending=new ArrayList<>();
+        for(var r:changes) {
+            Object row=fresh("SportDataDetail");identity(row);set(row,"setDeviceType","HuaweiWatch");set(row,"setStartTimestamp",r.start());set(row,"setEndTimestamp",r.end());
+            set(row,"setSportMode",0);set(row,"setWorkout",r.mode());set(row,"setSteps",(int)r.value());set(row,"setDistance",(int)r.distance());set(row,"setCalories",r.calories());set(row,"setDisplay",1);set(row,"setSyncStatus",0);set(row,"setTimezone",offset(r.start(),r.zone()));pending.add(row);
+            if(pending.size()==256){insert(1001,pending);pending.clear();}
+        }
+        if(!pending.isEmpty())insert(1001,pending);
+        Map<Long,long[]> actual=readActivityMinutes(from,until);
+        for(var r:minutes){long[] v=actual.get(r.start());if(v!=null&&(v[5]==2||v[6]==2))continue;if(!sameMinute(v,r))throw new IllegalStateException("ACTIVITY_MINUTE_READBACK_MISMATCH");}
+        inserted+=changes.size();ProbeLog.info("HEALTH_SYNC_ACTIVITY_MINUTES_VERIFIED count="+minutes.size()+" changed="+changes.size());
+    }
+    private void verifyActivity(List<SyncRecord> records,long from,long until)throws Exception {
+        if(records.stream().noneMatch(r->r.kind()==SyncRecord.ACTIVITY_MINUTE))return;
+        guard();int exact=0,additional=0;
+        for(var r:records)if(r.kind()==SyncRecord.ACTIVITY) {
+            if(!matches(r))throw new IllegalStateException("ACTIVITY_DAY_READBACK_MISMATCH");
+            try(Cursor c=db.query("SELECT total_steps,total_distance,total_calories FROM DBSportDataStat WHERE ssoid=? AND date=? AND sport_mode=-2",account,Integer.toString(dateKey(r.start(),r.zone())))) {
+                if(!c.moveToFirst()||c.getLong(0)<r.value()||c.getLong(1)<r.distance()||c.getLong(2)<r.calories())throw new IllegalStateException("ACTIVITY_NATIVE_TOTAL_BELOW_SOURCE");
+                if(c.getLong(0)==r.value()&&c.getLong(1)==r.distance()&&c.getLong(2)==r.calories())exact++;else additional++;
+            }
+        }
+        Object option=type("com.heytap.databaseengine.option.DataReadOption").getConstructor().newInstance();
+        set(option,"setSsoid",account);set(option,"setDataTable",1001);set(option,"setStartTime",from);set(option,"setEndTime",until-1);set(option,"setGroupUnitType",11);set(option,"setReadSportMode",-2);
+        Object read=HostDatabase.call(api,"readSportHealthData",new Class<?>[]{option.getClass()},option);
+        Object result=HostDatabase.call(HostDatabase.call(read,"timeout",new Class<?>[]{long.class,TimeUnit.class},30L,TimeUnit.SECONDS),"blockingFirst");
+        if(((Number)HostDatabase.call(result,"getErrorCode")).intValue()!=0||!(HostDatabase.call(result,"getObj") instanceof List<?> bins)||bins.isEmpty())throw new IllegalStateException("ACTIVITY_CHART_READBACK_EMPTY");
+        ProbeLog.info("HEALTH_SYNC_ACTIVITY_CHART_VERIFIED bins="+bins.size()+" exactTotalDays="+exact+" additionalNativeDays="+additional);
+    }
+    private void ecg(EcgRecord r)throws Exception {
+        guard();
+        try(Cursor c=db.query("SELECT display FROM DBECGRecord WHERE ssoid=? AND device_unique_id=? AND start_time_stamp=? AND end_time_stamp=?",account,device,Long.toString(r.start()),Long.toString(r.end()))) {
+            if(c.moveToFirst()&&c.getInt(0)==2){unchanged++;return;}
+        }
+        if(ecgMatches(r)){unchanged++;return;}
+        try(Cursor c=db.query("SELECT 1 FROM DBECGRecord WHERE ssoid=? AND device_unique_id=? AND start_time_stamp=?",account,device,Long.toString(r.start()))) {if(c.moveToFirst())throw new IllegalStateException("ECG_SOURCE_REVISION_REQUIRES_REVIEW");}
+        Object row=fresh("ECGRecord");identity(row);set(row,"setStartTimestamp",r.start());set(row,"setEndTimestamp",r.end());set(row,"setEcgStartTimestamp",r.start());set(row,"setAvgHeartRate",r.averageHeart());set(row,"setData",EcgPayload.encode(r));set(row,"setSyncStatus",0);
+        insert(1012,List.of(row));if(!ecgMatches(r))throw new IllegalStateException("ECG_READBACK_MISMATCH");inserted++;
+        ProbeLog.info("HEALTH_SYNC_ECG_VERIFIED samples="+r.samples().size());
+    }
+    private boolean ecgMatches(EcgRecord expected)throws Exception {
+        try(Cursor c=db.query("SELECT avg_heart_rate,data,client_data_id FROM DBECGRecord WHERE ssoid=? AND device_unique_id=? AND start_time_stamp=? AND end_time_stamp=?",account,device,Long.toString(expected.start()),Long.toString(expected.end()))) {
+            if(!c.moveToFirst())return false;if(c.getInt(0)!=expected.averageHeart()||c.isNull(2)||c.getString(2).isBlank())return false;
+            String payload=(String)type("gb.i").getDeclaredMethod("c",String.class).invoke(null,c.getString(1));
+            return expected.equals(EcgPayload.decode(payload));
+        }
     }
     private void wrist(SyncRecord r) throws Exception {
         guard();long oldEnd=0;
@@ -516,15 +598,61 @@ public final class OHealthWriter {
         if(failure[0]!=null) throw failure[0];
         guard();
     }
-    private void breathAverage(SyncRecord r) throws Exception {
-        // This is a source nightly average, never a fabricated continuous breathing measurement.
-        try(Cursor c=db.query("SELECT basal_breathe FROM DBSleepIndex WHERE ssoid=? AND device_unique_id=? AND data_created_timestamp=?",account,device,Long.toString(r.end()))) {
-            if(c.moveToFirst()&&!c.isNull(0)&&c.getInt(0)==r.value()) { unchanged++; return; }
+    private void sleepVitals(List<SyncRecord> records,List<SleepTimeline.Night> nights)throws Exception {
+        Map<Long,Map<Integer,SyncRecord>> byEnd=new LinkedHashMap<>();
+        for(var r:records)if(r.kind()==SyncRecord.BREATH||r.kind()>=SyncRecord.SLEEP_HEART&&r.kind()<=SyncRecord.SLEEP_HRV)byEnd.computeIfAbsent(r.end(),k->new HashMap<>()).put(r.kind(),r);
+        for(var entry:byEnd.entrySet()) {
+            var v=entry.getValue();SyncRecord hr=v.get(SyncRecord.SLEEP_HEART),oxygen=v.get(SyncRecord.SLEEP_OXYGEN),breath=v.get(SyncRecord.BREATH);
+            long[] expected={hr==null?0:hr.value(),hr==null?0:hr.distance(),hr==null?0:hr.calories(),oxygen==null?0:oxygen.value(),breath==null?0:breath.value()};
+            if(sleepIndexMatches(entry.getKey(),expected)){unchanged++;continue;}
+            Object index=fresh("SleepIndex");identity(index);set(index,"setDataTimestamp",entry.getKey());
+            String[] setters={"setAvgSleepHeartRate","setSleepHeartRateRangeLow","setSleepHeartRateRangeHigh","setAvgSleepSpo2","setBasalBreathe"};
+            for(int i=0;i<expected.length;i++)if(expected[i]>0)setBoxed(index,setters[i],Integer.class,(int)expected[i]);
+            insert(1049,List.of(index));if(!sleepIndexMatches(entry.getKey(),expected))throw new IllegalStateException("SLEEP_VITALS_READBACK_MISMATCH");inserted++;
         }
-        Object index=fresh("SleepIndex"); identity(index); set(index,"setDataTimestamp",r.end());
-        setBoxed(index,"setBasalBreathe",Integer.class,(int)r.value()); insert(1049,List.of(index)); inserted++;
-        try(Cursor c=db.query("SELECT basal_breathe FROM DBSleepIndex WHERE ssoid=? AND device_unique_id=? AND data_created_timestamp=?",account,device,Long.toString(r.end()))) {
-            if(!c.moveToFirst()||c.getInt(0)!=r.value()) throw new IllegalStateException("SLEEP_BREATH_READBACK_MISMATCH");
+        // OPPO's day UI displays the main sleep session. Keep naps out of its nightly trend.
+        Map<Integer,SleepTimeline.Night> mainNights=new TreeMap<>();
+        for(var night:nights)mainNights.merge(night.dateKey(),night,(a,b)->a.sleepMinutes()>=b.sleepMinutes()?a:b);
+        for(var night:mainNights.values()) {
+            var vital=byEnd.get(night.end());if(vital==null)continue;
+            var hr=vital.get(SyncRecord.SLEEP_HEART);if(hr!=null)sleepHeartDay(night.dateKey(),hr);
+            var hrv=vital.get(SyncRecord.SLEEP_HRV);if(hrv!=null) {
+                if(sleepHrvMatches(night.dateKey(),hrv)){unchanged++;continue;}
+                Object row=fresh("physicalMental.PhysicalMentalStat");set(row,"setSsoid",account);set(row,"setDataClient",device);set(row,"setDate",night.dateKey());
+                set(row,"setAvgSleepHrv",(int)hrv.value());set(row,"setMinSleepHrv",(int)hrv.distance());set(row,"setMaxSleepHrv",(int)hrv.calories());insert(1074,List.of(row));
+                if(!sleepHrvMatches(night.dateKey(),hrv))throw new IllegalStateException("SLEEP_HRV_READBACK_MISMATCH");inserted++;
+            }
+        }
+        if(!byEnd.isEmpty())ProbeLog.info("HEALTH_SYNC_SLEEP_VITALS_VERIFIED sessions="+byEnd.size()+" days="+mainNights.size());
+    }
+    private boolean sleepIndexMatches(long end,long[] expected)throws Exception {
+        try(Cursor c=db.query("SELECT avg_sleep_heart_rate,sleep_heart_rate_range_low,sleep_heart_rate_range_high,avg_sleep_spo2,basal_breathe FROM DBSleepIndex WHERE ssoid=? AND device_unique_id=? AND data_created_timestamp=?",account,device,Long.toString(end))) {
+            if(!c.moveToFirst())return false;for(int i=0;i<expected.length;i++)if(c.getLong(i)!=expected[i])return false;return true;
+        }
+    }
+    private boolean sleepHrvMatches(int date,SyncRecord hrv)throws Exception {
+        try(Cursor c=db.query("SELECT avg_sleep_hrv,min_sleep_hrv,max_sleep_hrv,base_hrv FROM DBPhysicalMentalStat WHERE ssoid=? AND data_client=? AND date=?",account,device,Integer.toString(date))) {
+            return c.moveToFirst()&&c.getLong(0)==hrv.value()&&c.getLong(1)==hrv.distance()&&c.getLong(2)==hrv.calories()&&(c.getLong(3)==0||c.getLong(3)==255);
+        }
+    }
+    private void sleepHeartDay(int date,SyncRecord hr)throws Exception {
+        LocalDate day=LocalDate.of(date/10000,date/100%100,date%100);ZoneId zone=ZoneId.of(hr.zone());
+        long from=day.atStartOfDay(zone).toInstant().toEpochMilli(),until=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        // 1071 has no source key. Preserve days containing another device's sleep report.
+        try(Cursor c=db.query("SELECT 1 FROM DBSleepIndex WHERE ssoid=? AND device_unique_id<>? AND data_created_timestamp>=? AND data_created_timestamp<? LIMIT 1",account,device,Long.toString(from),Long.toString(until))) {if(c.moveToFirst())return;}
+        if(sleepHeartMatches(date,hr)){unchanged++;return;}
+        // Native StatSleepHeartRate treats a missing baseline (0) as an abnormal threshold.
+        // Write the verified native DAO row with an absent baseline and no invented warning.
+        inRoomTransaction(()->{
+            Object dao=HostDatabase.call(db.room,"s0");Object row=type("com.heytap.databaseengineservice.db.table.newsleep.DBSleepHeartRateStat").getConstructor().newInstance();
+            set(row,"setSsoid",account);set(row,"setDate",date);set(row,"setAvgSleepHeartRate",(int)hr.value());set(row,"setMinHeartRate",(int)hr.distance());set(row,"setMaxHeartRate",(int)hr.calories());
+            set(row,"setSyncStatus",0);set(row,"setModifiedTimestamp",((Number)HostDatabase.call(dao,"b",new Class<?>[]{String.class},account)).longValue());HostDatabase.call(dao,"e",new Class<?>[]{List.class},List.of(row));
+        });
+        if(!sleepHeartMatches(date,hr))throw new IllegalStateException("SLEEP_HEART_DAY_READBACK_MISMATCH");inserted++;
+    }
+    private boolean sleepHeartMatches(int date,SyncRecord hr)throws Exception {
+        try(Cursor c=db.query("SELECT avg_sleep_heart_rate,min_hr,max_hr,reasonable_range_low,reasonable_range_high,warning_number FROM DBSleepHeartRateStat WHERE ssoid=? AND date=?",account,Integer.toString(date))) {
+            return c.moveToFirst()&&c.getLong(0)==hr.value()&&c.getLong(1)==hr.distance()&&c.getLong(2)==hr.calories()&&c.getLong(3)==0&&c.getLong(4)==0&&c.getLong(5)==0;
         }
     }
     private void insert(int table,List<Object> rows) throws Exception {

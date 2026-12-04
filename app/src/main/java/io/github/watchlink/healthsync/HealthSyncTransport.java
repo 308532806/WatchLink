@@ -1,5 +1,6 @@
 package io.github.watchlink.healthsync;
 
+import androidx.annotation.RequiresApi;
 import android.app.BroadcastOptions;
 import android.content.Context;
 import android.content.Intent;
@@ -13,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 /** No provider, files, resident owner process or unrestricted health-data broadcast. */
 public final class HealthSyncTransport {
     public static final String PULL = BuildConfig.APPLICATION_ID + ".healthsync.PULL_V1";
+    @RequiresApi(34)
     public static SyncBatch pull(Context app, int mask) throws Exception {
         int sourceUid = app.getPackageManager().getApplicationInfo(HealthSyncConfig.HUAWEI, 0).uid;
         String nonce = UUID.randomUUID().toString();

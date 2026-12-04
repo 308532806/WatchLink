@@ -15,10 +15,12 @@ public final class HealthSyncConfig {
     public static final String HRV = "health_sync_hrv";
     public static final String WORKOUT = "health_sync_workout";
     public static final String WRIST = "health_sync_wrist";
+    public static final String ECG = "health_sync_ecg";
+    public static final int ECG_BIT = 16;
     public static final String SCALE = "health_sync_scale";
     public static final int SCALE_BIT = 10;
     public static final int WORKOUT_BIT = 9;
-    public static final List<String> KEYS = List.of(ENABLED, ACTIVITY, HEART, OXYGEN, STRESS, SLEEP, WORKOUT, HRV, SCALE, WRIST);
+    public static final List<String> KEYS = List.of(ENABLED, ACTIVITY, HEART, OXYGEN, STRESS, SLEEP, WORKOUT, HRV, SCALE, WRIST, ECG);
     public static int mask(android.content.SharedPreferences prefs) {
         if (prefs == null || !prefs.getBoolean(ENABLED, false)) return 0;
         int mask=0;
@@ -28,6 +30,7 @@ public final class HealthSyncConfig {
         if(prefs.getBoolean(HRV,false))mask|=1<<SyncRecord.HRV;
         if(prefs.getBoolean(SCALE,false))mask|=1<<SCALE_BIT;
         if(prefs.getBoolean(WRIST,false))mask|=1<<SyncRecord.WRIST;
+        if(prefs.getBoolean(ECG,false))mask|=1<<ECG_BIT;
         return mask;
     }
     private HealthSyncConfig() {}

@@ -357,6 +357,7 @@ public final class WatchLinkModule extends XposedModule {
         worker.start();
     }
 
+    @RequiresApi(34)
     private void launchHealthSync(ClassLoader loader, Context ctx) {
         if("com.heytap.health".equals(ctx.getPackageName())) {
             OHealthHrvBridge hrv=new OHealthHrvBridge(this,loader,ctx,openRemotePreferences()); oHealthHrvBridge=hrv;

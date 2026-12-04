@@ -1,5 +1,6 @@
 package io.github.watchlink.xposed;
 
+import androidx.annotation.RequiresApi;
 import android.app.BroadcastOptions;
 import android.content.*;
 import android.os.*;
@@ -10,6 +11,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Current active route comes from PhoneService, including temporarily disconnected wearables. */
+@RequiresApi(34)
 final class HealthSyncWatchIdentity implements AutoCloseable {
     private static final String ACTION=BuildConfig.APPLICATION_ID+".healthsync.WATCH_ID_V1";
     private final Context app;

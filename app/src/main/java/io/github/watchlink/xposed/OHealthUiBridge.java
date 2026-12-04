@@ -1,5 +1,6 @@
 package io.github.watchlink.xposed;
 
+import androidx.annotation.RequiresApi;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -18,6 +19,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Native sleep cards receive honest supplements for unstaged naps and nightly breathing averages. */
+@RequiresApi(34)
 final class OHealthUiBridge implements AutoCloseable {
     private final XposedInterface module;
     private final ClassLoader loader;
@@ -29,23 +31,29 @@ final class OHealthUiBridge implements AutoCloseable {
             new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-health-ui-read");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
     private final Map<Object,Object> bindings=new WeakHashMap<>();
     private final Map<Object,List<Restore>> restores=new WeakHashMap<>();
-    private record WristPoint(long time,int value) {}
-    private record WristSnapshot(String account,List<WristPoint> points) {}
+    record WristPoint(long time,int value) {}
+    record WristSnapshot(String account,List<WristPoint> points) {}
     private record Visual(View view,int visibility,CharSequence text) {
         void restore(){view.setVisibility(visibility);if(view instanceof TextView label)label.setText(text);}
     }
     private final Map<Object,WristSnapshot> wristData=new WeakHashMap<>();
     private final Map<Object,List<Visual>> wristVisuals=new WeakHashMap<>();
     private volatile boolean closed;
+    private OHealthWristPage wristPage;
+    private OHealthEcgBridge ecgPage;
+    private final Map<View,Boolean> activityNotes=new WeakHashMap<>();
+    private final Map<View,Object> wristRoots=new WeakHashMap<>();
+    private final ThreadLocal<Boolean> paintingWrist=ThreadLocal.withInitial(()->false);
     private final ThreadLocal<Boolean> scaleCard=ThreadLocal.withInitial(()->false);
     private java.lang.reflect.Method accountGetter;
     private record Restore(TextView text,CharSequence value,int visibility,View row,int rowVisibility,View.OnClickListener click) {
         void restore() { text.setText(value); text.setVisibility(visibility); row.setVisibility(rowVisibility); row.setOnClickListener(click); }
     }
-    private record Supplement(String account,String naps,int napCount,Integer breath,Integer hrv,long date) {}
+    private record Supplement(String account,String naps,int napCount,Integer breath,Integer hrv,Integer oxygen,long date) {}
     OHealthUiBridge(XposedInterface module,ClassLoader loader,Context app,SharedPreferences settings) {
         this.module=module; this.loader=loader; this.app=app; this.settings=settings; worker.allowCoreThreadTimeOut(true);
     }
+    private boolean feature(String key){return !closed&&settings.getBoolean(HealthSyncConfig.ENABLED,false)&&settings.getBoolean(key,false);}
     void install() {
         try {
             if(app.getPackageManager().getPackageInfo(app.getPackageName(),0).getLongVersionCode()!=6111100L) return;
@@ -62,15 +70,15 @@ final class OHealthUiBridge implements AutoCloseable {
                     Class.forName("com.heytap.databaseengine.model.weight.FamilyMemberInfo",false,loader),
                     Class.forName("kotlin.jvm.functions.Function1",false,loader),Class.forName("androidx.compose.runtime.Composer",false,loader),int.class};
             var candidates=Arrays.stream(dayCard.getDeclaredMethods()).filter(m->Arrays.equals(m.getParameterTypes(),parameters)).toList();
-            if(candidates.size()==2)for(var candidate:candidates)handles.add(module.hook(candidate).setId("healthsync.scale.card."+candidate.getName()).intercept(chain->{
+            if(candidates.size()==2)for(var candidate:candidates)handles.add(HealthSyncHooks.hook(module,candidate,"healthsync.scale.card."+candidate.getName()).intercept(chain->{
                 boolean prior=scaleCard.get();scaleCard.set(true);
                 try{return chain.proceed();}finally{if(prior)scaleCard.set(true);else scaleCard.remove();}
             }));
             ProbeLog.info("HEALTH_SYNC_SCALE_UI_READY cards="+candidates.size());
             Class<?> weight=Class.forName("com.heytap.databaseengine.model.weight.WeightBodyFat",false,loader);
-            handles.add(module.hook(weight.getDeclaredMethod("getSource")).setId("healthsync.scale.presentation").intercept(chain->{
+            handles.add(HealthSyncHooks.hook(module,weight.getDeclaredMethod("getSource"),"healthsync.scale.presentation").intercept(chain->{
                 Object result=chain.proceed(),row=chain.getThisObject();
-                if(result==null&&!closed&&scaleCard.get()&&settings.getBoolean(HealthSyncConfig.SCALE,false)) {
+                if(result==null&&!closed&&scaleCard.get()&&feature(HealthSyncConfig.SCALE)) {
                     try {
                     String source=(String)HostDatabase.call(row,"getDeviceUniqueId");
                     if(source!=null&&source.matches("WatchLink:[0-9a-f]{64}")&&account().equals(HostDatabase.call(row,"getSsoid"))
@@ -88,18 +96,18 @@ final class OHealthUiBridge implements AutoCloseable {
                 String[] symbol=entry.getValue().split("#");
                 var method=Class.forName(symbol[0],false,loader).getDeclaredMethod(symbol[1],bean);
                 boolean signs=entry.getKey().equals("SleepSignsCard");
-                handles.add(module.hook(method).setId("healthsync.sleep."+entry.getKey()).intercept(chain->{
+                handles.add(HealthSyncHooks.hook(module,method,"healthsync.sleep."+entry.getKey()).intercept(chain->{
                     Object card=chain.getThisObject(), value=chain.getArg(0), token=new Object();
                     restore(card); bindings.put(card,token);
                     Object result=chain.proceed();
-                    if(!closed && settings.getBoolean(HealthSyncConfig.SLEEP,false) && !family(card)) {
+                    if(!closed && feature(HealthSyncConfig.SLEEP) && !family(card)) {
                         long date=((Number)HostDatabase.call(value,"getCurDayEndTime")).longValue();
                         View root=find(card,signs?"rvBreathRate":"tv_from_phone");
                         if(root!=null) worker.execute(()-> {
                             try {
                                 Supplement supplement=load(date);
-                                main.post(()-> { if(!closed && bindings.get(card)==token && root.isAttachedToWindow()
-                                        && settings.getBoolean(HealthSyncConfig.SLEEP,false)) {
+                                root.post(()-> { if(!closed && bindings.get(card)==token && root.isAttachedToWindow()
+                                        && feature(HealthSyncConfig.SLEEP)) {
                                     try { if(supplement.account().equals(account()))paint(card,signs,supplement); } catch(Exception ignored) {}
                                 } });
                             } catch(Exception e) { Throwable cause=e; while(cause.getCause()!=null)cause=cause.getCause();
@@ -109,13 +117,57 @@ final class OHealthUiBridge implements AutoCloseable {
                     return result;
                 }));
             }
+            OHealthWristPage page=new OHealthWristPage(module,loader,app,settings,this);
+            try {page.install();wristPage=page;}catch(Exception e){page.close();ProbeLog.info("HEALTH_SYNC_WRIST_PAGE_UNAVAILABLE error="+e.getClass().getSimpleName());}
+            OHealthEcgBridge ecg=new OHealthEcgBridge(module,loader,app,settings,this);
+            try{ecg.install();ecgPage=ecg;}catch(Exception e){ecg.close();ProbeLog.info("HEALTH_SYNC_ECG_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
             installWristCard(symbols);
+            installActivityNotes();
             ProbeLog.info("HEALTH_SYNC_UI_READY");
         } catch(Exception e) { ProbeLog.info("HEALTH_SYNC_UI_UNAVAILABLE error="+e.getClass().getSimpleName()); }
+    }
+    private void installActivityNotes() throws Exception {
+        for(String name:List.of("com.heytap.health.step.detail.ui.stephistory2.fragment.StepDetailDayFrag","com.heytap.health.daily.ui.fragment.DailyConsumptionDayFrag")) {
+            handles.add(HealthSyncHooks.hook(module,Class.forName(name,false,loader).getDeclaredMethod("initView",View.class),"healthsync.activity.note."+name).intercept(chain->{
+                Object result=chain.proceed();Object fragment=chain.getThisObject();View root=(View)chain.getArg(0);
+                if(!closed&&root!=null&&feature(HealthSyncConfig.ACTIVITY)) {
+                    android.app.Activity activity=(android.app.Activity)HostDatabase.call(fragment,"getActivity");
+                    if(activity!=null&&activity.getIntent().getSerializableExtra("ARGUMENT_MORE_DATA_DETAIL")==null)worker.execute(()->{
+                        try {String uid=account();boolean present=false;long until=System.currentTimeMillis();
+                            for(Object row:read(1001,until-7L*86400000,until,uid)) {
+                                String source=(String)HostDatabase.call(row,"getDeviceUniqueId");
+                                if(source!=null&&source.matches("WatchLink:[0-9a-f]{64}")&&uid.equals(HostDatabase.call(row,"getSsoid"))){present=true;break;}
+                            }
+                            if(present)root.post(()->{try{
+                                if(closed||!root.isAttachedToWindow()||!uid.equals(account())||!feature(HealthSyncConfig.ACTIVITY))return;
+                                String id=name.contains("StepDetail")?"stat_recycle_view":"recycler_view";
+                                View target=root.findViewById(app.getResources().getIdentifier(id,"id",app.getPackageName()));
+                                if(target==null)return;View branch=target;android.view.ViewParent parent=target.getParent();
+                                while(parent instanceof View view&&!(parent instanceof android.widget.LinearLayout)){branch=view;parent=parent.getParent();}
+                                if(!(parent instanceof android.widget.LinearLayout container)){ProbeLog.info("HEALTH_SYNC_ACTIVITY_NOTE_LAYOUT_UNAVAILABLE");return;}
+                                TextView note=new TextView(activity);note.setText("华为同步：曲线展示已有分钟明细，日总量保留华为汇总。缺失时段不补点，明细之和可能低于总量。");note.setTextSize(13);
+                                int pad=Math.round(16*activity.getResources().getDisplayMetrics().density);note.setPadding(pad,pad,pad,pad);container.addView(note,container.indexOfChild(branch),new android.widget.LinearLayout.LayoutParams(-1,-2));activityNotes.put(note,true);
+                                ProbeLog.info("HEALTH_SYNC_ACTIVITY_NOTE_VISIBLE");
+                            }catch(Exception ignored){}});
+                        }catch(Exception e){ProbeLog.info("HEALTH_SYNC_ACTIVITY_NOTE_READ_FAILED error="+e.getClass().getSimpleName());}
+                    });
+                }
+                return result;
+            }));
+        }
     }
     private void installWristCard(Map<String,String> symbols) {
         try {
             String name=symbols.get("WristTemperatureCard");if(name==null)return;
+            Class<?> common=Class.forName("com.heytap.health.main.card.common.HealthCommonCardView",false,loader);
+            handles.add(HealthSyncHooks.hook(module,common.getMethod("setDataModel",String.class),"healthsync.wrist.card.reuse").intercept(chain->{
+                if(!paintingWrist.get()) {
+                    View root=(View)chain.getThisObject();
+                    for(Object old:new ArrayList<>(wristVisuals.keySet())) {var saved=wristVisuals.get(old);if(saved!=null&&!saved.isEmpty()&&saved.get(0).view()==root)restoreWrist(old);}
+                    wristRoots.put(root,new Object());
+                }
+                return chain.proceed();
+            }));
             Class<?> cardType=Class.forName(name,false,loader);
             Class<?> holder=Class.forName("androidx.recyclerview.widget.RecyclerView$ViewHolder",false,loader);
             var bind=Arrays.stream(cardType.getDeclaredMethods()).filter(m->m.getReturnType()==void.class
@@ -123,23 +175,28 @@ final class OHealthUiBridge implements AutoCloseable {
             var click=Arrays.stream(cardType.getDeclaredMethods()).filter(m->m.getReturnType()==void.class
                     &&Arrays.equals(m.getParameterTypes(),new Class<?>[]{Context.class})).toList();
             if(bind.size()!=1||click.size()!=1)throw new IllegalStateException("WRIST_CARD_CONTRACT");
-            handles.add(module.hook(bind.get(0)).setId("healthsync.wrist.card").intercept(chain->{
+            handles.add(HealthSyncHooks.hook(module,bind.get(0),"healthsync.wrist.card").intercept(chain->{
                 Object card=chain.getThisObject(),token=new Object(); restoreWrist(card);bindings.put(card,token);
                 Object result=chain.proceed();
-                if(!closed&&settings.getBoolean(HealthSyncConfig.WRIST,false)) {
+                if(!closed&&feature(HealthSyncConfig.WRIST)) {
                     View root=commonCard(card);
+                    Object rootToken=wristRoots.get(root);
                     if(root!=null)worker.execute(()->{
                         try {
                             WristSnapshot snapshot=loadWrist();
                             main.post(()->{
                                 try {
-                                    if(!closed&&bindings.get(card)==token&&root.isAttachedToWindow()
-                                            &&settings.getBoolean(HealthSyncConfig.WRIST,false)&&snapshot.account().equals(account())&&!snapshot.points().isEmpty()) {
+                                    if(!closed&&bindings.get(card)==token&&wristRoots.get(root)==rootToken&&root.isAttachedToWindow()
+                                            &&feature(HealthSyncConfig.WRIST)&&snapshot.account().equals(account())&&!snapshot.points().isEmpty()) {
                                         List<Visual> visuals=new ArrayList<>(); snapshotViews(root,visuals); wristVisuals.put(card,visuals);wristData.put(card,snapshot);
                                         WristPoint latest=snapshot.points().get(snapshot.points().size()-1);
-                                        HostDatabase.call(root,"setDataModel",new Class<?>[]{String.class},"手腕温度");
+                                        paintingWrist.set(true);
+                                        try {
+                                        HostDatabase.call(root,"setDataModel",new Class<?>[]{String.class},"皮肤温度");
                                         HostDatabase.call(root,"setDataContent",new Class<?>[]{CharSequence.class},String.format(Locale.getDefault(),"%.2f ℃",latest.value()/100.0));
-                                        HostDatabase.call(root,"setDataNotice",new Class<?>[]{String.class},time(latest.time())+" · 单次测量");
+                                        HostDatabase.call(root,"setDataNotice",new Class<?>[]{String.class},DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(latest.time()).atZone(ZoneId.systemDefault()))+" · 单次测量");
+                                        clearWristExtras(root);
+                                        } finally {paintingWrist.remove();}
                                         ProbeLog.info("HEALTH_SYNC_WRIST_CARD_VISIBLE count="+snapshot.points().size());
                                     }
                                 }catch(Exception e){ProbeLog.info("HEALTH_SYNC_WRIST_UI_FAILED error="+e.getClass().getSimpleName());}
@@ -149,21 +206,14 @@ final class OHealthUiBridge implements AutoCloseable {
                 }
                 return result;
             }));
-            handles.add(module.hook(click.get(0)).setId("healthsync.wrist.history").intercept(chain->{
+            handles.add(HealthSyncHooks.hook(module,click.get(0),"healthsync.wrist.history").intercept(chain->{
                 WristSnapshot snapshot=wristData.get(chain.getThisObject());
                 try {
-                    if(snapshot!=null&&!closed&&settings.getBoolean(HealthSyncConfig.WRIST,false)&&snapshot.account().equals(account())) {
+                    if(snapshot!=null&&!closed&&feature(HealthSyncConfig.WRIST)&&snapshot.account().equals(account())) {
                         Context context=(Context)chain.getArg(0);
                         if(context!=null) {
-                            StringBuilder message=new StringBuilder("华为运动健康的皮肤温度测量。尚无睡眠基线，不生成相对变化曲线。\n");
-                            List<WristPoint> points=snapshot.points();
-                            for(int i=points.size()-1;i>=Math.max(0,points.size()-100);i--) {
-                                WristPoint point=points.get(i);
-                                message.append('\n').append(DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").format(Instant.ofEpochMilli(point.time()).atZone(ZoneId.systemDefault())))
-                                        .append("  ").append(String.format(Locale.getDefault(),"%.2f ℃",point.value()/100.0));
-                            }
-                            if(points.size()>100)message.append("\n显示最近 100 次测量");
-                            new AlertDialog.Builder(context).setTitle("腕温 · 皮肤温度").setMessage(message).setPositiveButton("完成",null).show();
+                            if(wristPage==null)return chain.proceed();
+                            context.startActivity(new android.content.Intent().setClassName(app.getPackageName(),OHealthWristPage.ACTIVITY).putExtra(OHealthWristPage.EXTRA,true));
                             return null;
                         }
                     }
@@ -173,9 +223,9 @@ final class OHealthUiBridge implements AutoCloseable {
             ProbeLog.info("HEALTH_SYNC_WRIST_UI_READY");
         }catch(Exception e){ProbeLog.info("HEALTH_SYNC_WRIST_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
     }
-    private WristSnapshot loadWrist() throws Exception {
+    WristSnapshot loadWrist() throws Exception {
         String uid=account();long until=System.currentTimeMillis();List<WristPoint> points=new ArrayList<>();
-        for(Object row:read(1063,until-7L*86400000,until,uid)) {
+        for(Object row:read(1063,until-366L*86400000,until,uid)) {
             String source=(String)HostDatabase.call(row,"getDataClient");
             if(source==null||!source.matches("WatchLink:[0-9a-f]{64}")||!uid.equals(HostDatabase.call(row,"getSsoid")))continue;
             int value=(int)number(row,"getValue");
@@ -186,6 +236,12 @@ final class OHealthUiBridge implements AutoCloseable {
         if(!uid.equals(account()))throw new IllegalStateException("OPPO_ACCOUNT_CHANGED");
         return new WristSnapshot(uid,List.copyOf(points));
     }
+    private void clearWristExtras(View root) {
+        Set<Integer> keep=new HashSet<>();for(String id:List.of("tv_title","tv_content","tv_notice"))keep.add(app.getResources().getIdentifier(id,"id",app.getPackageName()));
+        clearWristText(root,keep);
+        for(String id:List.of("frame_layout","view_cus_bg")){View v=root.findViewById(app.getResources().getIdentifier(id,"id",app.getPackageName()));if(v!=null)v.setVisibility(View.GONE);}
+    }
+    private void clearWristText(View v,Set<Integer> keep){if(v instanceof TextView&&!keep.contains(v.getId()))v.setVisibility(View.GONE);if(v instanceof android.view.ViewGroup g)for(int i=0;i<g.getChildCount();i++)clearWristText(g.getChildAt(i),keep);}
     private View commonCard(Object card) throws Exception {
         for(Class<?> c=card.getClass();c!=null;c=c.getSuperclass())for(Field f:c.getDeclaredFields())
             if(f.getType().getName().equals("com.heytap.health.main.card.common.HealthCommonCardView")) {f.setAccessible(true);return (View)f.get(card);}
@@ -206,7 +262,7 @@ final class OHealthUiBridge implements AutoCloseable {
         }
         return !found;
     }
-    private String account() throws Exception {
+    String account() throws Exception {
         String uid=(String)HostDatabase.call(accountGetter.invoke(null),"getSsoid");
         if(uid==null||uid.isBlank()||uid.equals("0")||uid.startsWith("com.")) throw new IllegalStateException("OPPO_LOGIN_REQUIRED");
         return uid;
@@ -219,11 +275,20 @@ final class OHealthUiBridge implements AutoCloseable {
         HostDatabase.call(request,"setEndTime",new Class<?>[]{long.class},end);
         HostDatabase.call(request,"setDataTable",new Class<?>[]{int.class},table);
         HostDatabase.call(request,"setGroupUnitType",new Class<?>[]{int.class},0);
+        if(table==1074){
+            // The raw DAO excludes records without a stress state. Use the native daily
+            // query with an account/source-bound filter and a separate group per device.
+            HostDatabase.call(request,"setGroupUnitType",new Class<?>[]{int.class},4);
+            HostDatabase.call(request,"setReadHealthDataType",new Class<?>[]{int.class},OHealthHrvBridge.READ_IMPORTED_SLEEP_HRV);
+        }
+        // Native 103 reads one source-identifiable row per device with steps in this window.
+        // one_day_or_one_data silently replaces the supplied date range with an older day.
+        if(table==1001)HostDatabase.call(request,"setAggregateType",new Class<?>[]{int.class},103);
         Object api=Class.forName("com.heytap.databaseengine.api.SportHealthDataAPI",false,loader).getMethod("getInstance").invoke(null);
         Object result=HostDatabase.call(api,"readSportHealthData",new Class<?>[]{option},request);
         result=HostDatabase.call(result,"timeout",new Class<?>[]{long.class,TimeUnit.class},10L,TimeUnit.SECONDS);
         result=HostDatabase.call(result,"blockingFirst");
-        if(((Number)HostDatabase.call(result,"getErrorCode")).intValue()!=0) throw new IllegalStateException("OPPO_READ_FAILED");
+        int error=((Number)HostDatabase.call(result,"getErrorCode")).intValue();if(error==101005)return List.of();if(error!=0){ProbeLog.info("HEALTH_SYNC_UI_NATIVE_READ_FAILED table="+table+" code="+error);throw new IllegalStateException("OPPO_READ_FAILED");}
         Object rows=HostDatabase.call(result,"getObj"); return rows instanceof List<?> list?list:List.of();
     }
     private Supplement load(long date) throws Exception {
@@ -234,7 +299,7 @@ final class OHealthUiBridge implements AutoCloseable {
                 if(day!=null) throw new IllegalStateException("SLEEP_DAY_AMBIGUOUS"); day=row;
             }
         }
-        if(day==null)return new Supplement(uid,"",0,null,null,date);
+        if(day==null)return new Supplement(uid,"",0,null,null,null,0);
         String device=(String)HostDatabase.call(day,"getDeviceUniqueId");
         StringBuilder naps=new StringBuilder(); int count=0;
         for(Object part:(List<?>)HostDatabase.call(day,"getSleepDayFrgDataList")) {
@@ -246,31 +311,44 @@ final class OHealthUiBridge implements AutoCloseable {
         }
         Object mainSleep=HostDatabase.call(day,"getSleepMainData");
         long end=mainSleep==null?number(day,"getSleepOutTime"):number(mainSleep,"getSleepOutTime");
-        Integer breath=null;
+        Integer breath=null,oxygen=null;
         for(Object row:read(1049,date-24L*3600000,date,uid)) if(device.equals(HostDatabase.call(row,"getDeviceUniqueId"))
                 && number(row,"getDataTimestamp")==end) {
+            Object oxygenValue=HostDatabase.call(row,"getAvgSleepSpo2");
+            if(oxygenValue instanceof Number n&&n.intValue()>0&&n.intValue()<=100)oxygen=n.intValue();
             Object value=HostDatabase.call(row,"getBasalBreathe");
             if(value instanceof Number n && n.intValue()>=60 && n.intValue()<=500) breath=n.intValue();
         }
         if(!uid.equals(account())) throw new IllegalStateException("OPPO_ACCOUNT_CHANGED");
-        Integer hrv=settings.getBoolean(HealthSyncConfig.HRV,false)?0:null;
-        return new Supplement(uid,naps.toString(),count,breath,hrv,date);
+        Integer hrv=feature(HealthSyncConfig.HRV)?0:null;
+        for(Object row:read(1074,date-24L*3600000,date,uid))if(device.equals(HostDatabase.call(row,"getDataClient"))&&number(row,"getDate")==number(day,"getDate")) {
+            int average=(int)number(row,"getAvgSleepHrv");if(average>0&&average<=200)hrv=average;
+        }
+        return new Supplement(uid,naps.toString(),count,breath,hrv,oxygen,date);
     }
     private void paint(Object card,boolean signs,Supplement value) {
         try {
-            if(signs && value.hrv()!=null && settings.getBoolean(HealthSyncConfig.HRV,false)) {
+            if(signs&&value.date()>0) {
+                TextView label=(TextView)find(card,"tvDatumHeartRateTitle");
+                if(label!=null){remember(card,label,label);label.setText("睡眠平均心率");}
+            }
+            if(signs&&value.oxygen()!=null) {
+                View row=find(card,"rvAverageSpo2");TextView text=(TextView)find(card,"tvAverageSpo2Value");
+                if(row!=null&&text!=null){remember(card,text,row);text.setText(value.oxygen()+"%");text.setVisibility(View.VISIBLE);row.setVisibility(View.VISIBLE);}
+            }
+            if(signs && value.hrv()!=null) {
                 View row=find(card,"rvHrv"); TextView text=(TextView)find(card,"tvHrvValue");
                 if(row!=null&&text!=null) {
-                    remember(card,text,row); text.setText("查看全天 HRV");
+                    remember(card,text,row); text.setText(value.hrv()>0?value.hrv()+" 毫秒":"查看全天 HRV");
                     List<TextView> labels=new ArrayList<>(); collectLabels(row,text,labels);
-                    if(labels.size()==1) { TextView label=labels.get(0); remember(card,label,label); label.setText("全天 HRV"); }
+                    if(labels.size()==1) { TextView label=labels.get(0); remember(card,label,label); label.setText(value.hrv()>0?"睡眠 HRV":"全天 HRV"); }
                     text.setVisibility(View.VISIBLE); row.setVisibility(View.VISIBLE);
                     row.setOnClickListener(v->{
                         try {
-                            if(!value.account().equals(account())||!settings.getBoolean(HealthSyncConfig.HRV,false))return;
+                            if(!value.account().equals(account())||!(feature(HealthSyncConfig.HRV)||feature(HealthSyncConfig.SLEEP)))return;
                             android.content.Intent intent=new android.content.Intent().setClassName(app.getPackageName(),
                                     "com.heytap.health.hrv.hrv.HrvHistoryActivity");
-                            intent.putExtra("allDay",true).putExtra("currentDayTime",value.date());
+                            intent.putExtra("allDay",value.hrv()<=0).putExtra("currentDayTime",value.date());
                             v.getContext().startActivity(intent);
                         } catch(Exception e) { ProbeLog.info("HEALTH_SYNC_HRV_OPEN_FAILED error="+e.getClass().getSimpleName()); }
                     });
@@ -318,7 +396,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private static long number(Object row,String method) throws Exception { return ((Number)HostDatabase.call(row,method)).longValue(); }
     private static String time(long time) { return DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())); }
     @Override public void close() {
-        closed=true; worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
-        main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); for(var card:new ArrayList<>(wristVisuals.keySet()))restoreWrist(card); bindings.clear(); });
+        closed=true; if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
+        main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); for(var card:new ArrayList<>(wristVisuals.keySet()))restoreWrist(card); bindings.clear(); for(View note:new ArrayList<>(activityNotes.keySet()))if(note.getParent() instanceof android.view.ViewGroup group)group.removeView(note);activityNotes.clear(); });
     }
 }

@@ -1,5 +1,6 @@
 package io.github.watchlink.xposed;
 
+import androidx.annotation.RequiresApi;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Host-owned lifecycle. All database work runs outside hook/receiver callbacks. */
+@RequiresApi(34)
 final class HealthSyncBridge implements AutoCloseable {
     private final Context app;
     private final ClassLoader loader;
