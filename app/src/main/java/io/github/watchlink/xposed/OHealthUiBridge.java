@@ -325,7 +325,8 @@ final class OHealthUiBridge implements AutoCloseable {
                             if(!value.account().equals(account())||!feature(HealthSyncConfig.HRV))return;
                             android.content.Intent intent=new android.content.Intent().setClassName(app.getPackageName(),
                                     "com.heytap.health.hrv.hrv.HrvHistoryActivity");
-                            intent.putExtra("allDay",value.hrv()<=0).putExtra("currentDayTime",value.date());
+                            // Keep the selected sleep date, but open the native all-day HRV chart.
+                            intent.putExtra("allDay",true).putExtra("currentDayTime",value.date());
                             v.getContext().startActivity(intent);
                         } catch(Exception e) { ProbeLog.info("HEALTH_SYNC_HRV_OPEN_FAILED error="+e.getClass().getSimpleName()); }
                     });
