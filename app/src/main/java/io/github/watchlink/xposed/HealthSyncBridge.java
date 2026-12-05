@@ -62,9 +62,9 @@ final class HealthSyncBridge implements AutoCloseable {
                     IBinder callback=intent.getExtras()==null?null:intent.getExtras().getBinder("reply");String nonce=intent.getStringExtra("nonce");int uid=getSentFromUid();
                     if(callback==null||nonce==null||nonce.length()!=36)return;
                     if(!working.compareAndSet(false,true)){HealthSyncTransport.fail(callback,nonce,"SOURCE_BUSY");return;}
-                    worker.execute(()->{try{String mac=primaryMac();HuaweiHealthReader reader=new HuaweiHealthReader(app,loader);
+                    io.github.watchlink.healthsync.SessionWork.submit(worker,working,()->{try{String mac=primaryMac();HuaweiHealthReader reader=new HuaweiHealthReader(app,loader);
                         HealthSyncSession.serve(callback,nonce,uid,worker,(mask,from,until)->reader.read(mac,mask,from,until),()->closed?0:HealthSyncConfig.mask(settings),()->working.set(false));
-                    }catch(Exception e){working.set(false);HealthSyncTransport.fail(callback,nonce,code(e));}});return;
+                    }catch(Throwable e){working.set(false);HealthSyncTransport.fail(callback,nonce,code(e));}},e->HealthSyncTransport.fail(callback,nonce,code(e)));return;
                 }
                 boolean pull = huawei && HealthSyncTransport.PULL.equals(intent.getAction());
                 if (pull ? !trustedPackage(getSentFromUid(),getSentFromPackage(),HealthSyncConfig.OHEALTH)
@@ -129,6 +129,7 @@ final class HealthSyncBridge implements AutoCloseable {
         int mask=HealthSyncConfig.mask(settings);
         if(single) mask&=1<<io.github.watchlink.healthsync.SyncRecord.HEART;
         if(mask==0) throw new IllegalStateException("SYNC_DISABLED");
+        io.github.watchlink.healthsync.CloudPolicyRuntime.requestLoad();
         var prefs=app.getSharedPreferences("watchlink_health_sync_windows_v2",Context.MODE_PRIVATE);
         OHealthWriter writer=new OHealthWriter(app,loader,()->!closed,settings);
         String account=writer.accountToken();

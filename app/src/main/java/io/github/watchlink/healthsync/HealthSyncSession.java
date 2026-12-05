@@ -17,7 +17,9 @@ public final class HealthSyncSession implements AutoCloseable {
     public static final String OPEN=BuildConfig.APPLICATION_ID+".healthsync.SESSION_V2";
     private static final long LEASE_MS=8*60_000;
     private final IBinder remote; private final String nonce;private final int uid;
-    private HealthSyncSession(IBinder remote,String nonce,int uid){this.remote=remote;this.nonce=nonce;this.uid=uid;}
+    // The source links to this Binder's lifetime, not to any individual pull callback.
+    private IBinder lifetimeCallback;
+    private HealthSyncSession(IBinder remote,String nonce,int uid,IBinder callback){this.remote=remote;this.nonce=nonce;this.uid=uid;this.lifetimeCallback=callback;}
     public static HealthSyncSession open(Context app)throws Exception {
         int uid=app.getPackageManager().getApplicationInfo(HealthSyncConfig.HUAWEI,0).uid;
         String nonce=UUID.randomUUID().toString();long deadline=SystemClock.elapsedRealtime()+30_000;
@@ -32,7 +34,7 @@ public final class HealthSyncSession implements AutoCloseable {
         Bundle extras=new Bundle();extras.putBinder("reply",callback);extras.putString("nonce",nonce);
         BroadcastOptions options=BroadcastOptions.makeBasic();options.setShareIdentityEnabled(true);
         app.sendBroadcast(new Intent(OPEN).setPackage(HealthSyncConfig.HUAWEI).putExtras(extras).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,options.toBundle());
-        try{return new HealthSyncSession(result.get(30,TimeUnit.SECONDS),nonce,uid);}finally{result.cancel(false);}
+        try{return new HealthSyncSession(result.get(30,TimeUnit.SECONDS),nonce,uid,callback);}finally{result.cancel(false);}
     }
     @FunctionalInterface public interface Reader {SyncBatch read(int mask,long from,long until)throws Exception;}
     /** Called once on the source worker, after sender UID/package validation and identity lookup. */
@@ -40,25 +42,27 @@ public final class HealthSyncSession implements AutoCloseable {
         long deadline=SystemClock.elapsedRealtime()+LEASE_MS;AtomicBoolean closed=new AtomicBoolean(),pending=new AtomicBoolean();
         Runnable close=()->{if(closed.compareAndSet(false,true))finished.run();};
         IBinder.DeathRecipient death=close::run;reply.linkToDeath(death,0);
-        var expiry=worker.schedule(close,LEASE_MS,TimeUnit.MILLISECONDS);
+        final ScheduledFuture<?> expiry;
+        try{expiry=worker.schedule(close,LEASE_MS,TimeUnit.MILLISECONDS);}catch(Throwable error){close.run();reply.unlinkToDeath(death,0);throw error;}
         Binder endpoint=new Binder(){@Override protected boolean onTransact(int code,Parcel data,Parcel ack,int flags){
             if(getCallingUid()!=targetUid||closed.get()||SystemClock.elapsedRealtime()>deadline||!nonce.equals(data.readString()))return false;
             if(code==2){data.enforceNoDataAvail();close.run();expiry.cancel(false);reply.unlinkToDeath(death,0);return true;}
             if(code!=1||pending.get())return false;
             int mask=data.readInt();long from=data.readLong(),until=data.readLong();String known=data.readString();IBinder callback=data.readStrongBinder();data.enforceNoDataAvail();
             if(callback==null||known==null||known.length()>64||!pending.compareAndSet(false,true))return false;
-            worker.execute(()->{try{
+            SessionWork.submit(worker,pending,()->{
                 if(closed.get()||(enabled.getAsInt()&mask)!=mask||mask==0)throw new IllegalStateException("SYNC_DISABLED");
                 SyncBatch batch=reader.read(mask,from,until);
                 if(closed.get()||(enabled.getAsInt()&mask)!=mask)throw new IllegalStateException("SYNC_DISABLED");
                 pending.set(false);
                 if(batch.contentHash().equals(known))HealthSyncTransport.unchanged(callback,nonce);else HealthSyncTransport.send(callback,nonce,batch);
-            }catch(Exception e){pending.set(false);Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();String error=cause.getMessage();HealthSyncTransport.fail(callback,nonce,error!=null&&error.matches("[A-Z_]{3,80}")?error:"SOURCE_READ_FAILED");}finally{pending.set(false);}});
+            },e->{Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();String error=cause.getMessage();HealthSyncTransport.fail(callback,nonce,error!=null&&error.matches("[A-Z_]{3,80}")?error:"SOURCE_READ_FAILED");});
             return true;
         }};
         Parcel p=Parcel.obtain();try{p.writeString(nonce);p.writeStrongBinder(endpoint);if(!reply.transact(1,p,null,IBinder.FLAG_ONEWAY))throw new IllegalStateException("TARGET_SESSION_EXPIRED");}catch(Exception e){close.run();expiry.cancel(false);reply.unlinkToDeath(death,0);throw e;}finally{p.recycle();}
     }
     public HealthSyncTransport.PullResult pull(int mask,long from,long until,String known)throws Exception {
+        if(lifetimeCallback==null)throw new IllegalStateException("SOURCE_SESSION_CLOSED");
         CompletableFuture<byte[]> result=new CompletableFuture<>();ChunkAccumulator chunks=new ChunkAccumulator();long deadline=SystemClock.elapsedRealtime()+90_000;
         Binder callback=new Binder(){@Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags){
             if(getCallingUid()!=uid||result.isDone()||SystemClock.elapsedRealtime()>deadline)return false;
@@ -74,5 +78,5 @@ public final class HealthSyncSession implements AutoCloseable {
         Parcel p=Parcel.obtain();try{p.writeString(nonce);p.writeInt(mask);p.writeLong(from);p.writeLong(until);p.writeString(known);p.writeStrongBinder(callback);if(!remote.transact(1,p,null,0))throw new IllegalStateException("SOURCE_SESSION_EXPIRED");}finally{p.recycle();}
         try{byte[] bytes=result.get(90,TimeUnit.SECONDS);if(bytes.length==0)return new HealthSyncTransport.PullResult(null,known);SyncBatch batch=SyncBatch.decode(bytes);return new HealthSyncTransport.PullResult(batch,batch.contentHash());}finally{result.cancel(false);}
     }
-    @Override public void close(){Parcel p=Parcel.obtain();try{p.writeString(nonce);remote.transact(2,p,null,0);}catch(Exception ignored){}finally{p.recycle();}}
+    @Override public void close(){Parcel p=Parcel.obtain();try{p.writeString(nonce);remote.transact(2,p,null,0);}catch(Exception ignored){}finally{java.lang.ref.Reference.reachabilityFence(lifetimeCallback);lifetimeCallback=null;p.recycle();}}
 }

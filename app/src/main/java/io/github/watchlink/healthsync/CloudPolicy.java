@@ -21,12 +21,29 @@ public final class CloudPolicy {
         new Table("DBWristTemperature","start_timestamp","data_client",false,false),new Table("DBWristTemperatureStat","date","",true,false),
         new Table("DBWeightBodyFatTable","measurement_timestamp","device_unique_id",false,false),new Table("DBECGRecord","start_time_stamp","device_unique_id",false,false));
     public record Range(String account,String table,long from,long until,int first,int last) {
-        public Range {if(account==null||account.isBlank()||account.length()>256||TABLES.stream().noneMatch(t->t.name().equals(table))||from<0||until<from||first<19700101||last<first)throw new IllegalArgumentException("CLOUD_RANGE_INVALID");}
+        public Range {if(account==null||account.isBlank()||account.length()>256||TABLES.stream().noneMatch(t->t.name().equals(table))||from<0||until<from||first<19700101||last<first)throw new IllegalArgumentException("CLOUD_RANGE_INVALID");date(first);date(last);}
     }
     private static volatile List<Range> ranges=List.of();
     private static volatile boolean loaded;
-    public static synchronized void replace(Collection<Range> values){ranges=List.copyOf(values);loaded=true;}
-    public static synchronized void merge(Collection<Range> values){Set<Range> all=new LinkedHashSet<>(ranges);all.addAll(values);ranges=List.copyOf(all);}
+    public static synchronized void replace(Collection<Range> values){ranges=compact(values);loaded=true;}
+    public static synchronized void merge(Collection<Range> values){List<Range> all=new ArrayList<>(ranges);all.addAll(values);ranges=compact(all);}
+    /** Only join intervals that cover every intervening day/millisecond. Never fill gaps. */
+    public static List<Range> compact(Collection<Range> values){
+        Map<String,Boolean> daily=new HashMap<>();for(Table t:TABLES)daily.put(t.name(),t.daily());
+        List<Range> sorted=new ArrayList<>(values);sorted.sort(Comparator.comparing(Range::account).thenComparing(Range::table)
+                .thenComparingLong(r->daily.get(r.table())?r.first():r.from()));
+        List<Range> out=new ArrayList<>();
+        for(Range next:sorted){
+            if(!out.isEmpty()){
+                Range last=out.get(out.size()-1);
+                boolean same=last.account().equals(next.account())&&last.table().equals(next.table());
+                boolean touches=daily.get(next.table())? !date(next.first()).isAfter(date(last.last()).plusDays(1))
+                        : next.from()<=last.until() || last.until()!=Long.MAX_VALUE&&next.from()==last.until()+1;
+                if(same&&touches){out.set(out.size()-1,new Range(last.account(),last.table(),Math.min(last.from(),next.from()),Math.max(last.until(),next.until()),Math.min(last.first(),next.first()),Math.max(last.last(),next.last())));continue;}
+            }out.add(next);
+        }return List.copyOf(out);
+    }
+    private static LocalDate date(int d){return LocalDate.of(d/10000,d/100%100,d%100);}
     public static void reset(){loaded=false;ranges=List.of();}
     public static boolean loaded(){return loaded;}
     public static List<Range> snapshot(){return ranges;}
@@ -73,10 +90,12 @@ public final class CloudPolicy {
     private static String protectedRow(Table t,String alias){
         Map<String,List<String>> byAccount=new TreeMap<>();String column=alias+"."+t.time();
         for(Range r:ranges)if(r.table().equals(t.name()))byAccount.computeIfAbsent(r.account(),k->new ArrayList<>()).add(column+" BETWEEN "+(t.daily()?r.first():r.from())+" AND "+(t.daily()?r.last():r.until()));
-        if(byAccount.isEmpty())return "0";List<String> clauses=new ArrayList<>();byAccount.forEach((account,spans)->clauses.add("("+alias+".ssoid="+quoted(account)+" AND ("+String.join(" OR ",new LinkedHashSet<>(spans))+"))"));
+        if(byAccount.isEmpty())return "0";List<String> clauses=new ArrayList<>();byAccount.forEach((account,spans)->{List<String> unique=new ArrayList<>(new LinkedHashSet<>(spans));clauses.add("("+alias+".ssoid="+quoted(account)+" AND "+balancedOr(unique,0,unique.size())+")");});
         String source=t.source().isEmpty()?"":" AND "+alias+"."+t.source()+" GLOB 'WatchLink:*' AND length("+alias+"."+t.source()+")=74";
-        return "("+String.join(" OR ",clauses)+")"+source;
+        return balancedOr(clauses,0,clauses.size())+source;
     }
+    // Sparse histories also stay below SQLite's expression depth limit, without broadening dates.
+    private static String balancedOr(List<String> terms,int from,int until){if(until-from==1)return "("+terms.get(from)+")";int mid=(from+until)/2;return "("+balancedOr(terms,from,mid)+" OR "+balancedOr(terms,mid,until)+")";}
     public static void settle(HostDatabase db,String account)throws Exception {
         Set<String> affected=new HashSet<>();for(Range r:ranges)if(r.account().equals(account))affected.add(r.table());
         for(Table t:TABLES)if(affected.contains(t.name()))db.execute("UPDATE "+t.name()+" SET sync_status=1"+(t.updated()?",updated=0":"")+" WHERE ssoid=? AND sync_status!=2 AND "+protectedRow(t,t.name()),account);

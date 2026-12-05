@@ -15,10 +15,14 @@ public final class CloudPolicyRuntime {
     private static final String ACTION=BuildConfig.APPLICATION_ID+".healthsync.LOCAL_POLICY_V2";
     private static volatile boolean installed;
     private static BroadcastReceiver receiver;
+    private static volatile Runnable reload;
+    public static void onReload(Runnable action){reload=action;}
+    public static void requestLoad(){if(!ready()){Runnable action=reload;if(action!=null)action.run();}}
     public static synchronized void installed(Context app){
         installed=true;if(receiver!=null)return;
         receiver=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
             if(getSentFromUid()!=android.os.Process.myUid()||!app.getPackageName().equals(getSentFromPackage()))return;
+            if(intent.getBooleanExtra("reload",false)){Runnable action=reload;if(action!=null)action.run();return;}
             try{List<CloudPolicy.Range> values=new ArrayList<>();ArrayList<String> rows=intent.getStringArrayListExtra("ranges");if(rows==null||rows.size()>2048)return;
                 for(String row:rows){String[] p=row.split("\\t",-1);if(p.length!=6)throw new IllegalArgumentException();values.add(new CloudPolicy.Range(new String(android.util.Base64.decode(p[0],0),java.nio.charset.StandardCharsets.UTF_8),p[1],Long.parseLong(p[2]),Long.parseLong(p[3]),Integer.parseInt(p[4]),Integer.parseInt(p[5])));}
                 CloudPolicy.merge(values);
@@ -31,8 +35,13 @@ public final class CloudPolicyRuntime {
             // Room's encrypt/account services exist only in SportDaemonService. Never initialize
             // its database factory from the UI process. Keep the UI gate closed until migration.
             if(service){store.migrate(HostDatabase.ohealth(loader,app));store.finishMigration();}
-            else if(!store.migrated())return false;
-            synchronized(CloudPolicy.class){List<CloudPolicy.Range> rows=new ArrayList<>(store.read());rows.addAll(CloudPolicy.snapshot());CloudPolicy.replace(rows);}return true;
+            else if(!store.migrated()&&!CloudPolicyStartup.canLoad(false,CloudPolicyStore.legacyAbsent(app)))return false;
+            synchronized(CloudPolicy.class){List<CloudPolicy.Range> rows=new ArrayList<>(store.read());rows.addAll(CloudPolicy.snapshot());CloudPolicy.replace(rows);}
+            // Wake an already running UI once migration is proven, including when sync is disabled.
+            if(service)app.sendBroadcast(new Intent(ACTION).setPackage(app.getPackageName()).putExtra("reload",true)
+                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY|Intent.FLAG_RECEIVER_FOREGROUND),null,
+                BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+            return true;
         }
     }
     public static void protect(Context app,String account,SyncBatch batch)throws Exception {
@@ -45,6 +54,6 @@ public final class CloudPolicyRuntime {
             BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle(),new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){delivered.complete(getResultCode()==0);}},new Handler(Looper.getMainLooper()),0,null,null);
         if(!delivered.get(10,TimeUnit.SECONDS))throw new IllegalStateException("CLOUD_POLICY_PUBLISH_FAILED");
     }
-    public static synchronized void removed(Context app){installed=false;if(receiver!=null){try{app.unregisterReceiver(receiver);}catch(RuntimeException ignored){}receiver=null;}CloudPolicy.reset();}
+    public static synchronized void removed(Context app){installed=false;reload=null;if(receiver!=null){try{app.unregisterReceiver(receiver);}catch(RuntimeException ignored){}receiver=null;}CloudPolicy.reset();}
     private CloudPolicyRuntime(){}
 }

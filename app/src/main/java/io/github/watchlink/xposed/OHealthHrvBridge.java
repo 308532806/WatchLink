@@ -30,12 +30,17 @@ final class OHealthHrvBridge implements AutoCloseable {
     private final List<XposedInterface.HookHandle> sqlHandles=new java.util.concurrent.CopyOnWriteArrayList<>();
     private boolean sqlInstalled;
     private volatile Thread policyWorker;
+    private final java.util.concurrent.atomic.AtomicBoolean policyWake=new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean policyLoading=new java.util.concurrent.atomic.AtomicBoolean();
     private void loadPolicy(boolean ui){
-        Thread worker=new Thread(()->{int attempts=0;while(!closed){try{
+        if(closed||CloudPolicyRuntime.ready()||!policyLoading.compareAndSet(false,true))return;
+        policyWake.set(false);
+        Thread worker=new Thread(()->{int attempts=0;try{while(!closed){try{
             if(CloudPolicyRuntime.load(app,loader,!ui)){ProbeLog.info("HEALTH_SYNC_CLOUD_GATE_READY process="+(ui?"main":"service"));return;}
-        }catch(Exception deferred){if(attempts==0)ProbeLog.info("HEALTH_SYNC_CLOUD_GATE_WAIT process="+(ui?"main":"service"));}
-            attempts++;try{Thread.sleep(attempts<10?500:5000);}catch(InterruptedException stop){return;}
-        }},"WatchLink-cloud-policy");worker.setDaemon(true);policyWorker=worker;worker.start();
+        }catch(Throwable deferred){if(attempts==0)ProbeLog.info("HEALTH_SYNC_CLOUD_GATE_WAIT process="+(ui?"main":"service"));}
+            long delay=CloudPolicyStartup.retryDelay(++attempts,!ui||HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false));
+            if(delay<0)return;try{Thread.sleep(delay);}catch(InterruptedException stop){return;}
+        }}finally{policyLoading.set(false);if(policyWake.getAndSet(false))loadPolicy(ui);}},"WatchLink-cloud-policy");worker.setDaemon(true);policyWorker=worker;worker.start();
     }
     void installEarly(boolean ui){try{installSql(OHealthSymbolResolver.cached(app),ui);}catch(Exception e){ProbeLog.info("HEALTH_SYNC_CLOUD_EARLY_DEFERRED error="+e.getClass().getSimpleName());}}
     private synchronized void installSql(Map<String,String> symbols,boolean ui)throws Exception {
@@ -50,7 +55,7 @@ final class OHealthHrvBridge implements AutoCloseable {
                         return Objects.equals(sql,adapted)?chain.proceed():chain.proceed(new Object[]{adapted});
                     }));
                 }
-                if(prepares!=null)io.github.watchlink.healthsync.CloudPolicyRuntime.installed(app);
+                if(prepares!=null){io.github.watchlink.healthsync.CloudPolicyRuntime.onReload(()->{policyWake.set(true);loadPolicy(ui);});io.github.watchlink.healthsync.CloudPolicyRuntime.installed(app);}
         sqlInstalled=prepares!=null;
     }
     void install(boolean ui) {

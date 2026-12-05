@@ -12,11 +12,26 @@ public final class CloudPolicyStore implements AutoCloseable {
     public boolean migrated(){try(var c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_complete'",null)){return c.moveToFirst();}}
     public void finishMigration(){db.execSQL("CREATE TABLE IF NOT EXISTS migration_complete(version INTEGER)");}
     public void save(Collection<CloudPolicy.Range> values){db.beginTransaction();try{
-        for(var r:values){long from=r.from(),until=r.until();
-            try(var c=db.rawQuery("SELECT MIN(from_time),MAX(until_time) FROM exclusions WHERE account=? AND data_table=? AND from_date=? AND until_date=?",new String[]{r.account(),r.table(),""+r.first(),""+r.last()})){if(c.moveToFirst()&&!c.isNull(0)){from=Math.min(from,c.getLong(0));until=Math.max(until,c.getLong(1));}}
-            db.execSQL("DELETE FROM exclusions WHERE account=? AND data_table=? AND from_date=? AND until_date=?",new Object[]{r.account(),r.table(),r.first(),r.last()});
-            db.execSQL("INSERT INTO exclusions VALUES(?,?,?,?,?,?)",new Object[]{r.account(),r.table(),from,until,r.first(),r.last()});
-        }db.setTransactionSuccessful();}finally{db.endTransaction();}}
+        List<CloudPolicy.Range> all=read();all.addAll(values);
+        // Rewrite our small external ledger atomically; compaction also upgrades old daily rows.
+        db.delete("exclusions",null,null);
+        for(var r:CloudPolicy.compact(all))db.execSQL("INSERT INTO exclusions VALUES(?,?,?,?,?,?)",
+                new Object[]{r.account(),r.table(),r.from(),r.until(),r.first(),r.last()});
+        db.setTransactionSuccessful();}finally{db.endTransaction();}}
+    /** Read-only proof. Encrypted/unreadable host databases are unknown, never assumed empty. */
+    public static boolean legacyAbsent(Context app){
+        for(String name:app.databaseList()){
+            if(name.startsWith("watchlink_"))continue;
+            // Never hand an encrypted file to framework SQLite, or allow its default
+            // corruption handler to delete host files while proving legacy absence.
+            try(var file=new java.io.FileInputStream(app.getDatabasePath(name))){byte[] header=new byte[16];if(file.read(header)!=16||!Arrays.equals(header,"SQLite format 3\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))return false;}
+            catch(java.io.IOException unknown){return false;}
+            try(var nativeDb=SQLiteDatabase.openDatabase(app.getDatabasePath(name).getPath(),null,SQLiteDatabase.OPEN_READONLY,ignored->{});
+                var c=nativeDb.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{CloudPolicy.LEDGER})){
+                if(c.moveToFirst())return false;
+            }catch(RuntimeException unknown){return false;}
+        }return true;
+    }
     public List<CloudPolicy.Range> read(){List<CloudPolicy.Range> out=new ArrayList<>();try(var c=db.rawQuery("SELECT * FROM exclusions",null)){while(c.moveToNext())out.add(new CloudPolicy.Range(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getInt(4),c.getInt(5)));}return out;}
     public void migrate(HostDatabase nativeDb)throws Exception {
         boolean exists;try(var c=nativeDb.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",CloudPolicy.LEDGER)){exists=c.moveToFirst();}if(!exists)return;
