@@ -72,6 +72,7 @@ public final class OHealthSymbolResolver {
                                     if(ref.getReference() instanceof MethodReference call)calls.add(call);
                                 }
                         }
+                        if(cls.getType().equals("Lcom/heytap/health/device/tab/NewDeviceFragment;"))for(var m:cls.getMethods())if(m.getParameterTypes().isEmpty()&&m.getReturnType().equals("V")&&m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction r&&r.getReference() instanceof MethodReference call&&call.getDefiningClass().endsWith("/OTAUpgradeService;")&&call.getParameterTypes().isEmpty()&&call.getReturnType().equals("V"))candidates.get("DeviceResumeWork").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+m.getName());
                         // R8 inlines many constructors into NewDeviceFragment. Track register
                         // identity through NEW_INSTANCE and constructor calls, not instruction proximity.
                         for(var m:cls.getMethods())if(m.getImplementation()!=null){
@@ -148,7 +149,7 @@ public final class OHealthSymbolResolver {
         for(String tag:DEVICE_TAGS){Set<String> values=icons.get(result.get("DeviceMenu:"+tag));if(values!=null&&values.size()==1)result.put("DeviceIcon:"+tag,values.iterator().next());}
         if(cache!=null)cache.write(fp,result); return available(result);
     }
-    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","WristStatMapper","WristLastMapper");
+    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","WristStatMapper","WristLastMapper");
     private static Map<String,String> available(Map<String,String> cached) {
         Map<String,String> result=new HashMap<>(cached);result.values().removeIf(v->v.startsWith("!"));return result;
     }

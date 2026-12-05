@@ -9,6 +9,9 @@ import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import io.github.watchlink.ui.WatchLinkPage
@@ -16,26 +19,23 @@ import io.github.watchlink.ui.WatchLinkScreen
 import io.github.watchlink.validation.HealthHostControl
 
 class MainActivity : ComponentActivity() {
+    private var targetPage by mutableStateOf(WatchLinkPage.HOME)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WatchLinkController.attach(applicationContext)
-        // When opened directly into a sub-page from an external host (e.g. OPPO Health Device tab),
-        // forward straight to SubPageActivity and finish MainActivity so Back returns directly to
-        // the caller instead of dropping onto WatchLink's home menu.
-        val directTarget = if (savedInstanceState == null) consumeDirectRoute(intent) else null
-        if (directTarget != null) {
-            startActivity(SubPageActivity.intent(this, directTarget))
-            @Suppress("DEPRECATION")
-            overridePendingTransition(0, 0)
-            finish()
-            return
+        // Render external settings in this window: no trampoline or zero-duration transition.
+        targetPage = savedInstanceState?.getString("target_page")?.let {
+            SettingsPageRoute.accept(it)?.let(WatchLinkPage::valueOf)
+        } ?: consumeDirectRoute(intent) ?: WatchLinkPage.HOME
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, android.R.anim.fade_in, android.R.anim.fade_out)
         }
         intent.removeExtra(SettingsPageRoute.EXTRA)
         setContent {
             WatchLinkHostScreen(
                 activity = this,
-                page = WatchLinkPage.HOME,
+                page = targetPage,
             )
         }
     }
@@ -50,8 +50,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeDirectRoute(intent)?.let {
-            startActivity(SubPageActivity.intent(this, it))
+            targetPage = it
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("target_page", targetPage.name)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
