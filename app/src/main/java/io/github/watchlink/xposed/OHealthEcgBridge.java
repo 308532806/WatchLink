@@ -32,10 +32,17 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
     private final SharedPreferences settings;
     private final OHealthUiBridge owner;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-ecg-view");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new LinkedBlockingQueue<>(128),r->{Thread t=new Thread(r,"WatchLink-ecg-view");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
     private final Map<View,Binding> bindings=new WeakHashMap<>();
     private final List<XposedInterface.HookHandle> handles=new ArrayList<>();
-    private static final class Binding {final String account;volatile boolean owned;Binding(String account,boolean owned){this.account=account;this.owned=owned;}String account(){return account;}}
+    private static final class Binding {
+        final String account;volatile boolean owned,cancelled;volatile int generation;FutureTask<Void> task;View.OnAttachStateChangeListener listener;View.OnLayoutChangeListener layout;
+        Binding(String account,boolean owned){this.account=account;this.owned=owned;}String account(){return account;}
+    }
+    private record PreviewKey(String account,String recordId,long timestamp,float span){}
+    private record PreviewData(io.github.watchlink.healthsync.EcgPreview.Window window,ArrayList<Object> entries){}
+    private final android.util.LruCache<PreviewKey,PreviewData> previews=new android.util.LruCache<>(32);
+    private java.lang.reflect.Field previewBorder;
     private Method baseSetData;
     private java.lang.reflect.Field pointsField,horizontalOffset;
     private volatile boolean closed;
@@ -44,6 +51,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         worker.allowCoreThreadTimeOut(true);
     }
     private boolean enabled(){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ECG,false);}
+    @androidx.annotation.WorkerThread
     void install()throws Exception {
         Class<?> chart=Class.forName("com.heytap.health.healthecg.view.ECGChart",false,loader);
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
@@ -54,14 +62,14 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         baseSetData=Class.forName("com.heytap.health.core.widget.charts.EcgLineChart",false,loader).getDeclaredMethod("setData",ArrayList.class);
         try{installPreview(symbols);}catch(Exception e){ProbeLog.info("HEALTH_SYNC_ECG_PREVIEW_UNAVAILABLE error="+e.getClass().getSimpleName());}
         handles.add(HealthSyncHooks.hook(module,chart.getDeclaredMethod("setRecordData",record),"healthsync.ecg.record").intercept(chain->{
-            View view=(View)chain.getThisObject();Object row=chain.getArg(0);bindings.remove(view);
+            View view=(View)chain.getThisObject();Object row=chain.getArg(0);cancel(view);
             if(row==null||!enabled())return chain.proceed();
             String source=(String)HostDatabase.call(row,"getDeviceUniqueId");
             if(source==null||!source.matches("WatchLink:[0-9a-f]{64}"))return chain.proceed();
             String uid=(String)HostDatabase.call(row,"getSsoid");if(uid==null||!uid.equals(owner.account()))return chain.proceed();
             String payload=(String)HostDatabase.call(row,"getData");long timestamp=((Number)HostDatabase.call(row,"getStartTimestamp")).longValue();
             Binding binding=new Binding(uid,true);bindings.put(view,binding);
-            worker.execute(()->decode(view,binding,payload,timestamp));return null;
+            HostDatabase.call(view,"clear");submit(view,binding,()->decode(view,binding,payload,timestamp));return null;
         }));
         // The stock override rewrites the first sample. Bypass it only on our bound charts,
         // including native gain changes which redraw the cached entries.
@@ -81,29 +89,86 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         app.registerActivityLifecycleCallbacks(this);ProbeLog.info("HEALTH_SYNC_ECG_UI_READY");
     }
     private void installPreview(Map<String,String> symbols)throws Exception {
+        previewBorder=Class.forName("com.heytap.health.core.widget.charts.EcgLineChart",false,loader).getDeclaredField(Objects.requireNonNull(symbols.get("EcgPreviewBorder")));previewBorder.setAccessible(true);
+
         Class<?> type=Class.forName(Objects.requireNonNull(symbols.get("EcgPreview")),false,loader);
         Method bind=type.getDeclaredMethod("onBindViewHolder",Class.forName("com.heytap.sporthealth.blib.adapter.holder.JViewHolder",false,loader),int.class,List.class,Class.forName("com.heytap.sporthealth.blib.adapter.face.OnViewClickListener",false,loader));
         var timestamps=new ArrayList<java.lang.reflect.Field>();var identifiers=new ArrayList<java.lang.reflect.Field>();
         for(Class<?> c=type;c!=null;c=c.getSuperclass())for(var field:c.getDeclaredFields())if(!java.lang.reflect.Modifier.isStatic(field.getModifiers())){if(field.getType()==long.class){field.setAccessible(true);timestamps.add(field);}else if(field.getType()==String.class){field.setAccessible(true);identifiers.add(field);}}
         if(timestamps.size()!=1)throw new IllegalStateException("ECG_PREVIEW_TIME_CONTRACT");
-        handles.add(HealthSyncHooks.hook(module,bind,"healthsync.ecg.preview").intercept(chain->{
-            Object result=chain.proceed();View view=(View)HostDatabase.call(chain.getArg(0),"getView",new Class<?>[]{int.class},id("view_health_ecg_home_item_chart"));bindings.remove(view);
-            if(!enabled())return result;String uid=owner.account();long timestamp=timestamps.get(0).getLong(chain.getThisObject());Set<String> ids=new HashSet<>();for(var field:identifiers){Object value=field.get(chain.getThisObject());if(value instanceof String s)ids.add(s);}
+        handles.add(HealthSyncHooks.hook(module,bind,"healthsync.ecg.preview").intercept(new XposedInterface.Hooker(){
+            // Registered on the installer worker; dispatched by the native RecyclerView on main.
+            @androidx.annotation.UiThread
+            @Override public Object intercept(XposedInterface.Chain chain)throws Throwable {
+            View view=(View)HostDatabase.call(chain.getArg(0),"getView",new Class<?>[]{int.class},id("view_health_ecg_home_item_chart"));
+            cancel(view);HostDatabase.call(view,"clear"); // Clear recycled waveforms before the stock early return.
+            Object result=chain.proceed();
+            if(!enabled())return result;String uid=owner.account();if(uid==null||uid.isBlank())return result;
+            long timestamp=timestamps.get(0).getLong(chain.getThisObject());Set<String> ids=new HashSet<>();
+            for(var field:identifiers){Object value=field.get(chain.getThisObject());if(value instanceof String valueId&&!valueId.isBlank())ids.add(valueId);}
+            Object nativeData=HostDatabase.call(view,"getData");HostDatabase.call(view,"clear");
             Binding binding=new Binding(uid,false);bindings.put(view,binding);
-            worker.execute(()->{try{for(Object row:owner.read(1012,timestamp,timestamp,uid)){
-                String source=(String)HostDatabase.call(row,"getDeviceUniqueId");if(source==null||!source.matches("WatchLink:[0-9a-f]{64}")||!uid.equals(HostDatabase.call(row,"getSsoid"))||!ids.contains(HostDatabase.call(row,"getClientDataId")))continue;
-                // ECGRecordStore deliberately clears waveform fields on range reads.
-                // Only request a full record after ownership and the list item ID match.
-                String recordId=(String)HostDatabase.call(row,"getClientDataId");
-                for(Object full:owner.readEcg(timestamp,uid,recordId))if(uid.equals(HostDatabase.call(full,"getSsoid"))&&source.equals(HostDatabase.call(full,"getDeviceUniqueId"))&&recordId.equals(HostDatabase.call(full,"getClientDataId"))&&timestamp==((Number)HostDatabase.call(full,"getStartTimestamp")).longValue()){
-                    binding.owned=true;decode(view,binding,(String)HostDatabase.call(full,"getData"),timestamp);return;
-                }
-            }main.post(()->{if(bindings.get(view)==binding)bindings.remove(view);});}catch(Exception e){ProbeLog.info("HEALTH_SYNC_ECG_PREVIEW_READ_FAILED error="+e.getClass().getSimpleName());}});
-            return result;
-        }));
+            Runnable request=()->requestPreview(view,binding,ids,timestamp,nativeData);
+            binding.listener=new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){if(valid(v,binding)){binding.cancelled=false;request.run();}}
+                public void onViewDetachedFromWindow(View v){binding.generation++;binding.cancelled=true;if(binding.task!=null){binding.task.cancel(false);worker.remove(binding.task);}}
+            };view.addOnAttachStateChangeListener(binding.listener);
+            binding.layout=(v,l,t,r,b,ol,ot,or,ob)->{if(io.github.watchlink.healthsync.EcgPreview.end((r-l)/v.getResources().getDisplayMetrics().density)!=io.github.watchlink.healthsync.EcgPreview.end((or-ol)/v.getResources().getDisplayMetrics().density))request.run();};
+            view.addOnLayoutChangeListener(binding.layout);request.run();return result;
+        }}));
     }
+    private float width(View view){return view.getWidth()>0?view.getWidth()/view.getResources().getDisplayMetrics().density:view.getResources().getConfiguration().screenWidthDp;}
+    private void cancel(View view){Binding b=bindings.remove(view);if(b==null)return;b.cancelled=true;if(b.task!=null){b.task.cancel(false);worker.remove(b.task);}if(b.listener!=null)view.removeOnAttachStateChangeListener(b.listener);if(b.layout!=null)view.removeOnLayoutChangeListener(b.layout);}
+    private void submit(View view,Binding binding,Runnable task){
+        if(!valid(view,binding)||binding.cancelled)return;
+        if(binding.task!=null&&!binding.task.isDone())return;
+        binding.task=new FutureTask<>(()->{if(!binding.cancelled&&!closed)task.run();return null;});
+        try{worker.execute(binding.task);}catch(RejectedExecutionException full){binding.task=null;if(!closed)main.postDelayed(()->submit(view,binding,task),100);}
+    }
+    private void requestPreview(View view,Binding binding,Set<String> ids,long timestamp,Object nativeData){
+        if(!valid(view,binding)||binding.cancelled)return;
+        float width=width(view),span=io.github.watchlink.healthsync.EcgPreview.end(width);final int generation=binding.generation;
+        for(String id:ids){var cached=previews.get(new PreviewKey(binding.account,id,timestamp,span));if(cached!=null){binding.owned=true;paintPreview(view,binding,cached);return;}}
+        submit(view,binding,()->{try{
+            for(Object row:owner.read(1012,timestamp,timestamp,binding.account)){
+                if(binding.cancelled||closed||generation!=binding.generation)return;
+                String source=(String)HostDatabase.call(row,"getDeviceUniqueId"),recordId=(String)HostDatabase.call(row,"getClientDataId");
+                if(source==null||!source.matches("WatchLink:[0-9a-f]{64}")||!binding.account.equals(HostDatabase.call(row,"getSsoid"))||!ids.contains(recordId))continue;
+                // Range rows omit the waveform; fetch once only after ownership verification.
+                for(Object full:owner.readEcg(timestamp,binding.account,recordId))if(binding.account.equals(HostDatabase.call(full,"getSsoid"))&&source.equals(HostDatabase.call(full,"getDeviceUniqueId"))&&recordId.equals(HostDatabase.call(full,"getClientDataId"))&&timestamp==((Number)HostDatabase.call(full,"getStartTimestamp")).longValue()){
+                    EcgRecord decoded=EcgPayload.decode(SequenceCodec.ohealth((String)HostDatabase.call(full,"getData")));
+                    if(decoded.start()!=timestamp)throw new IllegalArgumentException("ECG_TIME");
+                    var excerpt=io.github.watchlink.healthsync.EcgPreview.prepare(decoded.samples(),EcgRecord.RATE,width);
+                    var constructor=Class.forName("com.github.mikephil.charting.data.Entry",false,loader).getConstructor(float.class,float.class);
+                    ArrayList<Object> entries=new ArrayList<>();for(var p:excerpt.points())entries.add(constructor.newInstance(p.seconds(),p.millivolts()));
+                    PreviewData preview=new PreviewData(excerpt,entries);
+                    if(closed)return;previews.put(new PreviewKey(binding.account,recordId,timestamp,span),preview);
+                    main.post(()->{if(!valid(view,binding)||binding.cancelled||generation!=binding.generation)return;binding.owned=true;
+                        if(span!=io.github.watchlink.healthsync.EcgPreview.end(width(view))){main.postDelayed(()->requestPreview(view,binding,ids,timestamp,nativeData),50);return;}paintPreview(view,binding,preview);});return;
+                }
+            }
+            main.post(()->{if(valid(view,binding)&&!binding.cancelled&&generation==binding.generation){cancel(view);try{if(nativeData!=null)HostDatabase.call(view,"setData",new Class<?>[]{Class.forName("com.github.mikephil.charting.data.ChartData",false,loader)},nativeData);}catch(Exception e){failed(view,binding,e);}}});
+        }catch(Exception e){main.post(()->{if(generation==binding.generation&&!binding.cancelled)failed(view,binding,e);});}});
+    }
+    private void paintPreview(View view,Binding binding,PreviewData preview){
+        var window=preview.window();
+        if(!valid(view,binding)||binding.cancelled)return;
+        try{
+            previewBorder.setBoolean(view,false);call(view,"setStyle",boolean.class,false);
+            call(view,"setDragEnabled",boolean.class,false);call(HostDatabase.call(view,"getXAxis"),"setDrawLabels",boolean.class,false);
+            boolean dark=(view.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            String suffix=dark?"_night":"";
+            call(view,"setGridLineColor",int.class,color(view,"lib_core_charts_ecg_grid_line"+suffix));
+            int axis=color(view,"lib_core_charts_ecg_axis_middle_line"+suffix);call(view,"setAxisLineColor",int.class,axis);call(view,"setMiddleLineColor",int.class,axis);
+            call(HostDatabase.call(view,"getXAxis"),"setTextColor",int.class,color(view,"lib_core_charts_ecg_axis_text"+suffix));
+            call(view,"setXAxisMinimum",float.class,window.from());call(view,"setXAxisMaximum",float.class,window.until());
+            call(view,"setYAxisMinimum",float.class,-window.limit());call(view,"setYAxisMaximum",float.class,window.limit());
+            render(view,preview.entries());if(!preview.entries().isEmpty())HostDatabase.call(view,"fitScreen");
+        }catch(Throwable e){failed(view,binding,e);}
+    }
+    private int color(View v,String name){int id=v.getResources().getIdentifier(name,"color",app.getPackageName());if(id==0)throw new IllegalStateException("ECG_THEME_CONTRACT");return v.getContext().getColor(id);}
     private boolean valid(View view,Binding b) {
-        try {Activity a=activity(view);return enabled()&&bindings.get(view)==b&&b.account().equals(owner.account())&&(a==null||!a.isFinishing()&&!a.isDestroyed());}
+        try {Activity a=activity(view);return enabled()&&bindings.get(view)==b&&Objects.equals(b.account(),owner.account())&&(a==null||!a.isFinishing()&&!a.isDestroyed());}
         catch(Exception e){return false;}
     }
     private void decode(View view,Binding binding,String payload,long timestamp) {
@@ -119,10 +184,8 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
                 if(!valid(view,binding))return;
                 try {
                     boolean detail=pointsField.getDeclaringClass().isInstance(view);if(detail)pointsField.set(view,points);
-                    call(view,"setXAxisMinimum",float.class,0f);call(view,"setXAxisMaximum",float.class,detail?30f:6f);
-                    if(!detail){call(view,"setStyle",boolean.class,true);call(view,"setDragEnabled",boolean.class,false);call(HostDatabase.call(view,"getXAxis"),"setDrawLabels",boolean.class,false);call(view,"setYAxisMinimum",float.class,-.5f);call(view,"setYAxisMaximum",float.class,.5f);HostDatabase.call(view,"fitScreen");}
-                    // The native thumbnail is a fixed excerpt; do not clamp 24 seconds onto its final X.
-                    render(view,detail?points:new ArrayList<>(points.subList(0,Math.min(points.size(),6*EcgRecord.RATE-180))));if(detail)HostDatabase.call(HostDatabase.call(view,"getLiveData"),"postValue",new Class<?>[]{Object.class},Boolean.TRUE);
+                    call(view,"setXAxisMinimum",float.class,0f);call(view,"setXAxisMaximum",float.class,30f);
+                    render(view,points);if(detail)HostDatabase.call(HostDatabase.call(view,"getLiveData"),"postValue",new Class<?>[]{Object.class},Boolean.TRUE);
                     Activity a=activity(view);if(detail&&a!=null){decorate(a,row);a.invalidateOptionsMenu();}
                     ProbeLog.info("HEALTH_SYNC_ECG_PAGE_VISIBLE samples="+points.size()+" rate="+EcgRecord.RATE);
                 }catch(Throwable e){failed(view,binding,e);}
@@ -135,7 +198,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         Object data=HostDatabase.call(view,"getData"),set=HostDatabase.call(data,"getDataSetByIndex",new Class<?>[]{int.class},0);
         Class<?> mode=Class.forName("com.github.mikephil.charting.data.LineDataSet$Mode",false,loader);
         HostDatabase.call(set,"setMode",new Class<?>[]{mode},mode.getField("LINEAR").get(null));
-        call(set,"setDrawFilled",boolean.class,false);HostDatabase.call(view,"notifyDataSetChanged");view.invalidate();
+        if(pointsField.getDeclaringClass().isInstance(view))call(set,"setDrawFilled",boolean.class,false);HostDatabase.call(view,"notifyDataSetChanged");view.invalidate();
     }
     private void failed(View view,Binding binding,Throwable error) {
         if(!valid(view,binding))return;
@@ -157,11 +220,12 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
     private Activity activity(View view){Context c=view.getContext();for(int i=0;i<8&&c instanceof ContextWrapper;i++){if(c instanceof Activity a)return a;c=((ContextWrapper)c).getBaseContext();}return null;}
     private boolean owns(Activity a){for(var entry:bindings.entrySet())if(entry.getValue().owned&&activity(entry.getKey())==a)return true;return false;}
     @Override public void onActivityResumed(Activity a){for(var entry:List.copyOf(bindings.entrySet()))if(entry.getValue().owned&&activity(entry.getKey())==a&&!valid(entry.getKey(),entry.getValue()))try{HostDatabase.call(entry.getKey(),"clear");}catch(Exception ignored){}}
-    @Override public void onActivityDestroyed(Activity a){bindings.keySet().removeIf(v->activity(v)==a);}
+    @Override public void onActivityDestroyed(Activity a){for(View v:new ArrayList<>(bindings.keySet()))if(activity(v)==a)cancel(v);}
     @Override public void onActivityCreated(Activity a,Bundle b){}
     @Override public void onActivityStarted(Activity a){}
     @Override public void onActivityPaused(Activity a){}
     @Override public void onActivityStopped(Activity a){}
     @Override public void onActivitySaveInstanceState(Activity a,Bundle b){}
-    @Override public void close(){closed=true;worker.shutdownNow();handles.forEach(XposedInterface.HookHandle::unhook);app.unregisterActivityLifecycleCallbacks(this);main.post(()->{for(var entry:bindings.entrySet())if(entry.getValue().owned)try{View v=entry.getKey();HostDatabase.call(v,"clear");if(pointsField.getDeclaringClass().isInstance(v))pointsField.set(v,new ArrayList<>());Activity a=activity(v);if(a!=null&&a.getClass().getName().startsWith("com.heytap.health.healthecg.ui.ECGDetail"))a.finish();}catch(Exception ignored){}bindings.clear();});}
+    @androidx.annotation.AnyThread
+    @Override public void close(){closed=true;previews.evictAll();worker.shutdownNow();main.removeCallbacksAndMessages(null);handles.forEach(XposedInterface.HookHandle::unhook);app.unregisterActivityLifecycleCallbacks(this);main.post(()->{for(var entry:bindings.entrySet())if(entry.getValue().owned)try{View v=entry.getKey();HostDatabase.call(v,"clear");if(pointsField.getDeclaringClass().isInstance(v))pointsField.set(v,new ArrayList<>());Activity a=activity(v);if(a!=null&&a.getClass().getName().startsWith("com.heytap.health.healthecg.ui.ECGDetail"))a.finish();}catch(Exception ignored){}for(View v:new ArrayList<>(bindings.keySet()))cancel(v);});}
 }

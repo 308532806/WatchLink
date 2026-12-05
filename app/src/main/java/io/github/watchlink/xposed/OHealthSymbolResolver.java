@@ -12,14 +12,14 @@ import java.util.zip.ZipFile;
 public final class OHealthSymbolResolver {
     static Map<String,String> cached(android.content.Context app){
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
-        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
+        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v13",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
     }
     public static Map<String,String> resolve(android.content.Context app)throws Exception {
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v12",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v13",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
         if(cached.keySet().containsAll(REQUIRED)) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
@@ -81,6 +81,17 @@ public final class OHealthSymbolResolver {
                                 }
                             }
                         }
+                        // Native thumbnail initializer writes exactly one EcgLineChart boolean
+                        // and configures axes/drag; resolve its border flag without naming R8 fields.
+                        if(cls.getType().equals("Lcom/heytap/health/export/HealthServiceImpl;"))for(var m:cls.getMethods())
+                            if(m.getParameterTypes().equals(List.of("Lcom/heytap/health/core/widget/charts/EcgLineChart;"))&&m.getReturnType().equals("V")&&m.getImplementation()!=null){
+                                boolean drag=false,axis=false;Set<String> flags=new HashSet<>();
+                                for(var ins:m.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction ref){
+                                    if(ref.getReference() instanceof MethodReference call){drag|=call.getName().equals("setDragEnabled");axis|=call.getName().equals("setYAxisMinimum");}
+                                    if(ins.getOpcode()==com.android.tools.smali.dexlib2.Opcode.IPUT_BOOLEAN&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference field&&field.getDefiningClass().equals("Lcom/heytap/health/core/widget/charts/EcgLineChart;"))flags.add(field.getName());
+                                }
+                                if(drag&&axis&&flags.size()==1){candidates.get("EcgPreviewBorder").add(flags.iterator().next());candidates.get("EcgPreviewStyle").add("com.heytap.health.export.HealthServiceImpl#"+m.getName());}
+                            }
                         Set<String> fields=new HashSet<>(); for(var field:cls.getFields()) {
                             fields.add(field.getType());
                             if((field.getAccessFlags()&8)==0&&cls.getType().equals("Lcom/heytap/health/healthecg/view/ECGChart;")&&field.getType().equals("Ljava/util/ArrayList;"))
@@ -112,7 +123,7 @@ public final class OHealthSymbolResolver {
         for(var e:candidates.entrySet()) result.put(e.getKey(),(e.getKey().equals("SqlPrepare")||e.getKey().equals("DeviceItems"))&&!e.getValue().isEmpty()?String.join(";",new TreeSet<>(e.getValue())):e.getValue().size()==1?e.getValue().iterator().next():"!unavailable");
         if(cache!=null)cache.write(fp,result); return available(result);
     }
-    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","WristStatMapper","WristLastMapper");
+    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","WristStatMapper","WristLastMapper");
     private static Map<String,String> available(Map<String,String> cached) {
         Map<String,String> result=new HashMap<>(cached);result.values().removeIf(v->v.startsWith("!"));return result;
     }
