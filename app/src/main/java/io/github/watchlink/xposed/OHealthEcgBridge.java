@@ -43,7 +43,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         this.module=module;this.loader=loader;this.app=(Application)app;this.settings=settings;this.owner=owner;
         worker.allowCoreThreadTimeOut(true);
     }
-    private boolean enabled(){return !closed&&settings.getBoolean(HealthSyncConfig.ENABLED,false)&&settings.getBoolean(HealthSyncConfig.ECG,false);}
+    private boolean enabled(){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ECG,false);}
     void install()throws Exception {
         Class<?> chart=Class.forName("com.heytap.health.healthecg.view.ECGChart",false,loader);
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
@@ -58,7 +58,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
             if(row==null||!enabled())return chain.proceed();
             String source=(String)HostDatabase.call(row,"getDeviceUniqueId");
             if(source==null||!source.matches("WatchLink:[0-9a-f]{64}"))return chain.proceed();
-            String uid=(String)HostDatabase.call(row,"getSsoid");if(!uid.equals(owner.account()))return chain.proceed();
+            String uid=(String)HostDatabase.call(row,"getSsoid");if(uid==null||!uid.equals(owner.account()))return chain.proceed();
             String payload=(String)HostDatabase.call(row,"getData");long timestamp=((Number)HostDatabase.call(row,"getStartTimestamp")).longValue();
             Binding binding=new Binding(uid,true);bindings.put(view,binding);
             worker.execute(()->decode(view,binding,payload,timestamp));return null;
@@ -122,7 +122,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
                     call(view,"setXAxisMinimum",float.class,0f);call(view,"setXAxisMaximum",float.class,detail?30f:6f);
                     if(!detail){call(view,"setStyle",boolean.class,true);call(view,"setDragEnabled",boolean.class,false);call(HostDatabase.call(view,"getXAxis"),"setDrawLabels",boolean.class,false);call(view,"setYAxisMinimum",float.class,-.5f);call(view,"setYAxisMaximum",float.class,.5f);HostDatabase.call(view,"fitScreen");}
                     // The native thumbnail is a fixed excerpt; do not clamp 24 seconds onto its final X.
-                    render(view,detail?points:new ArrayList<>(points.subList(0,6*EcgRecord.RATE-180)));if(detail)HostDatabase.call(HostDatabase.call(view,"getLiveData"),"postValue",new Class<?>[]{Object.class},Boolean.TRUE);
+                    render(view,detail?points:new ArrayList<>(points.subList(0,Math.min(points.size(),6*EcgRecord.RATE-180))));if(detail)HostDatabase.call(HostDatabase.call(view,"getLiveData"),"postValue",new Class<?>[]{Object.class},Boolean.TRUE);
                     Activity a=activity(view);if(detail&&a!=null){decorate(a,row);a.invalidateOptionsMenu();}
                     ProbeLog.info("HEALTH_SYNC_ECG_PAGE_VISIBLE samples="+points.size()+" rate="+EcgRecord.RATE);
                 }catch(Throwable e){failed(view,binding,e);}
@@ -130,6 +130,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         }catch(Exception e){main.post(()->failed(view,binding,e));}
     }
     private void render(View view,ArrayList<?> points)throws Throwable {
+        if(points.isEmpty()){HostDatabase.call(view,"clear");return;}
         module.getInvoker(baseSetData).invokeSpecial(view,new Object[]{points});
         Object data=HostDatabase.call(view,"getData"),set=HostDatabase.call(data,"getDataSetByIndex",new Class<?>[]{int.class},0);
         Class<?> mode=Class.forName("com.github.mikephil.charting.data.LineDataSet$Mode",false,loader);

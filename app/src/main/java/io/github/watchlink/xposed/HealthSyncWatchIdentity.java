@@ -69,7 +69,7 @@ final class HealthSyncWatchIdentity implements AutoCloseable {
         };
         Bundle extras=new Bundle(); extras.putBinder("reply",reply); extras.putString("nonce",nonce);
         app.sendBroadcast(new Intent(ACTION).setPackage(HealthSyncConfig.HUAWEI).putExtras(extras)
-                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY|Intent.FLAG_RECEIVER_FOREGROUND),null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         try { return result.get(30,TimeUnit.SECONDS); } finally { result.cancel(false); }
     }
     @Override public void close() { closed=true; if(receiver!=null) try{app.unregisterReceiver(receiver);}catch(RuntimeException ignored){} worker.shutdownNow(); }

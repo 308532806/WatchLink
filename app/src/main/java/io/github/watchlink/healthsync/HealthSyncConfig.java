@@ -4,6 +4,7 @@ import java.util.List;
 
 /** Separate opt-in switches. No health data is stored in module preferences. */
 public final class HealthSyncConfig {
+    public static boolean option(android.content.SharedPreferences settings,String key,boolean fallback){return settings!=null&&settings.getBoolean(key,fallback);}
     public static final String HUAWEI = "com.huawei.health";
     public static final String OHEALTH = "com.heytap.health";
     public static final String ENABLED = "health_sync_enabled";

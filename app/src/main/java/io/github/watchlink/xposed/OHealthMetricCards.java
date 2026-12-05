@@ -28,7 +28,7 @@ final class OHealthMetricCards implements AutoCloseable {
     private static final class Binding {final Object card;final String feature;final List<Visual> original=new ArrayList<>();Metric data;boolean pending,loading;long lastRead;Binding(Object c,String f,View root){card=c;feature=f;snapshot(root,original);}void restore(){original.forEach(Visual::restore);}}
     private static void snapshot(View view,List<Visual> out){out.add(new Visual(view,view.getVisibility(),view instanceof android.widget.TextView t?t.getText():null));if(view instanceof android.view.ViewGroup g)for(int i=0;i<g.getChildCount();i++)snapshot(g.getChildAt(i),out);}
     OHealthMetricCards(XposedInterface m,ClassLoader l,Context a,SharedPreferences p,OHealthUiBridge o){module=m;loader=l;app=a;settings=p;owner=o;worker.allowCoreThreadTimeOut(true);}
-    private boolean enabled(String key){return !closed&&settings.getBoolean(HealthSyncConfig.ENABLED,false)&&settings.getBoolean(key,false);}
+    private boolean enabled(String key){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,key,false);}
     void install(Map<String,String> symbols)throws Exception {
         Class<?> common=Class.forName("com.heytap.health.main.card.common.HealthCommonCardView",false,loader);
         for(Method m:common.getDeclaredMethods())if(m.getReturnType()==void.class&&(Set.of("setDataModel","setDataContent","setDataNotice","onAttachedToWindow").contains(m.getName())||Arrays.equals(m.getParameterTypes(),new Class<?>[]{String.class,String.class,String.class})))
@@ -64,25 +64,35 @@ final class OHealthMetricCards implements AutoCloseable {
         Metric data;
         if(b.feature.equals(HealthSyncConfig.WRIST)){
             var s=owner.loadWrist();boolean night=owner.hasNightWrist();
-            if(s.body().isEmpty()&&(s.points().isEmpty()||night)){main.post(()->b.data=null);return;}
+            if(s.body().isEmpty()&&(s.points().isEmpty()||night)){main.post(()->{if(bound.get(root)==b){b.data=null;repaint(root);}});return;}
             boolean skin=!night&&!s.points().isEmpty();var list=skin?s.points():s.body();var p=list.get(list.size()-1);
             String notice=DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(p.time()).atZone(ZoneId.systemDefault()))+(skin?" · 单次测量":" · 华为分析");
             if(skin&&!s.body().isEmpty()){var core=s.body().get(s.body().size()-1);notice=String.format(Locale.getDefault(),"体温 %.2f℃ · ",core.value()/100.0)+DateTimeFormatter.ofPattern("MM-dd").format(Instant.ofEpochMilli(core.time()).atZone(ZoneId.systemDefault()));}
             data=new Metric(s.account(),skin?(s.body().isEmpty()?"皮肤温度":"皮肤温度/体温"):"体温 · 华为分析",String.format(Locale.getDefault(),"%.2f ℃",p.value()/100.0),notice);
         }else{
             String uid=owner.account();long until=System.currentTimeMillis(),today=LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();long sum=0,count=0,latest=0,lastValue=0;
-            for(Object r:owner.read(1073,until-366L*86400000,until,uid)){
+            for(Object r:owner.read(1073,until-2L*86400000,until,uid)){
                 String source=(String)HostDatabase.call(r,"getDataClient");if(source==null||!source.matches("WatchLink:[0-9a-f]{64}")||!uid.equals(HostDatabase.call(r,"getSsoid")))continue;
                 long time=((Number)HostDatabase.call(r,"getDataCreatedTimestamp")).longValue(),v=((Number)HostDatabase.call(r,"getValue")).longValue();if(v<=0||v>200)continue;
                 if(time>=today){sum+=v;count++;}if(time>latest){latest=time;lastValue=v;}
             }
-            if(latest==0){main.post(()->b.data=null);return;}data=new Metric(uid,"HRV",(count>0?Math.round(sum/(double)count):lastValue)+" ms",count>0?"今日平均 · 华为同步":DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(latest).atZone(ZoneId.systemDefault()))+" · 最新测量");
+            if(latest==0){int date=0,average=0;for(Object row:owner.readAllHrv(until-366L*86400000,until,uid)){
+                String source=(String)HostDatabase.call(row,"getDataClient");if(source==null||!source.matches("WatchLink:[0-9a-f]{64}")||!uid.equals(HostDatabase.call(row,"getSsoid")))continue;
+                int day=((Number)HostDatabase.call(row,"getDate")).intValue(),v=((Number)HostDatabase.call(row,"getAvgHrv")).intValue();if(day>date&&v>0&&v<=200){date=day;average=v;}
+            }if(date==0){main.post(()->{if(bound.get(root)==b){b.data=null;repaint(root);}});return;}
+            LocalDate day=LocalDate.parse(Integer.toString(date),DateTimeFormatter.BASIC_ISO_DATE);long start=day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            for(Object row:owner.read(1073,start,day.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()-1,uid)){
+                String source=(String)HostDatabase.call(row,"getDataClient");if(source==null||!source.matches("WatchLink:[0-9a-f]{64}")||!uid.equals(HostDatabase.call(row,"getSsoid")))continue;
+                long time=((Number)HostDatabase.call(row,"getDataCreatedTimestamp")).longValue(),v=((Number)HostDatabase.call(row,"getValue")).longValue();if(time>latest&&v>0&&v<=200){latest=time;lastValue=v;}
+            }
+            if(latest==0){Metric summary=new Metric(uid,"HRV",average+" ms",day.format(DateTimeFormatter.ofPattern("MM-dd"))+" · 当日平均");main.post(()->{if(bound.get(root)==b&&!closed){b.data=summary;repaint(root);}});return;}
+            }data=new Metric(uid,"HRV",(count>0?Math.round(sum/(double)count):lastValue)+" ms",count>0?"今日平均 · 华为同步":DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(latest).atZone(ZoneId.systemDefault()))+" · 最新测量");
         }
         main.post(()->{if(bound.get(root)==b&&!closed){b.data=data;repaint(root);}});
     }catch(Exception e){ProbeLog.info("HEALTH_SYNC_CARD_READ_FAILED kind="+b.feature+" error="+e.getClass().getSimpleName());}finally{main.post(()->b.loading=false);}});}
-    private void repaint(View root){Binding b=bound.get(root);if(b==null)return;if(!enabled(b.feature)){bound.remove(root);b.restore();return;}if(b.pending||b.data==null)return;b.pending=true;main.post(()->{
+    private void repaint(View root){Binding b=bound.get(root);if(b==null)return;if(!enabled(b.feature)){bound.remove(root);b.restore();return;}if(b.data==null){painting=true;try{b.restore();}finally{painting=false;}return;}if(b.pending)return;b.pending=true;main.post(()->{
         b.pending=false;if(bound.get(root)!=b||!root.isAttachedToWindow()||!enabled(b.feature))return;
-        try {if(!b.data.account().equals(owner.account())){bound.remove(root);return;}painting=true;
+        try {if(b.data==null)return;if(!b.data.account().equals(owner.account())){bound.remove(root);painting=true;b.restore();return;}painting=true;
             HostDatabase.call(root,"setDataModel",new Class<?>[]{String.class},b.data.title());
             HostDatabase.call(root,"setDataContent",new Class<?>[]{CharSequence.class},b.data.value());
             HostDatabase.call(root,"setDataNotice",new Class<?>[]{String.class},b.data.notice());owner.clearWristExtras(root);

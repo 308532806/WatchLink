@@ -58,11 +58,13 @@ public final class OHealthWriter {
         if (Thread.currentThread().isInterrupted() || !enabled.getAsBoolean()) throw new IllegalStateException("SYNC_DISABLED");
         if (!account.equals(currentAccount())) throw new IllegalStateException("OPPO_ACCOUNT_CHANGED");
     }
+    public void checkAccount()throws Exception{guard();}
     public String write(SyncBatch batch, boolean singleHeart) throws Exception {
+        inserted=unchanged=failures=skipped=0;outcomes.clear();
         guard(); device = "WatchLink:" + batch.source();
         if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true)) {
             if(!CloudPolicyRuntime.ready())throw new IllegalStateException("CLOUD_GUARD_UNAVAILABLE");
-            CloudPolicy.initialize(db);inRoomTransaction(()->CloudPolicy.mark(db,account,batch));
+            CloudPolicyRuntime.protect(app,account,batch);
         }
         List<SyncRecord> records = singleHeart ? batch.records().stream().filter(r -> r.kind() == SyncRecord.HEART)
                 .sorted(Comparator.comparingLong(SyncRecord::start).reversed()).limit(1).toList() : batch.records();
@@ -341,11 +343,7 @@ public final class OHealthWriter {
             if(c.moveToNext())throw new IllegalStateException("HRV_KEY_AMBIGUOUS"); return same;
         }
     }
-    private boolean hrvDayMatches(HrvStats.Day day) throws Exception {
-        try(Cursor c=db.query("SELECT avg_hrv,min_hrv,max_hrv,stress_state FROM DBPhysicalMentalStat WHERE ssoid=? AND data_client=? AND date=?",account,device,Integer.toString(day.date()))) {
-            return c.moveToFirst()&&c.getInt(0)==day.average()&&c.getInt(1)==day.minimum()&&c.getInt(2)==day.maximum()&&c.getInt(3)==0;
-        }
-    }
+
     private void workout(WorkoutRecord r) throws Exception {
         guard(); int mode=WorkoutRecord.mode(r.sourceType());
         // The native merge may hide overlapping records from other devices. Do not enter that path.
@@ -366,15 +364,41 @@ public final class OHealthWriter {
             metadata.put("trainedDuration",r.duration()); metadata.put("trainedCalorie",r.calories());
         }
         if(r.averageHeart()>0)metadata.put("avgHeartRate",r.averageHeart());
+        if(r.averageCadence()>0)metadata.put("avgStepRate",r.averageCadence());
+        if(r.bestCadence()>0)metadata.put("bestStepRate",r.bestCadence());
+        if(!r.detail().laps().isEmpty()){
+            // Native PaceCard reads full-kilometre durations from RunExtra even when seg
+            // is present. Its final partial kilometre is calculated from the real summary.
+            org.json.JSONArray kilometres=new org.json.JSONArray();
+            for(var lap:r.detail().laps()){if(lap.meters()!=1000)break;kilometres.put(lap.seconds());}
+            org.json.JSONObject extra=new org.json.JSONObject().put("subType",2);
+            if(kilometres.length()>0)extra.put("kmPace",kilometres);
+            metadata.put("runExtra",extra.toString());
+        }
         if(workoutMatches(r,metadata)) { unchanged++; return; }
         Object row=fresh("OneTimeSport"); identity(row);
-        set(row,"setDeviceType","HuaweiWatch"); set(row,"setStartTimestamp",r.start()); set(row,"setEndTimestamp",r.end());
+        set(row,"setDeviceType",r.track().deviceType()); set(row,"setStartTimestamp",r.start()); set(row,"setEndTimestamp",r.end());
         set(row,"setSportMode",mode); set(row,"setDisplay",1); set(row,"setSyncStatus",0);
+        set(row,"setVersion",100); // Native SportRecordBuilder / ie.l format for independent metric columns.
         set(row,"setTimezone",offset(r.start(),r.zone()));
         set(row,"setClientDataId",HuaweiHealthReader.hash(device+":"+r.sourceType()+":"+r.start()).substring(0,32));
         set(row,"setMetaData",metadata.toString());
-        if(!r.track().points().isEmpty())set(row,"setData",workoutFiles().write(r,(String)HostDatabase.call(row,"getClientDataId")));
+        String payload=(!r.track().points().isEmpty()||!r.detail().isEmpty())?workoutFiles().write(r,(String)HostDatabase.call(row,"getClientDataId")):null;
+        if(payload!=null)set(row,"setData",payload);
         insert(1004,List.of(row));
+        if(!workoutMatches(r,metadata)){
+            // 6.11.11 SequenceDataMerge updates existing data only for .pbce. Preserve
+            // sparse native CSV by correcting just our own visible row, then invoke the
+            // native path again so its data cache/statistics see the corrected payload.
+            inRoomTransaction(()->{
+                Map<String,Object> revision=new LinkedHashMap<>();revision.put("data_version",100);revision.put("device_category",r.track().deviceType());revision.put("sync_status",0);revision.put("updated",1);if(payload!=null)revision.put("data",payload);
+                int count=db.update("DBOneTimeSport",revision,
+                    "ssoid=? AND device_unique_id=? AND start_time=? AND end_time=? AND sport_mode=? AND display=1 AND sync_status!=2",
+                    account,device,r.start(),r.end(),mode);
+                if(count!=1)throw new IllegalStateException("WORKOUT_DETAIL_UPDATE_FAILED");
+            });
+            insert(1004,List.of(row));
+        }
         if(!workoutMatches(r,metadata))throw new IllegalStateException("WORKOUT_READBACK_MISMATCH");
         inserted++; ProbeLog.info("HEALTH_SYNC_WORKOUT_WRITTEN mode="+mode);
     }
@@ -382,14 +406,14 @@ public final class OHealthWriter {
         if(workoutFiles==null)workoutFiles=new OHealthWorkoutFiles(loader,io.github.watchlink.xposed.OHealthSymbolResolver.resolve(app));return workoutFiles;
     }
     private boolean workoutMatches(WorkoutRecord r,org.json.JSONObject expected) throws Exception {
-        try(Cursor c=db.query("SELECT end_time,meta_data,display,data FROM DBOneTimeSport WHERE ssoid=? AND device_unique_id=? AND start_time=? AND sport_mode=?",
+        try(Cursor c=db.query("SELECT end_time,meta_data,display,data,data_version FROM DBOneTimeSport WHERE ssoid=? AND device_unique_id=? AND start_time=? AND sport_mode=?",
                 account,device,Long.toString(r.start()),Integer.toString(WorkoutRecord.mode(r.sourceType())))) {
             if(!c.moveToFirst())return false;
             if(c.getLong(0)!=r.end())throw new IllegalStateException("WORKOUT_BOUNDARY_REVISION_UNSUPPORTED");
             if(c.getInt(2)!=1)throw new IllegalStateException("WORKOUT_HIDDEN_BY_USER_OR_NATIVE");
-            org.json.JSONObject actual=new org.json.JSONObject(c.getString(1)); boolean same=true;
-            for(var keys=expected.keys();keys.hasNext();) { String key=keys.next(); same&=expected.get(key).toString().equals(actual.optString(key)); }
-            if(same&&!r.track().points().isEmpty())same=workoutFiles().matches(c.getString(3),r);
+            org.json.JSONObject actual=new org.json.JSONObject(c.getString(1)); boolean same=c.getInt(4)==100;
+            for(var keys=expected.keys();keys.hasNext();) { String key=keys.next(); boolean match=expected.get(key).toString().equals(actual.optString(key));if(!match)ProbeLog.info("HEALTH_SYNC_WORKOUT_METADATA_DIFF field="+key);same&=match; }
+            if(same&&(!r.track().points().isEmpty()||!r.detail().isEmpty()))same=workoutFiles().matches(c.getString(3),r);
             if(c.moveToNext())throw new IllegalStateException("WORKOUT_KEY_AMBIGUOUS");
             return same;
         }
@@ -615,7 +639,7 @@ public final class OHealthWriter {
             try { task.run(); } catch(Exception e) { failure[0]=e; throw new IllegalStateException("ROOM_SYNC_ABORTED",e); }
         });
         if(failure[0]!=null) throw failure[0];
-        guard();
+        db.notifyChanges();guard();
     }
     private void sleepVitals(List<SyncRecord> records,List<SleepTimeline.Night> nights)throws Exception {
         Map<Long,Map<Integer,SyncRecord>> byEnd=new LinkedHashMap<>();
@@ -644,11 +668,7 @@ public final class OHealthWriter {
             if(!c.moveToFirst())return false;for(int i=0;i<expected.length;i++)if(c.getLong(i)!=expected[i])return false;return true;
         }
     }
-    private boolean sleepHrvMatches(int date,SyncRecord hrv)throws Exception {
-        try(Cursor c=db.query("SELECT avg_sleep_hrv,min_sleep_hrv,max_sleep_hrv,base_hrv FROM DBPhysicalMentalStat WHERE ssoid=? AND data_client=? AND date=?",account,device,Integer.toString(date))) {
-            return c.moveToFirst()&&c.getLong(0)==hrv.value()&&c.getLong(1)==hrv.distance()&&c.getLong(2)==hrv.calories()&&(c.getLong(3)==0||c.getLong(3)==255);
-        }
-    }
+
     private void sleepHeartDay(int date,SyncRecord hr)throws Exception {
         LocalDate day=LocalDate.of(date/10000,date/100%100,date%100);ZoneId zone=ZoneId.of(hr.zone());
         long from=day.atStartOfDay(zone).toInstant().toEpochMilli(),until=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();

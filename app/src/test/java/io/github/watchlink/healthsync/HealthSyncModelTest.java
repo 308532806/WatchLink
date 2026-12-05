@@ -113,7 +113,8 @@ public class HealthSyncModelTest {
         var batch=new SyncBatch(SOURCE,until-7L*86400000,until,List.of(),List.of(walk));
         assertEquals(batch,SyncBatch.decode(batch.encode()));
         assertEquals(1,WorkoutRecord.mode(257)); assertEquals(211,WorkoutRecord.mode(140));
-        assertThrows(IllegalArgumentException.class,()->WorkoutRecord.mode(999));
+        assertEquals(35,WorkoutRecord.mode(999));
+        assertThrows(IllegalArgumentException.class,()->WorkoutRecord.mode(-1));
         assertThrows(IllegalArgumentException.class,()->new SyncBatch(SOURCE,until-7L*86400000,until,List.of(),Collections.nCopies(129,walk)));
         assertThrows(IllegalArgumentException.class,()->new WorkoutRecord(start,start+1000,257,1000000,1,1,1,1,1,1,"UTC"));
     }

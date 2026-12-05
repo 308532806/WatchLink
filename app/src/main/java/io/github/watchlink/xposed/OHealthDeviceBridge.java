@@ -41,12 +41,13 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private volatile boolean closed;
     private Class<?> controllerType,infoType;
     private Constructor<?> wrapper;
-    private Method refresh,selected;
+    private Method refresh,selected,itemHide;
+    private Object selfEvent;
     private Field devices,selectedId;
     private record Snapshot(String account,Bundle data,Bitmap image){}
     private static final class State {Object event,info,wrapper;Snapshot snapshot;long requested;boolean pending;String id,previousSelection;}
     OHealthDeviceBridge(XposedInterface m,ClassLoader l,Context a,SharedPreferences s,OHealthUiBridge o){module=m;loader=l;app=a;settings=s;owner=o;worker.allowCoreThreadTimeOut(true);}
-    private boolean enabled(){return !closed&&settings.getBoolean(HealthSyncConfig.DEVICE,false);}
+    private boolean enabled(){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.DEVICE,false);}
     private boolean valid(State state){try{return enabled()&&state!=null&&state.snapshot!=null&&state.snapshot.account.equals(owner.account());}catch(Exception e){return false;}}
 
     void install(Map<String,String> symbols)throws Exception {
@@ -54,6 +55,9 @@ final class OHealthDeviceBridge implements AutoCloseable {
         String[] ref=Objects.requireNonNull(symbols.get("DeviceRefresh")).split("#");
         refresh=Arrays.stream(controllerType.getDeclaredMethods()).filter(m->m.getName().equals(ref[1])&&m.getParameterCount()==1&&m.getReturnType()==void.class).findFirst().orElseThrow();
         Class<?> event=refresh.getParameterTypes()[0];
+        selfEvent=Class.forName(Objects.requireNonNull(symbols.get("DeviceSelfEvent")),false,loader).getField("INSTANCE").get(null);
+        String[] show=Objects.requireNonNull(symbols.get("DeviceItemShow")).split("#"),hide=Objects.requireNonNull(symbols.get("DeviceItemHide")).split("#");Class<?> base=Class.forName(show[0],false,loader);itemHide=base.getDeclaredMethod(hide[1]);
+        hooks.add(HealthSyncHooks.hook(module,uniqueMethod(base,void.class,event),"healthsync.device.native.itemRefresh").intercept(chain->{Object item=chain.getThisObject();if(selectedState(item)==null||VISIBLE.contains(tag(item)))return chain.proceed();itemHide.invoke(item);return null;}));
         wrapper=Class.forName(Objects.requireNonNull(symbols.get("DeviceWrapper")),false,loader).getConstructor(infoType);
         devices=uniqueField(controllerType,f->f.getType().getName().equals("com.heytap.health.devicemanager.lock.LockSortTreeSet"));
         selectedId=uniqueField(controllerType,f->f.getType()==String.class&&!Modifier.isFinal(f.getModifiers())&&!Modifier.isStatic(f.getModifiers()));
@@ -71,14 +75,12 @@ final class OHealthDeviceBridge implements AutoCloseable {
             Method method=name.equals("onResume")?fragment.getDeclaredMethod(name):fragment.getDeclaredMethod(name,View.class,Bundle.class);
             hooks.add(HealthSyncHooks.hook(module,method,"healthsync.device.native."+name).intercept(chain->{Object result=chain.proceed();Object target=controller.get(chain.getThisObject());if(target!=null)request(target);return result;}));
         }
-        Set<Method> filters=new HashSet<>(),binds=new HashSet<>(),inits=new HashSet<>();
+        Set<Method> binds=new HashSet<>(),inits=new HashSet<>();
         for(String name:Objects.requireNonNull(symbols.get("DeviceItems")).split(";")){
             Class<?> item=Class.forName(name,false,loader);if(Modifier.isAbstract(item.getModifiers()))continue;
-            try{filters.add(uniqueMethod(item,boolean.class,event));}catch(ReflectiveOperationException unavailable){continue;}
+            Method filter=uniqueMethod(item,boolean.class,event);hooks.add(HealthSyncHooks.hook(module,filter,"healthsync.device.native.filter."+item.getName()).intercept(chain->selectedState(chain.getThisObject())!=null?false:chain.proceed()));
             binds.add(itemMethod(item,Object.class));inits.add(itemMethod(item,View.class));
         }
-        if(filters.isEmpty())throw new IllegalStateException("DEVICE_FILTER_CONTRACT");
-        for(Method filter:filters)hooks.add(HealthSyncHooks.hook(module,filter,"healthsync.device.native.filter."+filter.getDeclaringClass().getName()).intercept(chain->{Object item=chain.getThisObject();return selectedState(item)!=null?!VISIBLE.contains(tag(item)):chain.proceed();}));
         for(Method init:inits)hooks.add(HealthSyncHooks.hook(module,init,"healthsync.device.native.init."+init.getDeclaringClass().getName()).intercept(chain->{Object result=chain.proceed();itemRoots.put(chain.getThisObject(),(View)chain.getArg(0));return result;}));
         for(Method bind:binds)hooks.add(HealthSyncHooks.hook(module,bind,"healthsync.device.native.bind."+bind.getDeclaringClass().getName()).intercept(chain->{
             Object item=chain.getThisObject();State state=selectedState(item);View root=itemRoots.get(item);
@@ -129,7 +131,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
         finally{HostDatabase.call(set,"writeUnLock");}
         state.wrapper=null;state.info=null;state.snapshot=null;
     }
-    private void refresh(Object controller,State state)throws Exception {if(state.event!=null)refresh.invoke(controller,state.event);}
+    private void refresh(Object controller,State state)throws Exception {refresh.invoke(controller,state.event!=null?state.event:selfEvent);}
     private State selectedState(Object item){try{
         Object controller=null;for(Class<?> type=item.getClass();type!=null&&controller==null;type=type.getSuperclass())for(Field f:type.getDeclaredFields())if(!Modifier.isStatic(f.getModifiers())&&f.getType().isAssignableFrom(controllerType)&&f.getType()!=Object.class){f.setAccessible(true);Object candidate=f.get(item);if(controllerType.isInstance(candidate)){controller=candidate;break;}}
         State state=controllers.get(controller);return valid(state)&&selected.invoke(controller)==state.info?state:null;
@@ -145,7 +147,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
         int battery=value.getInt("battery",-1);text(root,"tv_device_tip_battery",battery<0?"电量未知":battery+"%"+(value.getBoolean("charging")?" · 充电中":""));
         long updated=value.getLong("updated",0);text(root,"tv_device_tip_mode",(value.getBoolean("connected")?"已连接":"已断开连接")+(updated>0?" · "+DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(updated).atZone(ZoneId.systemDefault()))+" 更新 ·":""));
         View name=find(root,"layout_device_tip_device_name");if(name!=null)name.setOnClickListener(v->openHuawei(v.getContext()));
-        View watch=find(root,"watch_view");if(watch!=null){set(watch,"setAutoDownloadRes",false);ImageView face=(ImageView)HostDatabase.call(watch,"getFaceView"),shell=(ImageView)HostDatabase.call(watch,"getShellView");shell.setVisibility(View.INVISIBLE);face.setVisibility(View.VISIBLE);face.setScaleType(ImageView.ScaleType.FIT_CENTER);face.setImageBitmap(state.snapshot.image);face.setContentDescription(value.getString("name","华为手表"));}
+        View watch=find(root,"watch_view");if(watch!=null){set(watch,"setAutoDownloadRes",false);ImageView face=(ImageView)HostDatabase.call(watch,"getFaceView"),shell=(ImageView)HostDatabase.call(watch,"getShellView");if(state.snapshot.image!=null){shell.setVisibility(View.INVISIBLE);face.setVisibility(View.VISIBLE);face.setScaleType(ImageView.ScaleType.FIT_CENTER);face.setImageBitmap(state.snapshot.image);}face.setContentDescription(value.getString("name","华为手表"));}
     }
     private void openHuawei(Context context){Intent intent=context.getPackageManager().getLaunchIntentForPackage(HealthSyncConfig.HUAWEI);if(intent!=null)context.startActivity(intent);}
     private View find(View root,String name){int id=app.getResources().getIdentifier(name,"id",app.getPackageName());return id==0?null:root.findViewById(id);}

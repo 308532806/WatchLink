@@ -16,6 +16,8 @@ public final class BodyTemperatureStore implements AutoCloseable {
     public BodyTemperatureStore(Context context) {
         if(!HealthSyncConfig.OHEALTH.equals(context.getPackageName()))throw new IllegalArgumentException("TEMPERATURE_HOST");
         db=context.openOrCreateDatabase(FILE,0,null);
+        db.enableWriteAheadLogging();
+        try(var ignored=db.rawQuery("PRAGMA busy_timeout=5000",null)){ignored.moveToFirst();}
         db.execSQL("CREATE TABLE IF NOT EXISTS body_temperature (account TEXT NOT NULL, source TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(account,source,timestamp))");
     }
     public static int centiCelsius(double value) {

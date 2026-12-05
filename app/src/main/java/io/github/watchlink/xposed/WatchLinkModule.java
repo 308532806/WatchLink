@@ -59,7 +59,9 @@ public final class WatchLinkModule extends XposedModule {
             java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
             try {
                 bootstrapHandle=HealthSyncHooks.hook(this,android.app.Instrumentation.class.getDeclaredMethod("callApplicationOnCreate",Application.class),"healthsync.application.ready").intercept(chain->{
-                    Object result=chain.proceed();Application app=(Application)chain.getArg(0);
+                    Application app=(Application)chain.getArg(0);
+                    if(app!=null&&"com.heytap.health".equals(app.getPackageName()))prepareHealthSql(app.getClassLoader(),app);
+                    Object result=chain.proceed();
                     if(app!=null&&"com.heytap.health".equals(app.getPackageName())&&started.compareAndSet(false,true)) {
                         hostContext=app.getApplicationContext();hostLoader=app.getClassLoader();
                         launchHealthSync(hostLoader,hostContext);ProbeLog.info("HEALTH_SYNC_APPLICATION_READY");
@@ -371,10 +373,18 @@ public final class WatchLinkModule extends XposedModule {
     }
 
     @RequiresApi(34)
+    private synchronized OHealthHrvBridge prepareHealthSql(ClassLoader loader,Context ctx) {
+        if(oHealthHrvBridge==null){
+            oHealthHrvBridge=new OHealthHrvBridge(this,loader,ctx,openRemotePreferences());
+            oHealthHrvBridge.installEarly("com.heytap.health".equals(processName));
+        }return oHealthHrvBridge;
+    }
+
+    @RequiresApi(34)
     private void launchHealthSync(ClassLoader loader, Context ctx) {
         ProbeLog.info("HEALTH_SYNC_INSTALL_BEGIN process="+("com.heytap.health".equals(processName)?"main":"service"));
         if("com.heytap.health".equals(ctx.getPackageName())) {
-            OHealthHrvBridge hrv=new OHealthHrvBridge(this,loader,ctx,openRemotePreferences()); oHealthHrvBridge=hrv;
+            OHealthHrvBridge hrv=prepareHealthSql(loader,ctx);
             Thread worker=new Thread(()->hrv.install("com.heytap.health".equals(processName)),"WatchLink-hrv-ui");worker.setDaemon(true);worker.start();
         }
         if ("com.heytap.health".equals(processName)) {

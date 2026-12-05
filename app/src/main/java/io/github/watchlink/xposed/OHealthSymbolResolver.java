@@ -10,12 +10,16 @@ import java.util.zip.ZipFile;
 
 /** 6.11.11: SleepSignsCard and SleepDayViewPageCard tags plus the exact bean callback shape. */
 public final class OHealthSymbolResolver {
+    static Map<String,String> cached(android.content.Context app){
+        var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
+        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
+    }
     public static Map<String,String> resolve(android.content.Context app)throws Exception {
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v10",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v12",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
         if(cached.keySet().containsAll(REQUIRED)) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
@@ -37,9 +41,12 @@ public final class OHealthSymbolResolver {
                         }
                         for(var method:cls.getMethods()) {
                             if(method.getImplementation()!=null)for(var ins:method.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof StringReference str) {
+                                if(str.getString().equals("Self")&&method.getName().equals("toString"))for(var f:cls.getFields())if(f.getName().equals("INSTANCE")&&f.getType().equals(cls.getType()))candidates.get("DeviceSelfEvent").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'));
+                                if(method.getName().equals("<init>")&&cls.getType().startsWith("Lcom/heytap/health/device/tab/itemview/")&&Set.of("DeviceInfoItem","MenuNotificationItem","MenuSportHealthView","MenuMoreView").contains(str.getString()))candidates.get("DeviceItems").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'));
                                 String declaring=cls.getType().substring(1,cls.getType().length()-1).replace('/','.');
                                 if(str.getString().equals("refreshView by ")&&cls.getType().equals("Lcom/heytap/health/device/tab/controller/DeviceTabAdapterController;")&&method.getReturnType().equals("V")&&method.getParameterTypes().size()==1)candidates.get("DeviceRefresh").add(declaring+"#"+method.getName());
                                 if(str.getString().equals("null cannot be cast to non-null type com.heytap.health.device.tab.bean.WearableDevice")&&method.getParameterTypes().isEmpty()&&method.getReturnType().startsWith("L"))candidates.get("DeviceWrapper").add(method.getReturnType().substring(1,method.getReturnType().length()-1).replace('/','.'));
+                                if(str.getString().equals("getTrackPointsFromMapData begin")&&method.getParameterTypes().equals(List.of("Ljava/lang/String;","I","Ljava/lang/String;","Z","Z"))&&method.getReturnType().equals("Ljava/util/ArrayList;"))candidates.get("SportGpsRead").add(declaring+"#"+method.getName());
                                 if(str.getString().startsWith("fetch wrist history stat data end"))for(var field:cls.getFields())if(field.getType().equals("Z"))candidates.get("WristStatMapper").add(declaring+"#"+method.getName());
                                 if(str.getString().startsWith("fetch wrist LastData end"))candidates.get("WristLastMapper").add(declaring+"#"+method.getName());
                                 if(str.getString().contains("save sport record pb file error")&&method.getReturnType().equals("Ljava/lang/String;")&&method.getParameterTypes().equals(List.of("Ljava/lang/String;","[B")))
@@ -47,7 +54,7 @@ public final class OHealthSymbolResolver {
                                 if(str.getString().contains("Parse sport record file to PB error")&&method.getReturnType().equals("Lcom/heytap/databaseengine/model/OneTimeSport;")&&method.getParameterTypes().equals(List.of("Ljava/lang/String;")))
                                     candidates.get("SportFileRead").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+method.getName());
                             }
-                            if(cls.getType().startsWith("Lcom/heytap/health/device/tab/itemview/")&&!cls.getType().contains("$")&&method.getReturnType().equals("I")&&method.getParameterTypes().isEmpty()&&method.getImplementation()!=null)candidates.get("DeviceItems").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'));
+
                             if(cls.getType().startsWith("Landroidx/")&&method.getImplementation()!=null&&method.getParameterTypes().equals(List.of("Ljava/lang/String;"))&&method.getReturnType().equals("Landroidx/sqlite/SQLiteStatement;"))
                                 candidates.get("SqlPrepare").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+method.getName());
                             if(method.getParameterTypes().stream().map(Object::toString).collect(java.util.stream.Collectors.toList()).equals(List.of("J","J","I","Lcom/heytap/health/hrv/hrv/util/HrvDataType;"))
@@ -60,6 +67,19 @@ public final class OHealthSymbolResolver {
                                     if(ref.getReference() instanceof StringReference str && candidates.containsKey(str.getString()))tags.add(str.getString());
                                     if(ref.getReference() instanceof MethodReference call)calls.add(call);
                                 }
+                        }
+                        if(cls.getType().equals("Lcom/heytap/health/device/tab/NewDeviceFragment;"))for(var m:cls.getMethods())if(m.getImplementation()!=null){boolean projected=false;for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r){
+                            if(r.getReference() instanceof StringReference str&&Set.of("MenuNotificationItem","MenuSportHealthView").contains(str.getString()))projected=true;
+                            if(projected&&r.getReference() instanceof MethodReference call&&call.getName().equals("<init>")&&call.getDefiningClass().startsWith("Lcom/heytap/health/device/tab/itemview/")){candidates.get("DeviceItems").add(call.getDefiningClass().substring(1,call.getDefiningClass().length()-1).replace('/','.'));projected=false;}
+                        }}
+                        boolean itemBase=false;for(var m:cls.getMethods())if(m.getName().equals("<init>")&&m.getImplementation()!=null)for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof StringReference text&&text.getString().equals("tab_"))itemBase=true;
+                        if(itemBase)for(var m:cls.getMethods())if(m.getReturnType().equals("V")&&m.getParameterTypes().isEmpty()&&m.getImplementation()!=null){
+                            Map<Integer,Integer> constants=new HashMap<>();for(var i:m.getImplementation().getInstructions()){
+                                if(i instanceof com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction n&&i instanceof com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction r)constants.put(r.getRegisterA(),n.getNarrowLiteral());
+                                if(i instanceof ReferenceInstruction r&&r.getReference() instanceof MethodReference call&&call.getParameterTypes().equals(List.of(cls.getType(),"Z"))&&i instanceof com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction registers){
+                                    Integer flag=constants.get(registers.getRegisterE());if(flag!=null&&(flag==0||flag==1))candidates.get(flag==0?"DeviceItemShow":"DeviceItemHide").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+m.getName());
+                                }
+                            }
                         }
                         Set<String> fields=new HashSet<>(); for(var field:cls.getFields()) {
                             fields.add(field.getType());
@@ -92,7 +112,7 @@ public final class OHealthSymbolResolver {
         for(var e:candidates.entrySet()) result.put(e.getKey(),(e.getKey().equals("SqlPrepare")||e.getKey().equals("DeviceItems"))&&!e.getValue().isEmpty()?String.join(";",new TreeSet<>(e.getValue())):e.getValue().size()==1?e.getValue().iterator().next():"!unavailable");
         if(cache!=null)cache.write(fp,result); return available(result);
     }
-    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","SportFileWrite","SportFileRead","DeviceRefresh","DeviceWrapper","DeviceItems","WristStatMapper","WristLastMapper");
+    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","WristStatMapper","WristLastMapper");
     private static Map<String,String> available(Map<String,String> cached) {
         Map<String,String> result=new HashMap<>(cached);result.values().removeIf(v->v.startsWith("!"));return result;
     }

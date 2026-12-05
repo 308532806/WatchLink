@@ -15,6 +15,16 @@ public class HealthSyncContractsTest {
   try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
    try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses())classes.put(c.getType(),c);}
   }}
+  String proto="Lcom/heytap/health/protocol/fitness/FitnessProtoV2$";
+  Map<String,List<String>> vectors=Map.of("SportRecordGpsData",List.of("Timestamp","Latitude","Longitude","State","Speed"),
+    "SportRecordDetailData",List.of("Timestamp","HeartRate","Frequency","Elevation","Pace"),
+    "RecoveryHeartRateData",List.of("Timestamp","HeartRateValue"),"SegmentData",List.of("SegType","Duration","Distance","Pace"));
+  for(var entry:vectors.entrySet()){
+    var builder=classes.get(proto+entry.getKey()+"$Builder;");assertNotNull(entry.getKey(),builder);
+    for(String column:entry.getValue()){int found=0;for(var m:builder.getMethods())if(m.getName().equals("addAll"+column)&&m.getParameterTypes().equals(List.of("Ljava/lang/Iterable;")))found++;assertEquals(entry.getKey()+"."+column,1,found);}
+  }
+  var tracker=classes.get("Landroidx/room/InvalidationTracker;");assertNotNull(tracker);
+  assertEquals(1,shape(tracker,"V",List.of("Ljava/util/Set;")).stream().filter(m->m.getName().startsWith("notifyObserversByTableNames")).count());
   var controller=classes.get("Lcom/heytap/health/device/tab/controller/DeviceTabAdapterController;");assertNotNull(controller);
   String info="Lcom/heytap/health/devicemanager/processor/bean/UserDeviceInfo;";
   assertEquals(1,shape(controller,info,List.of()).size());assertEquals(1,shape(controller,"Z",List.of(info)).size());assertEquals(1,shape(controller,"V",List.of(info,"Ljava/lang/String;")).size());
@@ -22,7 +32,7 @@ public class HealthSyncContractsTest {
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
   for(String name:symbols.get("DeviceItems").split(";")){var item=classes.get("L"+name.replace('.','/')+";");if((item.getAccessFlags()&1024)!=0)continue;
    for(String arg:List.of("Ljava/lang/Object;","Landroid/view/View;")){Set<String> names=new HashSet<>();for(var c=item;c!=null;c=classes.get(c.getSuperclass()))for(var m:shape(c,"V",List.of(arg)))if((m.getAccessFlags()&1024)!=0)names.add(m.getName());assertEquals(name+" "+arg,1,names.size());}items++;
-  }assertTrue("Native adapter item coverage",items>30);
+  }assertTrue("Only the projected native item classes: "+symbols.get("DeviceItems"),items>=3&&items<=4);
   var preview=classes.get("L"+symbols.get("EcgPreview").replace('.','/')+";");long times=0;
   for(var c=preview;c!=null;c=classes.get(c.getSuperclass()))for(var f:c.getFields())if(f.getType().equals("J")&&(f.getAccessFlags()&8)==0)times++;
   assertEquals("ECG list timestamp contract",1,times);
@@ -45,6 +55,7 @@ public class HealthSyncContractsTest {
  }
  @Test public void exportNativeSchemasAndAdaptedQueries()throws Exception {
   String apk=System.getenv("WATCHLINK_OHEALTH_APK"),out=System.getenv("WATCHLINK_CONTRACT_OUTPUT");Assume.assumeTrue(apk!=null&&out!=null);
+  CloudPolicy.replace(CloudPolicy.TABLES.stream().map(t->new CloudPolicy.Range("account-a",t.name(),0,20,20261205,20261205)).toList());
   List<String> schema=List.of();Set<String> queries=new TreeSet<>();
   try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
    try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses()){
@@ -55,6 +66,8 @@ public class HealthSyncContractsTest {
    }}
   }}
   assertTrue("Room schema missing",schema.size()>70);assertTrue("Upload queries missing",queries.size()>20);
+  String workoutSchema=schema.stream().filter(s->s.contains("`DBOneTimeSport`")).findFirst().orElseThrow();
+  for(String column:List.of("data_version","device_category","data","sync_status","updated"))assertTrue("Workout correction column "+column,workoutSchema.contains("`"+column+"`"));
   var lines=new ArrayList<String>();for(String s:schema)lines.add("schema\t"+Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8)));for(String s:queries)lines.add("query\t"+Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8)));
   for(var t:CloudPolicy.TABLES){lines.add("column\t"+t.name()+"\t"+t.time()+"\t"+t.source()+"\t"+t.updated());}
   for(String table:List.of("DBPhysicalMentalStatus","DBPhysicalMentalStat","DBSportDataStat")){

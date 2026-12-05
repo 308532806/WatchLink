@@ -19,6 +19,8 @@ public final class HuaweiHealthReader {
     public HuaweiHealthReader(Context app, ClassLoader loader) throws Exception {
         this.app = app; this.loader = loader; db = HostDatabase.huawei(loader);
     }
+    private record Identity(String account,String mac,long user,String scoped){}
+    private Identity sessionIdentity;
     private String account() throws Exception {
         Class<?> type = Class.forName("com.huawei.login.ui.login.LoginInit", false, loader);
         Object login = type.getMethod("getInstance", Context.class).invoke(null, app);
@@ -36,19 +38,7 @@ public final class HuaweiHealthReader {
         if (mac == null || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))
             throw new IllegalStateException("ACTIVE_WATCH_UNAVAILABLE");
         String account = account();
-        long user;
-        try (Cursor c = db.query("SELECT _id FROM hihealth_user WHERE huid=?", account)) {
-            if (!c.moveToFirst()) throw new IllegalStateException("HUAWEI_USER_MISSING");
-            user = c.getLong(0);
-            if (c.moveToNext()) throw new IllegalStateException("HUAWEI_USER_AMBIGUOUS");
-        }
-        List<String> clients = new ArrayList<>();
-        try (Cursor c = db.query("SELECT dc._id FROM hihealth_dataclient dc JOIN hihealth_device d ON d._id=dc.device_id"
-                + " WHERE dc.user_id=? AND dc.app_id=1 AND UPPER(d.device_mac)=?", Long.toString(user), mac.toUpperCase(Locale.ROOT))) {
-            while (c.moveToNext()) { long id = c.getLong(0); if (id > 0) clients.add(Long.toString(id)); }
-        }
-        if (clients.isEmpty() || clients.size() > 32) throw new IllegalStateException("WATCH_CLIENT_UNAVAILABLE");
-        String scoped = " client_id IN (" + String.join(",", clients) + ") ";
+        Identity identity=identity(account,mac);long user=identity.user();String scoped=identity.scoped();
         if ((mask & (1<<30))!=0) { inspectExtended(scoped); inspectWeight(user); }
         List<SyncRecord> rows = new ArrayList<>();
         List<SyncRecord> sleepReports=new ArrayList<>();
@@ -165,6 +155,23 @@ public final class HuaweiHealthReader {
         long end=until,start=from;for(var r:workouts)end=Math.max(end,r.end());for(var r:ecgRows)end=Math.max(end,r.end());for(var r:unique.values()){end=Math.max(end,r.end());start=Math.min(start,r.start());}
         return new SyncBatch(hash(account+"\n"+mac.toUpperCase(Locale.ROOT)), start, end, new ArrayList<>(unique.values()),workouts,scaleRows,ecgRows);
     }
+    private Identity identity(String account,String mac)throws Exception {
+        if(sessionIdentity!=null){if(!sessionIdentity.account().equals(account)||!sessionIdentity.mac().equals(mac))throw new IllegalStateException("HUAWEI_ACCOUNT_CHANGED");return sessionIdentity;}
+        long user;
+        try (Cursor c = db.query("SELECT _id FROM hihealth_user WHERE huid=?", account)) {
+            if (!c.moveToFirst()) throw new IllegalStateException("HUAWEI_USER_MISSING");
+            user = c.getLong(0);
+            if (c.moveToNext()) throw new IllegalStateException("HUAWEI_USER_AMBIGUOUS");
+        }
+        List<String> clients = new ArrayList<>();
+        try (Cursor c = db.query("SELECT dc._id FROM hihealth_dataclient dc JOIN hihealth_device d ON d._id=dc.device_id"
+                + " WHERE dc.user_id=? AND dc.app_id=1 AND UPPER(d.device_mac)=?", Long.toString(user), mac.toUpperCase(Locale.ROOT))) {
+            while (c.moveToNext()) { long id = c.getLong(0); if (id > 0) clients.add(Long.toString(id)); }
+        }
+        if (clients.isEmpty() || clients.size() > 32) throw new IllegalStateException("WATCH_CLIENT_UNAVAILABLE");
+        String scoped = " client_id IN (" + String.join(",", clients) + ") ";
+        sessionIdentity=new Identity(account,mac,user,scoped);return sessionIdentity;
+    }
     private List<EcgRecord> ecgs(String scoped,long from,long until)throws Exception {
         Map<Long,EcgRecord> records=new TreeMap<>();int skipped=0;
         try(Cursor c=db.query("SELECT start_time,end_time,data,meta_data FROM sample_sequence WHERE"+scoped+" AND type_id=700009 AND sync_status!=2 AND start_time>=? AND start_time<? AND end_time<="+System.currentTimeMillis()+" ORDER BY start_time DESC,modified_time ASC",Long.toString(from),Long.toString(until))) {
@@ -224,10 +231,14 @@ public final class HuaweiHealthReader {
                 if(!json.startsWith("{")) { skipped++; continue; }
                 JSONObject m=new JSONObject(json); int type=m.optInt("sportType",-1);
                 try{WorkoutRecord.mode(type);}catch(IllegalArgumentException unsupported){skipped++;continue;}
+                String detail=c.isNull(4)?null:sequenceText(c.getString(4));
+                String coordinate=WorkoutTrack.coordinate(m.optString("coordinate",""),m.optString("vendor",""),m.optBoolean("mIsNewCoordinate",false));
+                io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_GPS_SOURCE "+WorkoutTrack.diagnostics(detail,coordinate,c.getLong(0),c.getLong(1)));
                 WorkoutRecord r=new WorkoutRecord(c.getLong(0),c.getLong(1),type,m.getLong("totalTime"),
                         m.getLong("totalDistance"),m.getLong("totalCalories"),m.optInt("totalSteps",0),
-                        m.optInt("avgHeartRate",0),pace(m.optDouble("avgPace",0)),pace(m.optDouble("bestPace",0)),zone(c.getString(3)),WorkoutTrack.parse(c.isNull(4)?null:sequenceText(c.getString(4)),m.optString("coordinate",""),c.getLong(0),c.getLong(1)));
+                        m.optInt("avgHeartRate",0),pace(m.optDouble("avgPace",0)),pace(m.optDouble("bestPace",0)),zone(c.getString(3)),WorkoutTrack.parse(detail,coordinate,c.getLong(0),c.getLong(1)),WorkoutDetail.parse(detail,c.getLong(0),c.getLong(1)),m.optInt("avgStepRate",0),m.optInt("bestStepRate",0));
                 unique.put(type+":"+r.start(),r);
+                io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_DETAIL_SOURCE type="+type+" streams="+r.detail().series().keySet()+" samples="+r.detail().series().values().stream().mapToInt(java.util.List::size).sum()+" laps="+r.detail().laps().size()+" gps="+r.track().points().size()+" gpsCandidates="+(detail==null?0:detail.lines().filter(line->line.startsWith("tp=lbs;")).count()));
             }
         }
         io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_READ count="+unique.size()+" unsupported="+skipped);

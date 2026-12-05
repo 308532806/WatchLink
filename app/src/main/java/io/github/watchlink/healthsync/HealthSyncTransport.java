@@ -46,7 +46,7 @@ public final class HealthSyncTransport {
         Bundle extras = new Bundle(); extras.putBinder("reply", callback); extras.putString("nonce", nonce); extras.putInt("mask", mask);extras.putLong("from",from);extras.putLong("until",until);extras.putString("known",known);
         BroadcastOptions options = BroadcastOptions.makeBasic(); options.setShareIdentityEnabled(true);
         app.sendBroadcast(new Intent(PULL).setPackage(HealthSyncConfig.HUAWEI).putExtras(extras)
-                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY), null, options.toBundle());
+                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY|Intent.FLAG_RECEIVER_FOREGROUND), null, options.toBundle());
         try {byte[] value=result.get(90,TimeUnit.SECONDS);if(value.length==0)return new PullResult(null,known);SyncBatch batch=SyncBatch.decode(value);return new PullResult(batch,batch.contentHash());}
         finally { result.cancel(false); }
     }

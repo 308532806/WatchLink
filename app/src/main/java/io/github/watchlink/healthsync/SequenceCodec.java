@@ -21,6 +21,7 @@ public final class SequenceCodec {
         if(raw.length()>=2&&raw.charAt(0)==0x1f&&raw.charAt(1)==0x8b)return unzip(raw.getBytes(StandardCharsets.ISO_8859_1));
         return raw;
     }
+    public static String encodeOhealth(String raw)throws IOException{if(raw==null||raw.length()>LIMIT)throw new IOException("TARGET_SEQUENCE_LIMIT");var bytes=new ByteArrayOutputStream();try(var gzip=new java.util.zip.GZIPOutputStream(bytes)){gzip.write(raw.getBytes(StandardCharsets.UTF_8));}return Base64.getEncoder().encodeToString(bytes.toByteArray());}
     public static String ohealth(String raw)throws IOException {
         if(raw==null||raw.length()>LIMIT)throw new IOException("TARGET_SEQUENCE_LIMIT");
         if(raw.startsWith("{" )||raw.startsWith("["))return raw;

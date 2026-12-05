@@ -38,7 +38,7 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
     public byte[] encode() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(0x57485335); out.writeUTF(source); out.writeLong(from); out.writeLong(until);
+            out.writeInt(0x57485337); out.writeUTF(source); out.writeLong(from); out.writeLong(until);
             out.writeInt(records.size());
             for (SyncRecord r : records) {
                 out.writeInt(r.kind()); out.writeLong(r.start()); out.writeLong(r.end());
@@ -51,6 +51,9 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
                 out.writeLong(r.distance()); out.writeLong(r.calories()); out.writeInt(r.steps()); out.writeInt(r.averageHeart());
                 out.writeInt(r.averagePace()); out.writeInt(r.bestPace()); out.writeUTF(r.zone());out.writeUTF(r.track().coordinate());out.writeInt(r.track().points().size());
                 for(var p:r.track().points()){out.writeLong(p.time());out.writeDouble(p.latitude());out.writeDouble(p.longitude());}
+                out.writeInt(r.averageCadence());out.writeInt(r.bestCadence());
+                out.writeInt(r.detail().series().size());for(var e:r.detail().series().entrySet()){out.writeUTF(e.getKey());out.writeInt(e.getValue().size());for(var p:e.getValue()){out.writeLong(p.time());out.writeDouble(p.value());}}
+                out.writeInt(r.detail().laps().size());for(var lap:r.detail().laps()){out.writeInt(lap.meters());out.writeInt(lap.seconds());out.writeInt(lap.pace());}
             }
             out.writeInt(scales.size());
             for(ScaleRecord r:scales) {
@@ -66,7 +69,7 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
     public static SyncBatch decode(byte[] bytes) throws IOException {
         if (bytes == null || bytes.length > MAX_BYTES) throw new IOException("BATCH_TOO_LARGE");
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            if (in.readInt() != 0x57485335) throw new IOException("WIRE_VERSION");
+            if (in.readInt() != 0x57485337) throw new IOException("WIRE_VERSION");
             String source = in.readUTF(); long from = in.readLong(), until = in.readLong();
             int count = in.readInt();
             if (count < 0 || count > MAX_RECORDS) throw new IOException("RECORD_LIMIT");
@@ -81,7 +84,11 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
                 int steps=in.readInt(),heart=in.readInt(),pace=in.readInt(),best=in.readInt();String zone=in.readUTF(),coordinate=in.readUTF();int n=in.readInt();
                 if(n<0||n>WorkoutTrack.MAX_POINTS)throw new IOException("GPS_POINT_LIMIT");List<WorkoutTrack.Point> points=new ArrayList<>(n);
                 for(int j=0;j<n;j++)points.add(new WorkoutTrack.Point(in.readLong(),in.readDouble(),in.readDouble()));
-                workouts.add(new WorkoutRecord(start,end,type,duration,distance,calories,steps,heart,pace,best,zone,new WorkoutTrack(coordinate,points)));
+                int averageCadence=in.readInt(),bestCadence=in.readInt();
+                int kinds=in.readInt();if(kinds<0||kinds>WorkoutDetail.KEYS.size())throw new IOException("WORKOUT_SERIES_LIMIT");java.util.Map<String,List<WorkoutDetail.Sample>> series=new java.util.TreeMap<>();int total=0;
+                for(int k=0;k<kinds;k++){String key=in.readUTF();int size=in.readInt();if(size<0||size>WorkoutDetail.MAX_POINTS||(total+=size)>WorkoutDetail.MAX_POINTS)throw new IOException("WORKOUT_DETAIL_LIMIT");List<WorkoutDetail.Sample> values=new ArrayList<>(size);for(int j=0;j<size;j++)values.add(new WorkoutDetail.Sample(in.readLong(),in.readDouble()));if(series.put(key,values)!=null)throw new IOException("WORKOUT_DUPLICATE_SERIES");}
+                int lapCount=in.readInt();if(lapCount<0||lapCount>1000)throw new IOException("WORKOUT_LAP_LIMIT");List<WorkoutDetail.Lap> laps=new ArrayList<>();for(int j=0;j<lapCount;j++)laps.add(new WorkoutDetail.Lap(in.readInt(),in.readInt(),in.readInt()));
+                workouts.add(new WorkoutRecord(start,end,type,duration,distance,calories,steps,heart,pace,best,zone,new WorkoutTrack(coordinate,points),new WorkoutDetail(series,laps),averageCadence,bestCadence));
             }
             int scaleCount=in.readInt(); if(scaleCount<0||scaleCount>512)throw new IOException("SCALE_LIMIT");
             List<ScaleRecord> scales=new ArrayList<>(scaleCount);

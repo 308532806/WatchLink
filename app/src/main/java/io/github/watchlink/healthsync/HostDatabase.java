@@ -9,6 +9,14 @@ import java.lang.reflect.Modifier;
 public final class HostDatabase {
     public final Object database;
     public final Object room;
+    private final java.util.Set<String> dirty=new java.util.HashSet<>();
+    private static final java.util.regex.Pattern CHANGED=java.util.regex.Pattern.compile("(?i)^(?:UPDATE|INSERT(?: OR REPLACE)? INTO|DELETE FROM)\\s+(DB[A-Za-z0-9_]+)\\b");
+    public void notifyChanges()throws Exception{
+        if(room==null||dirty.isEmpty())return;java.util.Set<String> tables=java.util.Set.copyOf(dirty);Object tracker=call(room,"getInvalidationTracker");
+        // Verified 6.11.11 Room Kotlin API: dispatch to active native observers after commit.
+        var methods=java.util.Arrays.stream(tracker.getClass().getMethods()).filter(m->m.getName().startsWith("notifyObserversByTableNames")&&java.util.Arrays.equals(m.getParameterTypes(),new Class<?>[]{java.util.Set.class})).collect(java.util.stream.Collectors.toList());
+        if(methods.size()!=1)throw new IllegalStateException("ROOM_INVALIDATION_CONTRACT");methods.get(0).invoke(tracker,tables);call(tracker,"refreshVersionsAsync");dirty.removeAll(tables);
+    }
 
     private HostDatabase(Object database) {
         this(database,null);
@@ -57,7 +65,7 @@ public final class HostDatabase {
     /** Parameterized changes are used only for source-owned correction rows, within Room's transaction. */
     public int execute(String sql,Object... args)throws Exception {
         call(database,"execSQL",new Class<?>[]{String.class,Object[].class},sql,args);
-        try(Cursor c=query("SELECT changes()")){return c.moveToFirst()?c.getInt(0):0;}
+        try(Cursor c=query("SELECT changes()")){int changed=c.moveToFirst()?c.getInt(0):0;if(changed>0){var m=CHANGED.matcher(sql);if(m.find())dirty.add(m.group(1));}return changed;}
     }
     public int update(String table,java.util.Map<String,?> values,String where,Object... args)throws Exception {
         if(!table.matches("DB[A-Za-z0-9_]+")||values.isEmpty())throw new IllegalArgumentException("INVALID_TABLE");

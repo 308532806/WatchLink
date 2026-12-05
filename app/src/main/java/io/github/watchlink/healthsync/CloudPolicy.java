@@ -20,64 +20,66 @@ public final class CloudPolicy {
         new Table("DBPhysicalMentalStatus","start_timestamp","data_client",false,false),new Table("DBPhysicalMentalStat","date","",true,false),
         new Table("DBWristTemperature","start_timestamp","data_client",false,false),new Table("DBWristTemperatureStat","date","",true,false),
         new Table("DBWeightBodyFatTable","measurement_timestamp","device_unique_id",false,false),new Table("DBECGRecord","start_time_stamp","device_unique_id",false,false));
-    public static void initialize(HostDatabase db)throws Exception {
-        db.execute("CREATE TABLE IF NOT EXISTS "+LEDGER+" (ssoid TEXT NOT NULL,data_table TEXT NOT NULL,from_time INTEGER NOT NULL,until_time INTEGER NOT NULL,from_date INTEGER NOT NULL,until_date INTEGER NOT NULL,PRIMARY KEY(ssoid,data_table,from_time,until_time))");
+    public record Range(String account,String table,long from,long until,int first,int last) {
+        public Range {if(account==null||account.isBlank()||account.length()>256||TABLES.stream().noneMatch(t->t.name().equals(table))||from<0||until<from||first<19700101||last<first)throw new IllegalArgumentException("CLOUD_RANGE_INVALID");}
     }
-    /** Must commit before any native insert: upload workers cannot observe an unprotected import. */
-    public static void mark(HostDatabase db,String account,SyncBatch batch)throws Exception {
-        Set<String> names=new HashSet<>();
-        for(var r:batch.records())switch(r.kind()) {
-            case SyncRecord.ACTIVITY,SyncRecord.ACTIVITY_MINUTE -> add(names,"DBSportDataDetail","DBSportDataStat");
-            case SyncRecord.HEART -> add(names,"DBHeartRate","DBHeartRateDataStatTable");
-            case SyncRecord.OXYGEN -> add(names,"DBBloodOxygenSaturation","DBBloodOxygenSaturationDataStat");
-            case SyncRecord.STRESS -> add(names,"DBStressTable","DBStressDataStatTable");
-            case SyncRecord.SLEEP,SyncRecord.SLEEP_WINDOW,SyncRecord.BREATH,SyncRecord.SLEEP_HEART,SyncRecord.SLEEP_OXYGEN,SyncRecord.SLEEP_HRV -> add(names,"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat");
-            case SyncRecord.HRV -> add(names,"DBPhysicalMentalStatus","DBPhysicalMentalStat");
-            case SyncRecord.WRIST,SyncRecord.WRIST_NIGHT -> add(names,"DBWristTemperature","DBWristTemperatureStat");
+    private static volatile List<Range> ranges=List.of();
+    private static volatile boolean loaded;
+    public static synchronized void replace(Collection<Range> values){ranges=List.copyOf(values);loaded=true;}
+    public static synchronized void merge(Collection<Range> values){Set<Range> all=new LinkedHashSet<>(ranges);all.addAll(values);ranges=List.copyOf(all);}
+    public static void reset(){loaded=false;ranges=List.of();}
+    public static boolean loaded(){return loaded;}
+    public static List<Range> snapshot(){return ranges;}
+    public static List<Range> imported(String account,SyncBatch batch){
+        Map<String,Map<Integer,long[]>> affected=new HashMap<>();
+        for(var r:batch.records()){
+            String[] tables=switch(r.kind()){
+                case SyncRecord.ACTIVITY,SyncRecord.ACTIVITY_MINUTE -> new String[]{"DBSportDataDetail","DBSportDataStat"};
+                case SyncRecord.HEART -> new String[]{"DBHeartRate","DBHeartRateDataStatTable"};
+                case SyncRecord.OXYGEN -> new String[]{"DBBloodOxygenSaturation","DBBloodOxygenSaturationDataStat"};
+                case SyncRecord.STRESS -> new String[]{"DBStressTable","DBStressDataStatTable"};
+                case SyncRecord.SLEEP,SyncRecord.SLEEP_WINDOW,SyncRecord.BREATH,SyncRecord.SLEEP_HEART,SyncRecord.SLEEP_OXYGEN,SyncRecord.SLEEP_HRV -> new String[]{"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat"};
+                case SyncRecord.HRV -> new String[]{"DBPhysicalMentalStatus","DBPhysicalMentalStat"};
+                case SyncRecord.WRIST,SyncRecord.WRIST_NIGHT -> new String[]{"DBWristTemperature","DBWristTemperatureStat"};
+                default -> new String[0];};
+            // Sleep daily aggregates belong to the waking date; activity and other points to start.
+            boolean sleep=r.kind()==SyncRecord.SLEEP||r.kind()==SyncRecord.SLEEP_WINDOW||r.kind()==SyncRecord.BREATH||r.kind()>=SyncRecord.SLEEP_HEART&&r.kind()<=SyncRecord.SLEEP_HRV;
+            add(affected,tables,r.start(),r.end(),sleep?r.end():r.start(),ZoneId.of(r.zone()));
         }
-        if(!batch.workouts().isEmpty())add(names,"DBOneTimeSport","DBOneTimeSportStat");
-        if(!batch.scales().isEmpty())names.add("DBWeightBodyFatTable");if(!batch.ecgs().isEmpty())names.add("DBECGRecord");
-        ZoneId zone=ZoneId.systemDefault();int first=date(Instant.ofEpochMilli(batch.from()).atZone(zone).toLocalDate().minusDays(1)),last=date(Instant.ofEpochMilli(batch.until()).atZone(zone).toLocalDate().plusDays(1));
-        for(String table:names){
-            long from=batch.from(),until=batch.until();int fromDate=first,untilDate=last;
-            // The writer holds the Room transaction. Merge overlapping windows so today's
-            // moving endpoint cannot grow the privacy ledger on every foreground refresh.
-            for(;;){long previousFrom=from,previousUntil=until;
-                try(Cursor c=db.query("SELECT MIN(from_time),MAX(until_time),MIN(from_date),MAX(until_date) FROM "+LEDGER+" WHERE ssoid=? AND data_table=? AND from_time<=? AND until_time>=?",account,table,Long.toString(until),Long.toString(from))){
-                    if(c.moveToFirst()&&!c.isNull(0)){from=Math.min(from,c.getLong(0));until=Math.max(until,c.getLong(1));fromDate=Math.min(fromDate,c.getInt(2));untilDate=Math.max(untilDate,c.getInt(3));}
-                }
-                if(from==previousFrom&&until==previousUntil)break;
-            }
-            db.execute("DELETE FROM "+LEDGER+" WHERE ssoid=? AND data_table=? AND from_time<=? AND until_time>=?",account,table,until,from);
-            db.execute("INSERT INTO "+LEDGER+" (ssoid,data_table,from_time,until_time,from_date,until_date) VALUES (?,?,?,?,?,?)",account,table,from,until,fromDate,untilDate);
-        }
+        for(var r:batch.workouts())add(affected,new String[]{"DBOneTimeSport","DBOneTimeSportStat"},r.start(),r.end(),r.start(),ZoneId.of(r.zone()));
+        for(var r:batch.scales())add(affected,new String[]{"DBWeightBodyFatTable"},r.time(),r.time(),r.time(),ZoneId.systemDefault());
+        for(var r:batch.ecgs())add(affected,new String[]{"DBECGRecord"},r.start(),r.end(),r.start(),ZoneId.systemDefault());
+        List<Range> result=new ArrayList<>();affected.forEach((table,days)->days.forEach((date,span)->result.add(new Range(account,table,span[0],span[1],date,date))));return result;
     }
-    private static void add(Set<String> out,String...names){Collections.addAll(out,names);}
-    private static int date(LocalDate d){return d.getYear()*10000+d.getMonthValue()*100+d.getDayOfMonth();}
+    private static void add(Map<String,Map<Integer,long[]>> affected,String[] tables,long from,long until,long stamp,ZoneId zone){
+        LocalDate d=Instant.ofEpochMilli(stamp).atZone(zone).toLocalDate();int date=d.getYear()*10000+d.getMonthValue()*100+d.getDayOfMonth();
+        for(String table:tables){long[] span=affected.computeIfAbsent(table,k->new HashMap<>()).computeIfAbsent(date,k->new long[]{from,until});span[0]=Math.min(span[0],from);span[1]=Math.max(span[1],until);}
+    }
     private static final Pattern PENDING=Pattern.compile("(?i)\\b(?:sync_status\\s*=\\s*(?:0|\\?)|updated\\s*=\\s*1)(?=\\s|[);]|$)");
-    public static String adaptSql(String sql) {
-        if(sql==null||sql.contains(LEDGER)||!sql.stripLeading().toLowerCase(Locale.ROOT).startsWith("select ")||!PENDING.matcher(sql).find())return sql;
-        for(Table t:TABLES) {
-            Matcher from=Pattern.compile("(?i)\\bfrom\\s+`?"+t.name()+"`?(?:\\s+(?:AS\\s+)?([A-Za-z_][A-Za-z0-9_]*))?\\s+where\\s+").matcher(sql);
-            if(!from.find())continue;
-            String guard=protectedRow(t,from.group(1)==null?t.name():from.group(1));
-            // Inject at WHERE so native placeholders, selected columns, ordering and limits are untouched.
-            return sql.substring(0,from.end())+"NOT ("+guard+") AND ("+sql.substring(from.end(),tail(sql,from.end()))+")"+sql.substring(tail(sql,from.end()));
-        }
-        return sql;
+    private static final Pattern TAIL=Pattern.compile("(?i)\\s+(?:order\\s+by|group\\s+by|limit|having)\\b");
+    private static final Map<String,Pattern> FROM;
+    static {Map<String,Pattern> patterns=new HashMap<>();for(Table t:TABLES)patterns.put(t.name(),Pattern.compile("(?i)\\bfrom\\s+`?"+t.name()+"`?(?:\\s+(?:AS\\s+)?([A-Za-z_][A-Za-z0-9_]*))?\\s+where\\s+"));FROM=Map.copyOf(patterns);}
+    public static boolean isUpload(String sql){return sql!=null&&PENDING.matcher(sql).find();}
+    public static String adaptSql(String sql){
+        if(sql==null||sql.contains("/*WatchLinkLocalOnly*/")||!sql.stripLeading().toLowerCase(Locale.ROOT).startsWith("select ")||!isUpload(sql))return sql;
+        String lower=sql.toLowerCase(Locale.ROOT);
+        for(Table t:TABLES){if(!lower.contains(t.name().toLowerCase(Locale.ROOT)))continue;Matcher from=FROM.get(t.name()).matcher(sql);if(!from.find())continue;
+            String guard=loaded?protectedRow(t,from.group(1)==null?t.name():from.group(1)):"1";
+            if(guard.equals("0"))return sql;int tail=tail(sql,from.end());return sql.substring(0,from.end())+"/*WatchLinkLocalOnly*/ NOT ("+guard+") AND ("+sql.substring(from.end(),tail)+")"+sql.substring(tail);
+        }return sql;
     }
-    private static int tail(String sql,int from){Matcher m=Pattern.compile("(?i)\\s+(?:order\\s+by|group\\s+by|limit|having)\\b").matcher(sql);return m.find(from)?m.start():sql.length();}
-    private static String protectedRow(Table t,String alias) {
-        String time=alias+"."+t.time(),range=t.daily()?time+" BETWEEN p.from_date AND p.until_date":time+">=p.from_time AND "+time+"<=p.until_time";
+    private static int tail(String sql,int from){Matcher m=TAIL.matcher(sql);return m.find(from)?m.start():sql.length();}
+    private static String quoted(String value){return "'"+value.replace("'","''")+"'";}
+    private static String protectedRow(Table t,String alias){
+        Map<String,List<String>> byAccount=new TreeMap<>();String column=alias+"."+t.time();
+        for(Range r:ranges)if(r.table().equals(t.name()))byAccount.computeIfAbsent(r.account(),k->new ArrayList<>()).add(column+" BETWEEN "+(t.daily()?r.first():r.from())+" AND "+(t.daily()?r.last():r.until()));
+        if(byAccount.isEmpty())return "0";List<String> clauses=new ArrayList<>();byAccount.forEach((account,spans)->clauses.add("("+alias+".ssoid="+quoted(account)+" AND ("+String.join(" OR ",new LinkedHashSet<>(spans))+"))"));
         String source=t.source().isEmpty()?"":" AND "+alias+"."+t.source()+" GLOB 'WatchLink:*' AND length("+alias+"."+t.source()+")=74";
-        return "EXISTS (SELECT 1 FROM "+LEDGER+" p WHERE p.ssoid="+alias+".ssoid AND p.data_table='"+t.name()+"' AND "+range+source+")";
+        return "("+String.join(" OR ",clauses)+")"+source;
     }
-    /** Native derived rows may reset pending status; the ledger continues excluding those retries. */
     public static void settle(HostDatabase db,String account)throws Exception {
-        for(Table t:TABLES) {
-            boolean affected;try(Cursor c=db.query("SELECT 1 FROM "+LEDGER+" WHERE ssoid=? AND data_table=? LIMIT 1",account,t.name())){affected=c.moveToFirst();}
-            if(affected)db.execute("UPDATE "+t.name()+" SET sync_status=1"+(t.updated()?",updated=0":"")+" WHERE ssoid=? AND sync_status!=2 AND "+protectedRow(t,t.name()),account);
-        }
+        Set<String> affected=new HashSet<>();for(Range r:ranges)if(r.account().equals(account))affected.add(r.table());
+        for(Table t:TABLES)if(affected.contains(t.name()))db.execute("UPDATE "+t.name()+" SET sync_status=1"+(t.updated()?",updated=0":"")+" WHERE ssoid=? AND sync_status!=2 AND "+protectedRow(t,t.name()),account);
     }
     private CloudPolicy(){}
 }

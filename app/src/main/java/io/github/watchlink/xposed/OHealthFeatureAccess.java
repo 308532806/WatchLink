@@ -15,7 +15,7 @@ final class OHealthFeatureAccess implements AutoCloseable,Application.ActivityLi
     private final Handler main=new Handler(Looper.getMainLooper());private final List<XposedInterface.HookHandle> hooks=new ArrayList<>();private volatile boolean closed;private volatile Presence presence;private long lastRefresh;
     private record Presence(String account,boolean hrv,boolean wrist,boolean nativeStress){}
     OHealthFeatureAccess(XposedInterface m,ClassLoader l,Context a,android.content.SharedPreferences s,OHealthUiBridge o){module=m;loader=l;app=(Application)a;settings=s;owner=o;worker.allowCoreThreadTimeOut(true);}
-    private boolean enabled(String key){return !closed&&settings.getBoolean(HealthSyncConfig.ENABLED,false)&&settings.getBoolean(key,false);}
+    private boolean enabled(String key){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,key,false);}
     void install(Map<String,String> symbols)throws Exception {
         String ref=symbols.get("DevicesAbility");if(ref!=null){String[] p=ref.split("#");Class<?> ability=Class.forName("com.heytap.health.healthbase.ability.DevicesAbilityEnum",false,loader);Object hrv=ability.getField("HRV").get(null),wrist=ability.getField("WRIST_TEMPERATURE").get(null);
             hooks.add(HealthSyncHooks.hook(module,Class.forName(p[0],false,loader).getDeclaredMethod(p[1],ability),"healthsync.imported.capability").intercept(chain->{

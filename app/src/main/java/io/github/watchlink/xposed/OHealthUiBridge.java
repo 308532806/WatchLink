@@ -51,7 +51,7 @@ final class OHealthUiBridge implements AutoCloseable {
     OHealthUiBridge(XposedInterface module,ClassLoader loader,Context app,SharedPreferences settings) {
         this.module=module; this.loader=loader; this.app=app; this.settings=settings; worker.allowCoreThreadTimeOut(true);
     }
-    private boolean feature(String key){return !closed&&settings.getBoolean(HealthSyncConfig.ENABLED,false)&&settings.getBoolean(key,false);}
+    private boolean feature(String key){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,key,false);}
     void install() {
         installing=true;
         try {
@@ -61,6 +61,15 @@ final class OHealthUiBridge implements AutoCloseable {
             var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
             if(info.splitSourceDirs!=null) sources.addAll(List.of(info.splitSourceDirs));
             var symbols=OHealthSymbolResolver.resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(String[]::new));
+            String gps=symbols.get("SportGpsRead");if(gps!=null){String[] target=gps.split("#");
+                java.lang.reflect.Method parse=Class.forName(target[0],false,loader).getDeclaredMethod(target[1],String.class,int.class,String.class,boolean.class,boolean.class);
+                handles.add(HealthSyncHooks.hook(module,parse,"healthsync.workout.coordinate").intercept(chain->{
+                    if(closed||!io.github.watchlink.healthsync.WorkoutTrack.GCJ_DEVICE.equals(chain.getArg(2)))return chain.proceed();
+                    // Only the imported GCJ02 format: native Phone/version2 decoder preserves
+                    // already-AMap coordinates and m/s. Stored source identity is unchanged.
+                    Object[] args=chain.getArgs().toArray();args[1]=2;args[2]="Phone";return chain.proceed(args);
+                }));
+            }
             String[] accountSymbol=symbols.get("UiAccount").split("#");
             accountGetter=Class.forName(accountSymbol[0],false,loader).getDeclaredMethod(accountSymbol[1]);
             // The native day card only opens composition details for rendering categories 2/3.
@@ -230,11 +239,11 @@ final class OHealthUiBridge implements AutoCloseable {
         HostDatabase.call(request,"setDataTable",new Class<?>[]{int.class},table);
         HostDatabase.call(request,"setGroupUnitType",new Class<?>[]{int.class},0);
         if(recordId!=null)HostDatabase.call(request,"setDataId",new Class<?>[]{String.class},recordId);
-        if(table==1074&&sleepSources){
+        if(table==1074){
             // The raw DAO excludes records without a stress state. Use the native daily
             // query with an account/source-bound filter and a separate group per device.
             HostDatabase.call(request,"setGroupUnitType",new Class<?>[]{int.class},4);
-            HostDatabase.call(request,"setReadHealthDataType",new Class<?>[]{int.class},OHealthHrvBridge.READ_IMPORTED_SLEEP_HRV);
+            HostDatabase.call(request,"setReadHealthDataType",new Class<?>[]{int.class},sleepSources?OHealthHrvBridge.READ_IMPORTED_SLEEP_HRV:OHealthHrvBridge.READ_IMPORTED_HRV);
         }
         // Native 103 reads one source-identifiable row per device with steps in this window.
         // one_day_or_one_data silently replaces the supplied date range with an older day.
@@ -291,7 +300,7 @@ final class OHealthUiBridge implements AutoCloseable {
                 View row=find(card,"rvAverageSpo2");TextView text=(TextView)find(card,"tvAverageSpo2Value");
                 if(row!=null&&text!=null){remember(card,text,row);text.setText(value.oxygen()+"%");text.setVisibility(View.VISIBLE);row.setVisibility(View.VISIBLE);}
             }
-            if(signs && value.hrv()!=null) {
+            if(signs && feature(HealthSyncConfig.HRV) && value.hrv()!=null) {
                 View row=find(card,"rvHrv"); TextView text=(TextView)find(card,"tvHrvValue");
                 if(row!=null&&text!=null) {
                     remember(card,text,row); text.setText(value.hrv()>0?value.hrv()+" 毫秒":"查看全天 HRV");
@@ -300,7 +309,7 @@ final class OHealthUiBridge implements AutoCloseable {
                     text.setVisibility(View.VISIBLE); row.setVisibility(View.VISIBLE);
                     row.setOnClickListener(v->{
                         try {
-                            if(!value.account().equals(account())||!(feature(HealthSyncConfig.HRV)||feature(HealthSyncConfig.SLEEP)))return;
+                            if(!value.account().equals(account())||!feature(HealthSyncConfig.HRV))return;
                             android.content.Intent intent=new android.content.Intent().setClassName(app.getPackageName(),
                                     "com.heytap.health.hrv.hrv.HrvHistoryActivity");
                             intent.putExtra("allDay",value.hrv()<=0).putExtra("currentDayTime",value.date());
