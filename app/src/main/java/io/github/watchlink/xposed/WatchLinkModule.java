@@ -389,6 +389,7 @@ public final class WatchLinkModule extends XposedModule {
         }
         if ("com.heytap.health".equals(processName)) {
             OHealthUiBridge ui=new OHealthUiBridge(this,loader,ctx,openRemotePreferences()); oHealthUiBridge=ui;
+            ui.installEarly();
             Thread worker=new Thread(ui::install,"WatchLink-health-ui");worker.setDaemon(true);worker.start(); return;
         }
         HealthSyncBridge bridge = new HealthSyncBridge(this, ctx, loader, openRemotePreferences());

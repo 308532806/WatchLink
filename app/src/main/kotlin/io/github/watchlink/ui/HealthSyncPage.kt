@@ -73,10 +73,12 @@ private fun HealthSyncContent(
 
     val masterEnabled = checked(HealthSyncConfig.ENABLED)
     val deviceEnabled = checked(HealthSyncConfig.DEVICE)
+    val nativePanelEnabled = checked(HealthSyncConfig.NATIVE_PANEL)
+    val myDevicesCardEnabled = scope?.remoteMyDevicesCardEnabled() == true
     val cloudEnabled = checked(HealthSyncConfig.CLOUD)
     val enabledMetricCount = allHealthSyncMetricKeys.count { checked(it) }
 
-    val needsScope = (masterEnabled || deviceEnabled) && ohealthInstalled &&
+    val needsScope = (masterEnabled || deviceEnabled || nativePanelEnabled) && ohealthInstalled &&
         scope?.frameworkConnected() == true && !ohealthGranted
 
     var saving by remember { mutableStateOf(false) }
@@ -283,6 +285,19 @@ private fun HealthSyncContent(
                 checked = deviceEnabled,
                 enabled = ohealthInstalled && canEdit,
                 onCheckedChange = { saveToggle(HealthSyncConfig.DEVICE, it) },
+            )
+            HorizontalDivider()
+            SwitchRow(
+                title = "设备空间使用 OPPO 健康半屏面板",
+                summary = when {
+                    !ohealthInstalled -> "未检测到 OPPO 健康"
+                    !myDevicesCardEnabled -> "需同时开启「设备空间手表卡片」生效"
+                    nativePanelEnabled -> "点击控制中心或设备空间卡片时，打开 OPPO 健康原生半屏面板"
+                    else -> "点击控制中心或设备空间卡片时，改用 OPPO 健康原生半屏面板"
+                },
+                checked = nativePanelEnabled,
+                enabled = ohealthInstalled && canEdit,
+                onCheckedChange = { saveToggle(HealthSyncConfig.NATIVE_PANEL, it) },
             )
             HorizontalDivider()
             SwitchRow(

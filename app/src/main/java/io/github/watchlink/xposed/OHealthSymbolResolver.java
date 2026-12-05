@@ -14,7 +14,7 @@ public final class OHealthSymbolResolver {
     static Map<String,String> cached(android.content.Context app){
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         var cache=new ApkSymbolCache(app,"ohealth_ui");
-        for(int version=18;version>=10;version--){
+        for(int version=19;version>=10;version--){
             var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v"+version,sources.toArray(new String[0])));
             if(!result.isEmpty())return available(result);
         }
@@ -25,12 +25,13 @@ public final class OHealthSymbolResolver {
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v18",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v19",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
         if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t)&&(t.equals("DeviceInfoItem")||cached.containsKey("DeviceIcon:"+t)))) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
         Map<String,Set<String>> icons=new HashMap<>();
         Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> homeClasses=new HashMap<>();
+        OHealthPanelSymbols panelSymbols=new OHealthPanelSymbols();
         for(String tag:REQUIRED) candidates.put(tag,new HashSet<>());
         for(String tag:DEVICE_TAGS)candidates.put("DeviceMenu:"+tag,new HashSet<>());
         candidates.put("HrvRepository",new HashSet<>());
@@ -41,6 +42,7 @@ public final class OHealthSymbolResolver {
                 var e=entries.nextElement(); if(!e.getName().matches("classes(?:[0-9]+)?\\.dex")) continue;
                 try(var in=new BufferedInputStream(zip.getInputStream(e))) {
                     for(var cls:DexBackedDexFile.fromInputStream(null,in).getClasses()) {
+                        panelSymbols.collect(cls);
                         boolean home=cls.getType().startsWith("Lcom/heytap/health/main/card/");
                         for(var method:cls.getMethods())if(method.getReturnType().equals("V")&&method.getParameterTypes().equals(HOME_BIND_ARGS))home=true;
                         if(home)homeClasses.put(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'),cls);
@@ -179,6 +181,7 @@ public final class OHealthSymbolResolver {
                 }
             }
         }
+        panelSymbols.finish(candidates);
         Map<String,String> result=new HashMap<>();
         for(var e:candidates.entrySet()) result.put(e.getKey(),(e.getKey().equals("SqlPrepare")||e.getKey().equals("DeviceItems")||e.getKey().equals("HomeCardClasses"))&&!e.getValue().isEmpty()?String.join(";",new TreeSet<>(e.getValue())):e.getValue().size()==1?e.getValue().iterator().next():"!unavailable");
         Set<String> deviceClasses=new TreeSet<>();
@@ -188,7 +191,7 @@ public final class OHealthSymbolResolver {
         if(cache!=null)cache.write(fp,result); return available(result);
     }
     private static final List<String> HOME_BIND_ARGS=List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;");
-    static final Set<String> REQUIRED=Set.of("HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses","SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","DeviceItemMetadata","DeviceBatteryContent","DeviceBatteryAttach","DeviceBatteryRenderer","WristStatMapper","WristLastMapper");
+    static final Set<String> REQUIRED=java.util.stream.Stream.concat(OHealthPanelSymbols.KEYS.stream(),Set.of("HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses","SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","DeviceItemMetadata","DeviceBatteryContent","DeviceBatteryAttach","DeviceBatteryRenderer","WristStatMapper","WristLastMapper").stream()).collect(java.util.stream.Collectors.toUnmodifiableSet());
     private static Map<String,String> available(Map<String,String> cached) {
         Map<String,String> result=new HashMap<>(cached);result.values().removeIf(v->v.startsWith("!"));return result;
     }

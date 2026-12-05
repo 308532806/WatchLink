@@ -76,4 +76,42 @@ public class MyDevicesControlCenterRouteTest {
         var empty = List.of();
         assertSame(empty, adapter.redirect(ID, MODULE, MODULE, empty));
     }
+    @Test public void optionalOHealthRouteKeepsEventPayloadAndStatistics() throws Exception {
+        var adapter = new MyDevicesControlCenterRoute(Event.class);
+        Event original = activity(MODULE);
+        Event stats = new Event("provider", MyDevicesControlCenterRoute.HOST_PACKAGE, "stats", 7, "data", "uri", "method", List.of("fixture"));
+        var result = adapter.redirect(ID, MODULE, MODULE, io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH, List.of(original, stats));
+        Event target = (Event) result.get(0);
+        assertEquals("com.heytap.health", target.packageName());
+        assertEquals(MyDevicesControlCenterRoute.PANEL_ACTION, target.action());
+        assertEquals(original.flags(), target.flags());
+        assertEquals(original.dataUri(), target.dataUri());
+        assertEquals(original.uri(), target.uri());
+        assertEquals(original.method(), target.method());
+        assertSame(original.params(), target.params());
+        assertSame(stats, result.get(1));
+        assertEquals(MODULE, original.packageName());
+        var events = List.of(original);
+        assertSame(events, adapter.redirect(ID, MODULE, MODULE, "", events));
+        assertSame(events, adapter.redirect(ID, MODULE, MODULE, null, events));
+    }
+    public enum Format { STRING, BOOLEAN }
+    public record Param(String key, String value, Format format) {
+        public String getKey(){return key;}
+        public Format getFormat(){return format;}
+        public Param copy(String k,String v,Format f){return new Param(k,v,f);}
+    }
+    @Test public void onlyNativeOHealthDestinationReplacesBluetoothMacWithSyntheticId() throws Exception {
+        var adapter=new MyDevicesControlCenterRoute(Event.class,Param.class);
+        Param name=new Param("device_title","Fixture",Format.STRING), mac=new Param("device_mac_info","00:11:22:33:44:55",Format.STRING);
+        Event event=new Event("activity",MODULE,"old",0,"","","",List.of(name,mac));
+        var output=adapter.redirect(ID,MODULE,MODULE,"com.heytap.health",List.of(event));
+        Event changed=(Event)output.get(0);
+        assertSame(name,changed.params().get(0));
+        assertEquals(ID,((Param)changed.params().get(1)).value());
+        assertEquals(Format.STRING,((Param)changed.params().get(1)).format());
+        assertEquals(new Param("bundle_test","true",Format.BOOLEAN),changed.params().get(2));
+        assertSame(event.params(),((Event)adapter.redirect(ID,MODULE,MODULE,List.of(event)).get(0)).params());
+        assertEquals("00:11:22:33:44:55",mac.value());
+    }
 }

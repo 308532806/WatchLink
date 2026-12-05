@@ -43,6 +43,7 @@ final class HostSettings {
     private volatile Consumer<Boolean> sleepStopVideoChangedCallback;
     private volatile Consumer<String> sleepStopVideoCustomPkgsChangedCallback;
     private volatile Consumer<Boolean> myDevicesCardChangedCallback;
+    private volatile Consumer<Boolean> healthNativePanelChangedCallback;
     private volatile Consumer<String> myDevicesTapTargetChangedCallback;
     private volatile Consumer<Boolean> rawCommandDebugChangedCallback;
 
@@ -196,6 +197,9 @@ final class HostSettings {
                     if (callback != null) {
                         callback.accept(prefs.getBoolean(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED, false));
                     }
+                } else if (io.github.watchlink.healthsync.HealthSyncConfig.NATIVE_PANEL.equals(key)) {
+                    Consumer<Boolean> callback = healthNativePanelChangedCallback;
+                    if (callback != null) callback.accept(prefs.getBoolean(key, false));
                 } else if (WatchLinkPrefs.KEY_MYDEVICES_TAP_TARGET.equals(key)) {
                     Consumer<String> callback = myDevicesTapTargetChangedCallback;
                     if (callback != null) {
@@ -461,6 +465,9 @@ final class HostSettings {
         if (source == TargetProfile.CLOCK) return isEnabled();
         return false;
     }
+
+    boolean isHealthNativePanelEnabled(){return readBoolean(io.github.watchlink.healthsync.HealthSyncConfig.NATIVE_PANEL);}
+    void onHealthNativePanelChanged(Consumer<Boolean> callback){healthNativePanelChangedCallback=callback;}
 
     boolean isHealthDeviceEnabled(){return readBoolean(io.github.watchlink.healthsync.HealthSyncConfig.DEVICE);}
 
@@ -734,6 +741,7 @@ final class HostSettings {
         sleepStopVideoChangedCallback = null;
         sleepStopVideoCustomPkgsChangedCallback = null;
         myDevicesCardChangedCallback = null;
+        healthNativePanelChangedCallback = null;
         myDevicesTapTargetChangedCallback = null;
         rawCommandDebugChangedCallback = null;
         if (remote != null && remoteListener != null) {

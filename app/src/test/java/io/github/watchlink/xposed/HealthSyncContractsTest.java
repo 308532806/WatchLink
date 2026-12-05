@@ -42,6 +42,7 @@ public class HealthSyncContractsTest {
   assertEquals(1,shape(controller,info,List.of()).size());assertEquals(1,shape(controller,"Z",List.of(info)).size());assertEquals(1,shape(controller,"V",List.of(info,"Ljava/lang/String;")).size());
   long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(1,mutableStrings);assertEquals(1,sets);
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
+  nativePanelContracts(classes,symbols);
   var base=classes.get("L"+symbols.get("HomeBaseCard").replace('.','/')+";");assertNotNull(base);
   var bind=shape(base,"V",List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;"));
   assertEquals(1,bind.size());assertEquals(symbols.get("HomeBaseCardBind"),bind.get(0).getName());
@@ -111,16 +112,86 @@ public class HealthSyncContractsTest {
   var touch=classes.get("Lcom/github/mikephil/charting/listener/BarLineChartTouchListener;");assertEquals(1,shape(touch,"V",List.of("Lcom/github/mikephil/charting/charts/BarLineChartBase;","Landroid/graphics/Matrix;","F")).stream().filter(m->m.getName().equals("<init>")).count());
 
  }
+ private static void nativePanelContracts(Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes,Map<String,String> symbols) {
+  for(String key:OHealthPanelSymbols.KEYS)assertNotNull(key,symbols.get(key));
+  var activity=classes.get(OHealthPanelSymbols.ACTIVITY);var panel=classes.get(OHealthPanelSymbols.PANEL);var vm=classes.get(OHealthPanelSymbols.VM);
+  assertNotNull(activity);assertNotNull(panel);assertNotNull(vm);assertEquals(activity.getType(),panel.getSuperclass());
+  for(String cls:List.of(OHealthPanelSymbols.ACTIVITY,OHealthPanelSymbols.PANEL)) {
+   var c=classes.get(cls);
+   assertEquals(1,shape(c,"V",List.of("Landroid/os/Bundle;")).stream().filter(m->m.getName().equals("onCreate")).count());
+   assertEquals(1,shape(c,"V",List.of("Landroid/content/Intent;")).stream().filter(m->m.getName().equals("onNewIntent")).count());
+   assertEquals(1,shape(c,"V",List.of()).stream().filter(m->m.getName().equals("onDestroy")).count());
+  }
+  assertEquals(1,shape(activity,"Z",List.of("Landroid/view/Menu;")).stream().filter(m->m.getName().equals("onPrepareOptionsMenu")).count());
+  assertEquals(1,shape(activity,"Z",List.of("Landroid/view/MenuItem;")).stream().filter(m->m.getName().equals("onOptionsItemSelected")).count());
+  var manager=classes.get("Lcom/oplus/mydevices/sdk/DeviceInfoManager;");assertNotNull(manager);
+  String device="Lcom/oplus/mydevices/sdk/device/DeviceInfo;";
+  for(String name:List.of("add","update","insertOrUpdateOnly"))assertEquals(name,1,shape(manager,"V",List.of(device)).stream().filter(m->m.getName().equals(name)&&(m.getAccessFlags()&1)!=0).count());
+  assertEquals(1,shape(classes.get(device),"Ljava/lang/String;",List.of()).stream().filter(m->m.getName().equals("getDeviceId")).count());
+  var bulk=shape(manager,"V",List.of("Ljava/util/List;")).stream().filter(m->m.getName().equals("updateAll")).toList();assertTrue(bulk.size()<=1);
+  var bean=classes.get("L"+symbols.get("PanelBean").replace('.','/')+";");assertNotNull(bean);
+  assertEquals(1,classes.values().stream().filter(c->strings(c).contains("DeviceDetailsBean{type=")).count());
+  assertPanelAllocation(bean,vm);
+  assertEquals(1,instanceFieldCount(bean,"Ljava/util/LinkedList;"));assertEquals(1,instanceFieldCount(bean,"Landroid/view/View$OnClickListener;"));
+  for(String key:List.of("PanelBeanType","PanelBeanConnect","PanelBeanTitleRes","PanelBeanSummaryRes","PanelBeanActionId"))assertTrue(key,hasField(bean,symbols.get(key),"I"));
+  for(String key:List.of("PanelBeanSku","PanelBeanIcon2d","PanelBeanTitle"))assertTrue(key,hasField(bean,symbols.get(key),"Ljava/lang/String;"));
+  assertTrue(hasField(bean,symbols.get("PanelBeanLoad3d"),"Z"));assertTrue(hasField(activity,symbols.get("PanelTitleField"),"Ljava/lang/String;"));
+  var action=shape(activity,"V",List.of("Ljava/lang/Integer;")).stream().filter(m->methodStrings(m).contains("ActionClick but device is null")).toList();
+  assertEquals(1,action.size());assertEquals(symbols.get("PanelActionClick"),"com.heytap.health.linkage.ui.DeviceDetailsActivity#"+action.get(0).getName());
+  var notify=shape(panel,"V",List.of("Ljava/util/List;")).stream().filter(m->methodStrings(m).contains("deviceInfoBeans")).toList();
+  assertEquals(1,notify.size());assertEquals(symbols.get("PanelNotifyBeans"),"com.heytap.health.linkage.ui.DeviceDetailsPanelActivity#"+notify.get(0).getName());
+  assertEquals(1,shape(activity,"V",List.of()).stream().filter(m->methodStrings(m).containsAll(Set.of("device_id","device_title"))).count());
+  assertEquals(1,shape(vm,bean.getType(),List.of("I")).size());
+  var battery=classes.get("L"+symbols.get("PanelBatteryItem").replace('.','/')+";");assertNotNull(battery);
+  for(String type:List.of("I","Ljava/lang/String;","Z"))assertEquals(type,1,instanceFieldCount(battery,type));
+  int total=0;for(var f:battery.getFields())if((f.getAccessFlags()&8)==0)total++;assertEquals(3,total);
+  assertPanelAllocation(battery,vm);
+  var face=classes.get("L"+symbols.get("PanelWatchFaceCard").replace('.','/')+";");assertNotNull(face);
+  assertEquals("Lcom/heytap/sporthealth/blib/adapter/vb/JViewBean;",face.getSuperclass());
+  assertEquals(1,instanceFieldCount(face,"Lcom/heytap/health/linkage/ui/DeviceWatchFaceAdapter;"));
+  var function=classes.get("L"+symbols.get("PanelFunctionCard").replace('.','/')+";");assertTrue(strings(function).containsAll(Set.of("actionBean","functions")));
+  assertTrue(instanceFieldCount(panel,"Ljava/util/ArrayList;")>0);
+  assertTrue(instanceFieldCount(panel,"Lcom/heytap/sporthealth/blib/adapter/JVBrecvAdapter;")>0);
+  assertMethod(classes,classes.get("Lcom/heytap/sporthealth/blib/adapter/JVBrecvAdapter;"),"notifyDataSetChanged");
+  for(String type:List.of("id","string")) {
+   var resources=classes.get("Lcom/heytap/health/linkage/R$"+type+";");assertNotNull(resources);
+   for(String name:type.equals("id")?List.of("bt_connect","menu_disconnect"):List.of("device_info_setting_title","device_info_setting_summary"))assertTrue(name,hasField(resources,name,"I"));
+  }
+ }
+ private static void assertPanelAllocation(com.android.tools.smali.dexlib2.iface.ClassDef type,com.android.tools.smali.dexlib2.iface.ClassDef vm) {
+  var constructors=shape(type,"V",List.of()).stream().filter(m->m.getName().equals("<init>")).toList();
+  if(constructors.size()==1)return;
+  assertTrue(constructors.isEmpty());assertEquals("Ljava/lang/Object;",type.getSuperclass());
+  // The host uses NEW_INSTANCE subtype followed by Object.<init> in the same register.
+  boolean nativeParentInit=false;
+  for(var m:vm.getMethods())if(m.getImplementation()!=null){Set<Integer> allocations=new HashSet<>();
+   for(var ins:m.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction r){
+    if(ins.getOpcode()==com.android.tools.smali.dexlib2.Opcode.NEW_INSTANCE&&r.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.TypeReference t&&type.getType().equals(t.getType())&&ins instanceof com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction register)allocations.add(register.getRegisterA());
+    if(r.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.MethodReference call&&call.getDefiningClass().equals("Ljava/lang/Object;")&&call.getName().equals("<init>")&&call.getParameterTypes().isEmpty()&&ins instanceof com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction registers&&allocations.contains(registers.getRegisterC()))nativeParentInit=true;
+   }
+  }assertTrue("Native parent constructor allocation for "+type.getType(),nativeParentInit);
+ }
+ private static long instanceFieldCount(com.android.tools.smali.dexlib2.iface.ClassDef c,String type){long count=0;for(var f:c.getFields())if((f.getAccessFlags()&8)==0&&f.getType().equals(type))count++;return count;}
+ private static Set<String> methodStrings(com.android.tools.smali.dexlib2.iface.Method m){Set<String> out=new HashSet<>();if(m.getImplementation()!=null)for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof StringReference text)out.add(text.getString());return out;}
  @Test public void myDevicesPlaceholderIconContractResolvesUniquely()throws Exception {
   String apk=System.getenv("WATCHLINK_MYDEVICES_APK");Assume.assumeTrue(apk!=null);
   var symbols=MyDevicesSymbolResolver.scanApk(apk);assertNotNull(symbols);
   assertTrue(symbols.ready());assertTrue(symbols.placeholderReady());
   String deviceType="Lcom/oplus/mydevices/domain/entities/device/DeviceType;";
   List<String> args=List.of("Ljava/lang/String;",deviceType,"Ljava/lang/Integer;");
-  List<String> matches=new ArrayList<>();Set<String> callers=new HashSet<>();boolean typeName=false;
+  List<String> matches=new ArrayList<>();Set<String> callers=new HashSet<>();boolean typeName=false,clickParam=false,booleanFormat=false;
   String target="L"+symbols.placeholderIconClass().replace('.','/')+";";
   try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
    try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses()){
+    if(c.getType().equals("Lcom/oplus/mydevices/domain/entities/plugin/ClickParam;")) {
+     assertEquals(1,shape(c,"Ljava/lang/String;",List.of()).stream().filter(m->m.getName().equals("getKey")).count());
+     String format="Lcom/oplus/mydevices/domain/entities/plugin/ParamFormat;";
+     assertEquals(1,shape(c,"V",List.of("Ljava/lang/String;","Ljava/lang/String;",format)).stream().filter(m->m.getName().equals("<init>")).count());
+     assertEquals(1,shape(c,format,List.of()).stream().filter(m->m.getName().equals("getFormat")).count());
+     assertEquals(1,shape(c,c.getType(),List.of("Ljava/lang/String;","Ljava/lang/String;",format)).stream().filter(m->m.getName().equals("copy")).count());clickParam=true;
+    }
+
+    if(c.getType().equals("Lcom/oplus/mydevices/domain/entities/plugin/ParamFormat;"))booleanFormat=hasField(c,"BOOLEAN",c.getType());
     if(c.getType().equals(deviceType))typeName=shape(c,"Ljava/lang/String;",List.of()).stream().anyMatch(m->m.getName().equals("getTypeName"));
     var candidates=shape(c,"I",args);
     if(candidates.size()==1&&strings(c).containsAll(Set.of("DevicePlaceholderIconHelper","plugin default icon failed: ")))
@@ -130,7 +201,7 @@ public class HealthSyncContractsTest {
        &&call.getDefiningClass().equals(target)&&call.getName().equals(symbols.placeholderIconMethod())&&call.getParameterTypes().equals(args))callers.add(c.getType());
    }}
   }}
-  assertEquals(List.of(target+"#"+symbols.placeholderIconMethod()),matches);assertTrue(typeName);
+  assertEquals(List.of(target+"#"+symbols.placeholderIconMethod()),matches);assertTrue(typeName);assertTrue("Native click parameter copy ABI",clickParam);assertTrue("Native boolean parameter format",booleanFormat);
   assertTrue("Hidden card editor shares the helper",callers.contains("Lcom/oplus/mydevices/deviceui/edit/HiddenCardsEditFragment;"));
   assertTrue("Home card image loader also calls the helper",callers.size()>=2);
  }

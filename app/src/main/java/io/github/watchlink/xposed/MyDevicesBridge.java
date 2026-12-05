@@ -172,6 +172,10 @@ final class MyDevicesBridge {
             }
         }));
 
+        hostSettings.onHealthNativePanelChanged(enabled -> {
+            try { worker.execute(() -> { if (active && isCardEnabled()) pushObserverStateLocked(); }); }
+            catch (java.util.concurrent.RejectedExecutionException ignored) {}
+        });
         boolean ready = supportHookReady && configHookReady && observerHookReady && queryHookReady;
         ProbeLog.info((ready ? "MYDEVICES_CARD_READY" : "MYDEVICES_CARD_DEGRADED") + " source=MY_DEVICES");
 
@@ -189,7 +193,7 @@ final class MyDevicesBridge {
     void close() {
         active = false;
         HostSettings s = settings;
-        if (s != null) s.onMyDevicesCardChanged(null);
+        if (s != null) { s.onMyDevicesCardChanged(null); s.onHealthNativePanelChanged(null); }
         capturedObserver = null;
         capturedConfigManager = null;
         Context ctx = app;
@@ -216,7 +220,8 @@ final class MyDevicesBridge {
             Method getId = HostContract.instance(device, "getMyDeviceId", String.class);
             Method getPkg = HostContract.instance(device, "getDeviceAppPackage", String.class);
             MyDevicesControlCenterRoute route = new MyDevicesControlCenterRoute(
-                    loadClass("com.oplus.mydevices.domain.entities.plugin.ClickEvent"));
+                    loadClass("com.oplus.mydevices.domain.entities.plugin.ClickEvent"),
+                    loadClass("com.oplus.mydevices.domain.entities.plugin.ClickParam"));
             Method build = HostContract.declaredInstance(loadClass("aa.Bg"),
                     "buildDetailPanelClickEvent", List.class, device);
             Method caller = HostContract.declaredInstance(loadClass("aa.Ag"), "e",
@@ -236,7 +241,8 @@ final class MyDevicesBridge {
                 try {
                     Object value = chain.getArg(0);
                     List<?> redirected = route.redirect((String) getId.invoke(value),
-                            (String) getPkg.invoke(value), VIRTUAL_PKG, events);
+                            (String) getPkg.invoke(value), VIRTUAL_PKG, isNativePanelRouteActive()
+                                    ? io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH : MyDevicesControlCenterRoute.HOST_PACKAGE, events);
                     if (redirected != events) ProbeLog.info("MYDEVICES_CONTROL_CENTER_ROUTE_APPLIED");
                     return redirected;
                 } catch (ReflectiveOperationException | RuntimeException error) {
@@ -249,6 +255,16 @@ final class MyDevicesBridge {
         } catch (Throwable error) {
             ProbeLog.failure("MYDEVICES_CONTROL_CENTER_HOOK_FAILED", error);
         }
+    }
+
+    private boolean isNativePanelRouteActive() {
+        try {
+            boolean enabled = settings != null ? settings.isHealthNativePanelEnabled()
+                    : earlyRemotePrefs != null && earlyRemotePrefs.getBoolean(io.github.watchlink.healthsync.HealthSyncConfig.NATIVE_PANEL, false);
+            if (!enabled || app == null) return false;
+            app.getPackageManager().getApplicationInfo(io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH, 0);
+            return true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) { return false; }
     }
 
     private boolean isCardEnabled() {

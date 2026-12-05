@@ -13,6 +13,8 @@ import android.view.ViewConfiguration;
 import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.BuildConfig;
+import io.github.watchlink.healthsync.HealthSyncConfig;
+import io.github.watchlink.mydevices.MyDevicesControlCenterRoute;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.mydevices.MyDevicesCardCodec;
@@ -325,7 +327,36 @@ final class MyDevicesCardsUiBridge {
         return id instanceof String value && value.startsWith(MyDevicesCardCodec.DEVICE_ID_PREFIX);
     }
 
+    private boolean isNativePanelEnabled() {
+        try {
+            if (!HealthSyncConfig.option(remotePrefs, HealthSyncConfig.NATIVE_PANEL, false)) return false;
+            app.getPackageManager().getApplicationInfo(HealthSyncConfig.OHEALTH, 0);
+            return true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) { return false; }
+    }
+
+    private boolean openOHealthPanel(Context context, String route, String deviceId) {
+        if (!isVirtualDeviceId(deviceId)) return false;
+        try {
+            SharedPreferences prefs = app.getSharedPreferences(BuildConfig.APPLICATION_ID + ".mydevices_card_cache_v1", Context.MODE_PRIVATE);
+            String title = deviceId.equals(prefs.getString("deviceId", ""))
+                    ? MyDevicesCardCodec.sanitizeDisplayName(prefs.getString("watchName", "")) : "HUAWEI WATCH";
+            Intent intent = new Intent(MyDevicesControlCenterRoute.PANEL_ACTION)
+                    .setClassName(HealthSyncConfig.OHEALTH, "com.heytap.health.linkage.ui.DeviceDetailsPanelActivity")
+                    .putExtra("device_id", deviceId).putExtra("device_title", title)
+                    .putExtra("model_id", "OW19W3").putExtra("device_mac_info", deviceId).putExtra("bundle_test", true);
+            if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            ProbeLog.info("MYDEVICES_OHEALTH_PANEL_OPENED route=" + route);
+            return true;
+        } catch (RuntimeException e) {
+            ProbeLog.info("MYDEVICES_OHEALTH_PANEL_FALLBACK route=" + route + " error=" + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     private boolean openPanel(Context context, String route, String deviceId) {
+        if (isNativePanelEnabled() && openOHealthPanel(context, route, deviceId)) return true;
         if (panel != null && panel.open(context, deviceId)) return true;
         // Future incompatible host versions retain the previously configured direct launch.
         ProbeLog.info("MYDEVICES_PANEL_UNAVAILABLE route=" + route);

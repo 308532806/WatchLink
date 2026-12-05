@@ -34,6 +34,7 @@ final class OHealthUiBridge implements AutoCloseable {
     record WristPoint(long time,int value) {}
     record WristSnapshot(String account,List<WristPoint> points,List<WristPoint> body) {}
     private volatile boolean closed;
+    private OHealthNativePanelBridge nativePanel;
     private OHealthWristPage wristPage;
     private OHealthEcgBridge ecgPage;
     private OHealthMetricCards metricCards;
@@ -53,15 +54,24 @@ final class OHealthUiBridge implements AutoCloseable {
         this.module=module; this.loader=loader; this.app=app; this.settings=settings; worker.allowCoreThreadTimeOut(true);
     }
     private boolean feature(String key){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,key,false);}
+    synchronized void installEarly() {
+        if (closed || nativePanel != null) return;
+        nativePanel = new OHealthNativePanelBridge(module,loader,app,settings);
+        try { nativePanel.installEarly(); }
+        catch (Throwable e) { nativePanel.unavailable(); ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
+    }
     void install() {
         installing=true;
         try {
             if(closed)return;
+            installEarly();
             Class<?> home=Class.forName("com.heytap.health.main.MainActivity",false,loader);
             handles.add(HealthSyncHooks.hook(module,home.getDeclaredMethod("onResume"),"healthsync.foreground").intercept(chain->{Object result=chain.proceed();if(!closed&&HealthSyncConfig.mask(settings)!=0)worker.execute(()->io.github.watchlink.healthsync.HealthSyncWake.send(app));return result;}));
             var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
             if(info.splitSourceDirs!=null) sources.addAll(List.of(info.splitSourceDirs));
             var symbols=OHealthSymbolResolver.resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(String[]::new));
+            try { nativePanel.install(symbols); }
+            catch (Throwable e) { nativePanel.unavailable(); ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
             String gps=symbols.get("SportGpsRead");if(gps!=null){String[] target=gps.split("#");
                 java.lang.reflect.Method parse=Class.forName(target[0],false,loader).getDeclaredMethod(target[1],String.class,int.class,String.class,boolean.class,boolean.class);
                 handles.add(HealthSyncHooks.hook(module,parse,"healthsync.workout.coordinate").intercept(chain->{
@@ -146,7 +156,7 @@ final class OHealthUiBridge implements AutoCloseable {
             try{featureAccess.install(symbols);}catch(Exception e){featureAccess.close();ProbeLog.info("HEALTH_SYNC_CAPABILITY_UNAVAILABLE error="+e.getClass().getSimpleName());}
             try{installActivityNotes();}catch(Exception e){ProbeLog.info("HEALTH_SYNC_ACTIVITY_NOTE_UNAVAILABLE error="+e.getClass().getSimpleName());}
             ProbeLog.info("HEALTH_SYNC_UI_READY");
-        } catch(Throwable e) { Throwable c=e;while(c.getCause()!=null)c=c.getCause();ProbeLog.info("HEALTH_SYNC_UI_UNAVAILABLE error="+c.getClass().getSimpleName()); }
+        } catch(Throwable e) { if(nativePanel!=null)nativePanel.unavailable(); Throwable c=e;while(c.getCause()!=null)c=c.getCause();ProbeLog.info("HEALTH_SYNC_UI_UNAVAILABLE error="+c.getClass().getSimpleName()); }
         finally {installing=false;if(closed)close();}
     }
     private void installActivityNotes() throws Exception {
@@ -363,7 +373,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private static long number(Object row,String method) throws Exception { return ((Number)HostDatabase.call(row,method)).longValue(); }
     private static String time(long time) { return DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())); }
     @Override public void close() {
-        closed=true;if(homeRefresh!=null)homeRefresh.close();if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
+        closed=true;if(nativePanel!=null)nativePanel.close();if(homeRefresh!=null)homeRefresh.close();if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
         main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); bindings.clear(); for(View note:new ArrayList<>(activityNotes.keySet()))if(note.getParent() instanceof android.view.ViewGroup group)group.removeView(note);activityNotes.clear(); });
     }
 }

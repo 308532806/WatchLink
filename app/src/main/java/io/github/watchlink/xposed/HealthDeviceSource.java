@@ -13,15 +13,17 @@ final class HealthDeviceSource implements AutoCloseable {
     private final HealthWatchStatusCollector collector;private final HealthWatchImageResolver images;
     private BroadcastReceiver receiver;private volatile boolean closed;
     HealthDeviceSource(Context a,Executor e,HostSettings s,HealthWatchStatusCollector c,HealthWatchImageResolver i){app=a;worker=e;settings=s;collector=c;images=i;}
+    private boolean allowed(){return settings!=null&&(settings.isHealthDeviceEnabled()||settings.isHealthNativePanelEnabled());}
     void install(){receiver=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
-        if(closed||!settings.isHealthDeviceEnabled()||!HealthDeviceWire.ACTION.equals(intent.getAction())||!HealthSyncConfig.OHEALTH.equals(getSentFromPackage()))return;
+        if(closed||!allowed()||!HealthDeviceWire.ACTION.equals(intent.getAction())||!HealthSyncConfig.OHEALTH.equals(getSentFromPackage()))return;
         try{if(getSentFromUid()!=app.getPackageManager().getApplicationInfo(HealthSyncConfig.OHEALTH,0).uid)return;}catch(Exception unavailable){return;}
         Bundle extras=intent.getExtras();if(extras==null)return;IBinder reply=extras.getBinder("reply");String nonce=extras.getString("nonce");if(reply==null||nonce==null||nonce.length()!=36)return;
-        try{worker.execute(()->{if(closed||!settings.isHealthDeviceEnabled())return;var s=collector.snapshot();if(s.watchName().isBlank())return;Bundle value=new Bundle();
+        try{worker.execute(()->{if(closed||!allowed())return;var s=collector.snapshot();if(s.watchName().isBlank())return;Bundle value=new Bundle();
             try{value.putString("identity",HuaweiHealthReader.hash("device:"+s.rawMac()));}catch(Exception unavailable){return;}
+            value.putString("deviceId",io.github.watchlink.mydevices.MyDevicesCardCodec.syntheticDeviceId(s.rawMac(),io.github.watchlink.mydevices.MyDevicesCardCodec.sanitizeDisplayName(s.watchName())));
             value.putString("name",s.watchName().substring(0,Math.min(100,s.watchName().length())));value.putString("model",s.deviceModel());value.putBoolean("connected",s.connected());value.putInt("battery",s.batteryPercent());value.putBoolean("charging",s.charging());value.putLong("updated",s.updatedAtMs());
             var icon=images.resolveForWatch(s.productType(),s.hiLinkDeviceId(),s.deviceModel(),s.deviceSubModelId(),s.watchName());if(icon!=null&&icon.valid())value.putByteArray("image",icon.pngBytes());
-            if(!closed&&settings.isHealthDeviceEnabled())HealthDeviceWire.reply(reply,nonce,value);
+            if(!closed&&allowed())HealthDeviceWire.reply(reply,nonce,value);
         });}catch(java.util.concurrent.RejectedExecutionException ignored){}
     }};app.registerReceiver(receiver,new IntentFilter(HealthDeviceWire.ACTION),Context.RECEIVER_EXPORTED);}
     @Override public void close(){closed=true;if(receiver!=null)try{app.unregisterReceiver(receiver);}catch(RuntimeException ignored){}}
