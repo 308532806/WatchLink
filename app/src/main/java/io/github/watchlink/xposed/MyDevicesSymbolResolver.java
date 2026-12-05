@@ -1,7 +1,5 @@
 package io.github.watchlink.xposed;
 
-import android.os.Build;
-import androidx.annotation.RequiresApi;
 import com.android.tools.smali.dexlib2.AccessFlags;
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
@@ -23,30 +21,42 @@ import java.util.zip.ZipFile;
 
 /**
  * Dynamically resolves obfuscated symbols inside ColorOS MyDevices (com.heytap.mydevices 17.25.15+):
- * specifically DeviceAppProviderQuery (aa.bn in 17.25.15), which exposes unobfuscated methods
- * queryAllDevices(String) -> List<String> and queryDeviceById(String, String) -> String.
+ * DeviceAppProviderQuery and DevicePlaceholderIconHelper are resolved in one APK pass.
+ * No short class/method names are assumed, including on a cold cache.
  */
 final class MyDevicesSymbolResolver {
-    static final String SCHEMA = "mydevices-v1";
+    static final String SCHEMA = "mydevices-v2";
     private static final String D_STRING = "Ljava/lang/String;";
     private static final String D_LIST = "Ljava/util/List;";
+    private static final List<String> PLACEHOLDER_ARGS = List.of(D_STRING,
+            "Lcom/oplus/mydevices/domain/entities/device/DeviceType;", "Ljava/lang/Integer;");
     private static final Pattern DEX = Pattern.compile("classes(?:[2-9]|[1-9][0-9]+)?\\.dex");
 
-    record Symbols(String providerQueryClass, String source) {
+    record Symbols(String providerQueryClass, String placeholderIconClass,
+                   String placeholderIconMethod, String source) {
         boolean ready() {
             return providerQueryClass != null && !providerQueryClass.isEmpty();
+        }
+
+        boolean placeholderReady() {
+            return placeholderIconClass != null && !placeholderIconClass.isEmpty()
+                    && placeholderIconMethod != null && !placeholderIconMethod.isEmpty();
         }
 
         Map<String, String> toMap() {
             Map<String, String> map = new HashMap<>();
             map.put("providerQueryClass", providerQueryClass == null ? "" : providerQueryClass);
+            map.put("placeholderIconClass", placeholderIconClass == null ? "" : placeholderIconClass);
+            map.put("placeholderIconMethod", placeholderIconMethod == null ? "" : placeholderIconMethod);
             return map;
         }
 
         static Symbols fromCache(Map<String, String> map) {
-            if (map == null || map.isEmpty()) return null;
+            if (map == null || !map.containsKey("placeholderIconClass")
+                    || !map.containsKey("placeholderIconMethod")) return null;
             String cls = map.getOrDefault("providerQueryClass", "");
-            return cls.isEmpty() ? null : new Symbols(cls, "CACHE");
+            return cls.isEmpty() ? null : new Symbols(cls, map.get("placeholderIconClass"),
+                    map.get("placeholderIconMethod"), "CACHE");
         }
     }
 
@@ -56,44 +66,19 @@ final class MyDevicesSymbolResolver {
             Symbols cached = Symbols.fromCache(cache.read(fp));
             if (cached != null) return cached;
         }
-        Symbols fast = Build.VERSION.SDK_INT >= 34 ? tryFastPath(installer) : null;
-        if (fast != null && fast.ready()) {
-            if (cache != null) cache.write(fp, fast.toMap());
-            return fast;
-        }
+        // The fingerprint cache is the fast path. Reflection alone cannot validate the
+        // two string anchors or APK-wide uniqueness of a guessed obfuscated class.
         Symbols scanned = scanApk(sources);
         if (scanned != null && scanned.ready() && cache != null) {
             cache.write(fp, scanned.toMap());
         }
-        return scanned != null ? scanned : fast;
-    }
-
-    @RequiresApi(34)
-    private static Symbols tryFastPath(AlarmObserverInstaller installer) {
-        if (installer == null) return null;
-        try {
-            Class<?> cls = installer.target("aa.bn");
-            if (hasProviderQueryShape(cls)) {
-                return new Symbols(cls.getName(), "FAST_PATH");
-            }
-        } catch (ClassNotFoundException | LinkageError ignored) {}
-        return null;
-    }
-
-    private static boolean hasProviderQueryShape(Class<?> cls) {
-        try {
-            java.lang.reflect.Method all = cls.getDeclaredMethod("queryAllDevices", String.class);
-            java.lang.reflect.Method byId = cls.getDeclaredMethod("queryDeviceById", String.class, String.class);
-            return List.class.isAssignableFrom(all.getReturnType())
-                    && byId.getReturnType() == String.class;
-        } catch (NoSuchMethodException ignored) {
-            return false;
-        }
+        return scanned;
     }
 
     static Symbols scanApk(String... sources) {
         if (sources == null || sources.length == 0) return null;
         Set<String> matches = new HashSet<>();
+        Map<String, String> placeholders = new HashMap<>();
         try {
             for (String source : sources) {
                 if (source == null) continue;
@@ -108,6 +93,8 @@ final class MyDevicesSymbolResolver {
                                 if (isDeviceAppProviderQuery(type)) {
                                     matches.add(toClassName(type.getType()));
                                 }
+                                String method = placeholderMethod(type);
+                                if (method != null) placeholders.put(toClassName(type.getType()), method);
                             }
                         }
                     }
@@ -116,7 +103,31 @@ final class MyDevicesSymbolResolver {
         } catch (IOException | RuntimeException | LinkageError unreadable) {
             return null;
         }
-        return matches.size() == 1 ? new Symbols(matches.iterator().next(), "DEX_SCAN") : null;
+        String iconClass = placeholders.size() == 1 ? placeholders.keySet().iterator().next() : "";
+        return matches.size() == 1 ? new Symbols(matches.iterator().next(), iconClass,
+                placeholders.getOrDefault(iconClass, ""), "DEX_SCAN") : null;
+    }
+
+    private static String placeholderMethod(ClassDef type) {
+        String method = null;
+        for (Method m : type.getMethods()) {
+            if (!AccessFlags.STATIC.isSet(m.getAccessFlags()) && "I".equals(m.getReturnType())
+                    && m.getParameterTypes().equals(PLACEHOLDER_ARGS)) {
+                if (method != null) return null;
+                method = m.getName();
+            }
+        }
+        if (method == null) return null;
+        boolean tag = false, failure = false;
+        for (Method m : type.getMethods()) if (m.getImplementation() != null) {
+            for (Instruction insn : m.getImplementation().getInstructions()) {
+                if (insn instanceof ReferenceInstruction ref && ref.getReference() instanceof StringReference str) {
+                    tag |= "DevicePlaceholderIconHelper".equals(str.getString());
+                    failure |= "plugin default icon failed: ".equals(str.getString());
+                }
+            }
+        }
+        return tag && failure ? method : null;
     }
 
     private static boolean isDeviceAppProviderQuery(ClassDef type) {

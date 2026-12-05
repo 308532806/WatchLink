@@ -15,6 +15,18 @@ public class HealthSyncContractsTest {
   try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
    try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses())classes.put(c.getType(),c);}
   }}
+  var provider=classes.get("Lcom/heytap/health/core/provider/SportHealthProvider;");assertNotNull(provider);
+  assertTrue("Native open data paths",strings(provider).containsAll(Set.of("self/sport","assistantScreen/sport",
+    "open/sportData","brenno/sport","open/weeklySteps","open/stepDetail","open/stepCheckin",
+    "open/heartRate","open/heartRateStat","open/sleepData","open/sleepGrad",
+    "open/physicalMental","open/physicalMentalStat","open/sportRecord")));
+  var observers=classes.values().stream().filter(c->{var s=strings(c);return s.contains("StepDataObserverManager")
+    &&s.contains("content://com.heytap.health.sporthealthprovider/self/sport");}).toList();
+  assertEquals("Shared desktop/seedling content observer",1,observers.size());
+  var sportsReceiver=classes.get("Lcom/health/health_seedlingcard/adapter/SportsRecordAdapter$healthDataRefreshReceiver$1;");
+  assertNotNull(sportsReceiver);assertTrue(strings(sportsReceiver).containsAll(Set.of("com.heytap.health.action_data_refresh","refresh_type")));
+  var seedReceiver=classes.get("Lcom/health/health_seedlingcard/receiver/HealthSeedCardReceiver;");
+  assertNotNull(seedReceiver);assertTrue(strings(seedReceiver).contains("com.heytap.health.sleep.ACTION_SLEEP_STAT_REFRESH"));
   String proto="Lcom/heytap/health/protocol/fitness/FitnessProtoV2$";
   Map<String,List<String>> vectors=Map.of("SportRecordGpsData",List.of("Timestamp","Latitude","Longitude","State","Speed"),
     "SportRecordDetailData",List.of("Timestamp","HeartRate","Frequency","Elevation","Pace"),
@@ -98,6 +110,34 @@ public class HealthSyncContractsTest {
   assertEquals(1,shape(layout,"V",List.of(layout.getType())).stream().filter(m->m.getName().equals("<init>")).count());
   var touch=classes.get("Lcom/github/mikephil/charting/listener/BarLineChartTouchListener;");assertEquals(1,shape(touch,"V",List.of("Lcom/github/mikephil/charting/charts/BarLineChartBase;","Landroid/graphics/Matrix;","F")).stream().filter(m->m.getName().equals("<init>")).count());
 
+ }
+ @Test public void myDevicesPlaceholderIconContractResolvesUniquely()throws Exception {
+  String apk=System.getenv("WATCHLINK_MYDEVICES_APK");Assume.assumeTrue(apk!=null);
+  var symbols=MyDevicesSymbolResolver.scanApk(apk);assertNotNull(symbols);
+  assertTrue(symbols.ready());assertTrue(symbols.placeholderReady());
+  String deviceType="Lcom/oplus/mydevices/domain/entities/device/DeviceType;";
+  List<String> args=List.of("Ljava/lang/String;",deviceType,"Ljava/lang/Integer;");
+  List<String> matches=new ArrayList<>();Set<String> callers=new HashSet<>();boolean typeName=false;
+  String target="L"+symbols.placeholderIconClass().replace('.','/')+";";
+  try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
+   try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses()){
+    if(c.getType().equals(deviceType))typeName=shape(c,"Ljava/lang/String;",List.of()).stream().anyMatch(m->m.getName().equals("getTypeName"));
+    var candidates=shape(c,"I",args);
+    if(candidates.size()==1&&strings(c).containsAll(Set.of("DevicePlaceholderIconHelper","plugin default icon failed: ")))
+      matches.add(c.getType()+"#"+candidates.get(0).getName());
+    for(var m:c.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())
+     if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.MethodReference call
+       &&call.getDefiningClass().equals(target)&&call.getName().equals(symbols.placeholderIconMethod())&&call.getParameterTypes().equals(args))callers.add(c.getType());
+   }}
+  }}
+  assertEquals(List.of(target+"#"+symbols.placeholderIconMethod()),matches);assertTrue(typeName);
+  assertTrue("Hidden card editor shares the helper",callers.contains("Lcom/oplus/mydevices/deviceui/edit/HiddenCardsEditFragment;"));
+  assertTrue("Home card image loader also calls the helper",callers.size()>=2);
+ }
+ private static Set<String> strings(com.android.tools.smali.dexlib2.iface.ClassDef c){
+  Set<String> out=new HashSet<>();for(var m:c.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())
+   if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof StringReference str)out.add(str.getString());
+  return out;
  }
  private static boolean hasField(com.android.tools.smali.dexlib2.iface.ClassDef c,String name,String type){for(var f:c.getFields())if(f.getName().equals(name)&&f.getType().equals(type))return true;return false;}
  private static void assertMethod(Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes,com.android.tools.smali.dexlib2.iface.ClassDef c,String name){String owner=c.getType();for(var v=c;v!=null;v=classes.get(v.getSuperclass()))for(var m:v.getMethods())if(m.getName().equals(name))return;fail(owner+" missing method "+name);}

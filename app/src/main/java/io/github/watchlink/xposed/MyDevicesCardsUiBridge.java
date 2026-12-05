@@ -119,6 +119,7 @@ final class MyDevicesCardsUiBridge {
         } catch (Throwable error) {
             ProbeLog.failure("MYDEVICES_CARD_HOOK_FAILED route=HOME", error);
         }
+        installPlaceholderIconHook();
     }
 
     void close() {
@@ -139,6 +140,60 @@ final class MyDevicesCardsUiBridge {
             return remotePrefs.getBoolean(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED, false);
         } catch (RuntimeException ignored) {
             return false;
+        }
+    }
+
+    /** MyDevices 17.25.15, :cards, PackageReady loader. Both HomeCardView and the
+     * hidden-card editor use this helper for Glide placeholder/error resources. */
+    private void installPlaceholderIconHook() {
+        try {
+            int defaultWatchId = app.getResources().getIdentifier(
+                    "default_watch", "drawable", TargetProfile.MY_DEVICES.packageName);
+            int iconDefaultDeviceId = app.getResources().getIdentifier(
+                    "icon_default_device", "drawable", TargetProfile.MY_DEVICES.packageName);
+            if (defaultWatchId == 0) {
+                ProbeLog.info("MYDEVICES_PLACEHOLDER_HOOK_UNAVAILABLE reason=missing_drawable");
+                return;
+            }
+            var info = app.getApplicationInfo();
+            List<String> sources = new ArrayList<>();
+            sources.add(info.sourceDir);
+            if (info.splitSourceDirs != null) Collections.addAll(sources, info.splitSourceDirs);
+            var symbols = MyDevicesSymbolResolver.resolve(null,
+                    new ApkSymbolCache(app, "mydevices"), sources.toArray(new String[0]));
+            if (symbols == null || !symbols.placeholderReady()) {
+                ProbeLog.info("MYDEVICES_PLACEHOLDER_HOOK_UNAVAILABLE reason=symbols");
+                return;
+            }
+            Class<?> deviceType = Class.forName(
+                    "com.oplus.mydevices.domain.entities.device.DeviceType", false, loader);
+            Method getTypeName = deviceType.getMethod("getTypeName");
+            Method target = Class.forName(symbols.placeholderIconClass(), false, loader)
+                    .getDeclaredMethod(symbols.placeholderIconMethod(), String.class, deviceType, Integer.class);
+            if (target.getReturnType() != int.class || java.lang.reflect.Modifier.isStatic(target.getModifiers())
+                    || getTypeName.getReturnType() != String.class) throw new NoSuchMethodException("Placeholder shape changed");
+            synchronized (handles) {
+                // close() may have run while the worker was scanning the APK.
+                if (!active) return;
+                XposedInterface.HookBuilder builder = module.hook(target);
+                if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("mydevices.cards.placeholder.icon");
+                handles.add(builder.intercept(chain -> {
+                    Object result = chain.proceed();
+                    if (!active || !isCardEnabled()) return result;
+                    Object rawPkg = chain.getArg(0), rawType = chain.getArg(1);
+                    if (!(rawPkg instanceof String pkg) || rawType == null) return result;
+                    if (!VIRTUAL_PKG.equals(pkg) && !TargetProfile.MY_DEVICES.packageName.equals(pkg)) return result;
+                    try {
+                        if (!"WATCH".equals(getTypeName.invoke(rawType))) return result;
+                    } catch (Throwable ignored) { return result; }
+                    int resId = result instanceof Integer value ? value : 0;
+                    return resId == 0 || (iconDefaultDeviceId != 0 && resId == iconDefaultDeviceId)
+                            ? defaultWatchId : result;
+                }));
+            }
+            ProbeLog.info("MYDEVICES_PLACEHOLDER_HOOK_READY");
+        } catch (Throwable error) {
+            ProbeLog.info("MYDEVICES_PLACEHOLDER_HOOK_UNAVAILABLE reason=" + error.getClass().getSimpleName());
         }
     }
 

@@ -207,32 +207,49 @@ public final class OHealthWriter {
         ProbeLog.info("HEALTH_SYNC_ACTIVITY_CHART_VERIFIED bins="+bins.size()+" exactTotalDays="+exact+" additionalNativeDays="+additional);
     }
     /** The same native 1002/group 4/aggregate 108 query used by SportDataAdapter's cache fallback. */
-    public void refreshActivityCache()throws Exception {
+    public boolean refreshActivityCache()throws Exception {
         guard();long start=LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
         Object option=type("com.heytap.databaseengine.option.DataReadOption").getConstructor().newInstance();
         set(option,"setSsoid",account);set(option,"setStartTime",start);set(option,"setEndTime",start);set(option,"setDataTable",1002);set(option,"setReadSportMode",-2);set(option,"setGroupUnitType",4);set(option,"setAggregateType",108);
         Object stream=HostDatabase.call(api,"readSportHealthData",new Class<?>[]{option.getClass()},option);
         Object result=HostDatabase.call(HostDatabase.call(stream,"timeout",new Class<?>[]{long.class,TimeUnit.class},10L,TimeUnit.SECONDS),"blockingFirst");
-        if(((Number)HostDatabase.call(result,"getErrorCode")).intValue()!=0)return;
-        Object value=HostDatabase.call(result,"getObj");if(!(value instanceof List<?> rows)||rows.size()!=1)return;Object row=rows.get(0);
+        if(((Number)HostDatabase.call(result,"getErrorCode")).intValue()!=0)return false;
+        Object value=HostDatabase.call(result,"getObj");if(!(value instanceof List<?> rows)||rows.size()!=1)return false;Object row=rows.get(0);
         android.content.ContentValues values=new android.content.ContentValues();
         values.put("step",((Number)HostDatabase.call(row,"getTotalSteps")).longValue());
         values.put("distance",((Number)HostDatabase.call(row,"getTotalDistance")).doubleValue()/1000);
         values.put("calorie",((Number)HostDatabase.call(row,"getTotalCalories")).doubleValue()/1000);
-        guard();if(app.getContentResolver().update(android.net.Uri.parse("content://com.heytap.health.sporthealthprovider/self/sport"),values,null,null)>0)ProbeLog.info("HEALTH_SYNC_HOME_CACHE_REFRESHED");
+        guard();boolean updated=app.getContentResolver().update(android.net.Uri.parse("content://com.heytap.health.sporthealthprovider/self/sport"),values,null,null)>0;
+        if(updated)ProbeLog.info("HEALTH_SYNC_HOME_CACHE_REFRESHED");
+        return updated;
     }
     /** Invalidate native provider consumers; do not start the module or replace adapters. */
-    public void notifyWidgetProviders(boolean activityChanged,boolean heartChanged)throws Exception {
+    public void notifyWidgetProviders(int changedMask)throws Exception {
         guard();
-        if(activityChanged)try {refreshActivityCache();}
+        OHealthWidgetSignals.Plan plan=OHealthWidgetSignals.forChangedMask(changedMask);
+        if(!plan.notifySelfSportWhenCacheSkipped()&&plan.providerPaths().isEmpty()
+                &&!plan.broadcastSleepRefresh()&&!plan.broadcastWorkoutRefresh())return;
+        boolean selfSportUpdated=false;
+        if(plan.refreshActivityCache())try {selfSportUpdated=refreshActivityCache();}
         catch(Exception error){ProbeLog.info("HEALTH_SYNC_HOME_CACHE_FAILED error="+error.getClass().getSimpleName());}
-        List<String> paths=new ArrayList<>();
-        if(activityChanged)paths.addAll(List.of("assistantScreen/sport","open/sportData","brenno/sport"));
-        if(heartChanged)paths.addAll(List.of("open/heartRate","open/heartRateStat"));
-        for(String path:paths)try {
+        // Do not duplicate the successful provider update's self/sport notification.
+        if(!selfSportUpdated&&plan.notifySelfSportWhenCacheSkipped())notifyWidgetPath("self/sport");
+        for(String path:plan.providerPaths())notifyWidgetPath(path);
+        if(plan.broadcastSleepRefresh())try {
+            app.sendBroadcast(new android.content.Intent("com.heytap.health.sleep.ACTION_SLEEP_STAT_REFRESH")
+                    .setPackage(app.getPackageName()));
+        }catch(Exception error){ProbeLog.info("HEALTH_SYNC_WIDGET_BROADCAST_FAILED kind=sleep error="+error.getClass().getSimpleName());}
+        if(plan.broadcastWorkoutRefresh())try {
+            app.sendBroadcast(new android.content.Intent("com.heytap.health.action_data_refresh")
+                    .setPackage(app.getPackageName()).putExtra("refresh_type",2));
+        }catch(Exception error){ProbeLog.info("HEALTH_SYNC_WIDGET_BROADCAST_FAILED kind=workout error="+error.getClass().getSimpleName());}
+        ProbeLog.info("HEALTH_SYNC_WIDGET_NOTIFIED mask="+changedMask+" paths="+plan.providerPaths().size()
+                +" self="+!selfSportUpdated+" sleep="+plan.broadcastSleepRefresh()+" workout="+plan.broadcastWorkoutRefresh());
+    }
+    private void notifyWidgetPath(String path) {
+        try {
             app.getContentResolver().notifyChange(android.net.Uri.parse("content://com.heytap.health.sporthealthprovider/"+path),null);
         }catch(Exception error){ProbeLog.info("HEALTH_SYNC_WIDGET_NOTIFY_FAILED path="+path+" error="+error.getClass().getSimpleName());}
-        ProbeLog.info("HEALTH_SYNC_WIDGET_NOTIFIED activity="+activityChanged+" heart="+heartChanged);
     }
     private void ecg(EcgRecord r)throws Exception {
         guard();

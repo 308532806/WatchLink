@@ -167,9 +167,7 @@ final class HealthSyncBridge implements AutoCloseable {
         }}
         writer.checkAccount();
         if(changedMask!=0) {
-            boolean activity=(changedMask&(1<<io.github.watchlink.healthsync.SyncRecord.ACTIVITY))!=0;
-            boolean heart=(changedMask&((1<<io.github.watchlink.healthsync.SyncRecord.HEART)|(1<<io.github.watchlink.healthsync.SyncRecord.SLEEP)))!=0;
-            try{writer.notifyWidgetProviders(activity,heart);}catch(Exception error){outcomes.add("组件刷新："+failure(error));}
+            try{writer.notifyWidgetProviders(changedMask);}catch(Exception error){outcomes.add("组件刷新："+failure(error));}
             app.sendBroadcast(new Intent(ACTION_SYNC_COMPLETED).setPackage(app.getPackageName())
                     .putExtra("changedMask",changedMask).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,
                     android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
