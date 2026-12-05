@@ -462,6 +462,8 @@ final class HostSettings {
         return false;
     }
 
+    boolean isHealthDeviceEnabled(){return readBoolean(io.github.watchlink.healthsync.HealthSyncConfig.DEVICE);}
+
     private boolean readBoolean(String key) {
         if (remote != null) {
             try {

@@ -22,17 +22,34 @@ final class OHealthHrvBridge implements AutoCloseable {
     private final ThreadLocal<Boolean> hrvRead=ThreadLocal.withInitial(()->false);
     private final ThreadLocal<Boolean> ownSleepRead=ThreadLocal.withInitial(()->false);
     private volatile boolean closed;
+    private volatile boolean installing;
+    boolean busy(){return installing;}
     OHealthHrvBridge(XposedInterface module,ClassLoader loader,Context app,SharedPreferences settings) {
         this.module=module; this.loader=loader; this.app=app; this.settings=settings;
     }
     void install(boolean ui) {
+        installing=true;
         try {
-            if(closed||app.getPackageManager().getPackageInfo(app.getPackageName(),0).getLongVersionCode()!=6111100L)return;
+            if(closed)return;
             Class<?> option=Class.forName("com.heytap.databaseengine.option.DataReadOption",false,loader);
-            if(ui) {
+            {
                 var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
                 if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
                 var symbols=OHealthSymbolResolver.resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(String[]::new));
+                try{io.github.watchlink.healthsync.CloudPolicy.initialize(HostDatabase.ohealth(loader,app));}
+                catch(Exception unavailable){if(!ui)throw unavailable;ProbeLog.info("HEALTH_SYNC_CLOUD_UI_DATABASE_DEFERRED");}
+                String prepares=symbols.get("SqlPrepare");
+                if(prepares!=null)for(String ref:prepares.split(";")) {String[] parts=ref.split("#");Class<?> connection=Class.forName(parts[0],false,loader);
+                    handles.add(HealthSyncHooks.hook(module,connection.getDeclaredMethod(parts[1],String.class),"healthsync.sql."+parts[0]).intercept(chain->{
+                        if(closed)return chain.proceed();
+                        boolean active=settings.getBoolean(HealthSyncConfig.ENABLED,false);
+                        String sql=(String)chain.getArg(0),adapted=HrvQuery.adaptSql(sql,active&&(settings.getBoolean(HealthSyncConfig.HRV,false)||settings.getBoolean(HealthSyncConfig.SLEEP,false)),active&&settings.getBoolean(HealthSyncConfig.WRIST,false));
+                        adapted=io.github.watchlink.healthsync.CloudPolicy.adaptSql(adapted);
+                        return Objects.equals(sql,adapted)?chain.proceed():chain.proceed(new Object[]{adapted});
+                    }));
+                }
+                if(prepares!=null)io.github.watchlink.healthsync.CloudPolicyRuntime.installed();
+                if(ui) {
                 String resolved=symbols.get("HrvRepository"); if(resolved==null)throw new IllegalStateException("HRV_REPOSITORY_UNAVAILABLE");
                 String[] symbol=resolved.split("#");
                 Method repository=Class.forName(symbol[0],false,loader).getDeclaredMethod(symbol[1],long.class,long.class,int.class,
@@ -47,14 +64,16 @@ final class OHealthHrvBridge implements AutoCloseable {
                         HostDatabase.call(chain.getThisObject(),"setReadHealthDataType",new Class<?>[]{int.class},READ_IMPORTED_HRV);
                     return result;
                 }));
-            } else {
+                }
+            }
+            if(!ui) {
                 Class<?> store=Class.forName("com.heytap.databaseengineservice.store.business.physicalmental.PhysicalMentalStatStore",false,loader);
                 var readers=Arrays.stream(store.getDeclaredMethods()).filter(m->m.getReturnType()==List.class
                         && Arrays.equals(m.getParameterTypes(),new Class<?>[]{option})).toList();
                 if(readers.size()!=1)throw new IllegalStateException("HRV_STORE_CONTRACT");
                 // 6111100's converter passes baseHrv twice and loses avgSleepHrv. Correct only
                 // our own account-bound rows; a missing baseline must remain missing.
-                handles.add(HealthSyncHooks.hook(module,store.getDeclaredMethod("d",List.class,option),"healthsync.hrv.sleep.average").intercept(chain->{
+                handles.add(HealthSyncHooks.hook(module,Arrays.stream(store.getDeclaredMethods()).filter(m->m.getReturnType()==List.class&&Arrays.equals(m.getParameterTypes(),new Class<?>[]{List.class,option})).reduce((a,b)->{throw new IllegalStateException("HRV_CONVERTER_AMBIGUOUS");}).orElseThrow(()->new IllegalStateException("HRV_CONVERTER_MISSING")),"healthsync.hrv.sleep.average").intercept(chain->{
                     Object result=chain.proceed();
                     if(closed||!settings.getBoolean(HealthSyncConfig.ENABLED,false)||!settings.getBoolean(HealthSyncConfig.SLEEP,false)||!(result instanceof List<?> output))return result;
                     String uid=(String)HostDatabase.call(chain.getArg(1),"getSsoid");Map<String,Integer> averages=new HashMap<>();
@@ -95,7 +114,8 @@ final class OHealthHrvBridge implements AutoCloseable {
             }
             if(closed){close();return;}
             ProbeLog.info("HEALTH_SYNC_HRV_UI_READY process="+(ui?"main":"daemon"));
-        }catch(Exception e){for(var h:handles)h.unhook();handles.clear();ProbeLog.info("HEALTH_SYNC_HRV_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
+        }catch(Exception e){for(var h:handles)h.unhook();handles.clear();Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();ProbeLog.info("HEALTH_SYNC_HRV_UI_UNAVAILABLE error="+cause.getClass().getSimpleName()+" site="+(cause.getStackTrace().length>0?cause.getStackTrace()[0].getMethodName():"unknown"));}
+        finally{installing=false;if(closed)close();}
     }
-    @Override public void close(){closed=true;for(var h:handles)h.unhook();handles.clear();hrvRead.remove();ownSleepRead.remove();}
+    @Override public void close(){closed=true;io.github.watchlink.healthsync.CloudPolicyRuntime.removed();for(var h:handles)h.unhook();handles.clear();hrvRead.remove();ownSleepRead.remove();}
 }

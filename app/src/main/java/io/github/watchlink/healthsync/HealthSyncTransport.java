@@ -14,8 +14,9 @@ import java.util.concurrent.TimeUnit;
 /** No provider, files, resident owner process or unrestricted health-data broadcast. */
 public final class HealthSyncTransport {
     public static final String PULL = BuildConfig.APPLICATION_ID + ".healthsync.PULL_V1";
+    public record PullResult(SyncBatch batch,String digest) {public boolean unchanged(){return batch==null;}}
     @RequiresApi(34)
-    public static SyncBatch pull(Context app, int mask) throws Exception {
+    public static PullResult pull(Context app,int mask,long from,long until,String known) throws Exception {
         int sourceUid = app.getPackageManager().getApplicationInfo(HealthSyncConfig.HUAWEI, 0).uid;
         String nonce = UUID.randomUUID().toString();
         long deadline = SystemClock.elapsedRealtime() + 90_000;
@@ -32,19 +33,21 @@ public final class HealthSyncTransport {
                         data.enforceNoDataAvail(); chunks.append(index, chunk);
                     } else if (code == 2) {
                         int count = data.readInt(); data.enforceNoDataAvail(); result.complete(chunks.finish(count));
+                    } else if (code == 4) {
+                        data.enforceNoDataAvail();if(known==null||known.isEmpty())return false;result.complete(new byte[0]);
                     } else if (code == 3) {
-                        data.enforceNoDataAvail(); result.completeExceptionally(new IllegalStateException("SOURCE_READ_FAILED"));
+                        String error=data.readString();data.enforceNoDataAvail(); result.completeExceptionally(new IllegalStateException(error!=null&&error.matches("[A-Z_]{3,80}")?error:"SOURCE_READ_FAILED"));
                     } else return false;
                     if (reply != null) reply.writeNoException();
                     return true;
                 } catch (Exception invalid) { result.completeExceptionally(new IllegalStateException("INVALID_SOURCE_REPLY")); return false; }
             }
         };
-        Bundle extras = new Bundle(); extras.putBinder("reply", callback); extras.putString("nonce", nonce); extras.putInt("mask", mask);
+        Bundle extras = new Bundle(); extras.putBinder("reply", callback); extras.putString("nonce", nonce); extras.putInt("mask", mask);extras.putLong("from",from);extras.putLong("until",until);extras.putString("known",known);
         BroadcastOptions options = BroadcastOptions.makeBasic(); options.setShareIdentityEnabled(true);
         app.sendBroadcast(new Intent(PULL).setPackage(HealthSyncConfig.HUAWEI).putExtras(extras)
                 .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY), null, options.toBundle());
-        try { return SyncBatch.decode(result.get(90, TimeUnit.SECONDS)); }
+        try {byte[] value=result.get(90,TimeUnit.SECONDS);if(value.length==0)return new PullResult(null,known);SyncBatch batch=SyncBatch.decode(value);return new PullResult(batch,batch.contentHash());}
         finally { result.cancel(false); }
     }
     public static void send(IBinder reply, String nonce, SyncBatch batch) throws Exception {
@@ -62,9 +65,10 @@ public final class HealthSyncTransport {
         try { data.writeString(nonce); data.writeInt(count); if (!reply.transact(2, data, ack, 0)) throw new IllegalStateException("TARGET_SESSION_EXPIRED"); ack.readException(); }
         finally { data.recycle(); ack.recycle(); }
     }
-    public static void fail(IBinder reply, String nonce) {
+    public static void unchanged(IBinder reply,String nonce)throws Exception {Parcel p=Parcel.obtain();try{p.writeString(nonce);reply.transact(4,p,null,IBinder.FLAG_ONEWAY);}finally{p.recycle();}}
+    public static void fail(IBinder reply,String nonce,String error) {
         Parcel data = Parcel.obtain();
-        try { data.writeString(nonce); reply.transact(3, data, null, IBinder.FLAG_ONEWAY); }
+        try { data.writeString(nonce);data.writeString(error); reply.transact(3, data, null, IBinder.FLAG_ONEWAY); }
         catch (Exception ignored) {} finally { data.recycle(); }
     }
     private HealthSyncTransport() {}

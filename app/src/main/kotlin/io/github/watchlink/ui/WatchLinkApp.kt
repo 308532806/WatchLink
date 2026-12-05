@@ -574,7 +574,7 @@ internal fun WatchLinkScreen(
                                 }
                             }
                             WatchLinkPage.HOME -> homePage(state, onOpenPage)
-                            WatchLinkPage.HEALTH_SYNC -> healthSyncPage()
+                            WatchLinkPage.HEALTH_SYNC -> healthSyncPage(state, onHotReload, onRefresh)
                             WatchLinkPage.REMINDERS -> remindersPage(
                                 state = state,
                                 onEnable = onEnable,
@@ -707,7 +707,8 @@ private fun LazyListScope.homePage(
     }
 }
 
-private fun LazyListScope.healthSyncPage() {
+private fun LazyListScope.healthSyncPage(state: WatchLinkUiState, onHotReload: (Boolean) -> Unit, onRefresh: () -> Unit) {
+    runtimeOverview(state, onHotReload, onRefresh)
     item("health-sync-controls") {
         val context = LocalContext.current
         var status by remember { mutableStateOf("只读检查不会修改健康记录") }
@@ -715,7 +716,7 @@ private fun LazyListScope.healthSyncPage() {
         var saving by remember { mutableStateOf(false) }
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(title = "华为运动健康 → OPPO 健康", summary = status)
-            BasicComponent(title = "健康指标近七天 · 运动、体重秤与心电近 90 天", summary = "导入数据可随 OPPO 健康上传至当前账号。两款应用运行时每 15 分钟检查一次；所有开关默认关闭。")
+            BasicComponent(title = "健康指标近七天 · 运动、体重秤与心电近 90 天", summary = "腕温回溯一年。打开 OPPO 健康或华为数据更新时同步，并每 15 分钟补查。功能默认关闭；允许上传 OPPO 云默认开启。")
             Menu("申请 OPPO 健康作用域", "需在 LSPosed 中允许并重新打开 OPPO 健康") {
                 ModuleScope.requestHealthSync(context)
                 status = "作用域请求已提交，请查看 LSPosed 授权提示"
@@ -735,13 +736,13 @@ private fun LazyListScope.healthSyncPage() {
                 })
             }
             val syncKeys = io.github.watchlink.healthsync.HealthSyncConfig.KEYS
-            val titles = listOf("开启健康同步", "每日活动", "心率", "血氧", "压力", "睡眠分期与夜间生理统计", "运动记录（近 90 天）", "HRV（RMSSD）", "体重秤与身体成分（近 90 天）", "腕温（皮肤温度）", "ECG 心电记录（近 90 天，最多 32 条）")
+            val titles = listOf("开启健康同步", "每日活动", "心率", "血氧", "压力", "睡眠分期与夜间生理统计", "运动记录（近 90 天）", "HRV（RMSSD）", "体重秤与身体成分（近 90 天）", "温度（皮肤温度与体温）", "ECG 心电记录（近 90 天）", "OPPO 设备页展示华为手表", "允许上传 OPPO 云")
             for ((index, key) in syncKeys.withIndex()) {
-                var checked by remember(key) { mutableStateOf(ModuleScope.inspect().settings().toggle(key) == true) }
-                SwitchRow(titles[index], if (index == 0) "停用后停止后续导入，已导入记录保留" else "仅在总开关开启时同步", checked, !saving && (!working || (index == 0 && checked))) { value ->
+                var checked by remember(key, state.scope?.settings()) { mutableStateOf(state.scope?.settings()?.toggle(key) ?: (key == io.github.watchlink.healthsync.HealthSyncConfig.CLOUD)) }
+                SwitchRow(titles[index], when (key) { io.github.watchlink.healthsync.HealthSyncConfig.WRIST -> "同一原生入口查看皮肤温度及华为分析的体温；体温保存在 OPPO 本地，不上传为腕温"; io.github.watchlink.healthsync.HealthSyncConfig.DEVICE -> "使用 OPPO 原生设备页显示手表；设备设置由华为运动健康管理"; io.github.watchlink.healthsync.HealthSyncConfig.CLOUD -> "关闭后导入记录及涉及日期的合并统计仅保留本地；重新开启后这些记录仍不上传，已上传内容不撤回"; io.github.watchlink.healthsync.HealthSyncConfig.ENABLED -> "停用后停止后续导入，已导入记录保留"; else -> "仅在总开关开启时同步" }, checked, !saving && (!working || (index == 0 && checked))) { value ->
                     saving = true
                     ModuleScope.writeHealthSyncSwitch(key, value) { ok ->
-                        if (ok) checked = value
+                        if (ok) { checked = value; onRefresh() }
                         status = if (ok) "设置已保存" else "保存失败，请检查框架连接"
                         saving = false
                     }

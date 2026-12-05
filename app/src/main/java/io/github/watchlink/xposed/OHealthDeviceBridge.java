@@ -1,0 +1,160 @@
+package io.github.watchlink.xposed;
+
+import android.content.*;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.*;
+import android.view.View;
+import android.widget.ImageView;
+import android.widget.TextView;
+import androidx.annotation.RequiresApi;
+import io.github.libxposed.api.XposedInterface;
+import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.healthsync.*;
+import java.lang.reflect.*;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Projects into the original Devices tab adapter, DeviceInfoItem and WatchView.
+ * Only the controller's in-memory UI set changes. No pairing registry, BLE manager,
+ * notification service or WatchProvider receives this device. Its opaque UI ID is
+ * not a Bluetooth address and cannot produce a second MyDevices export. */
+@RequiresApi(34)
+final class OHealthDeviceBridge implements AutoCloseable {
+    private static final String CONTROLLER="com.heytap.health.device.tab.controller.DeviceTabAdapterController";
+    private static final String INFO="com.heytap.health.devicemanager.processor.bean.UserDeviceInfo";
+    private static final String HEADER="com.heytap.health.device.tab.itemview.wearable.DeviceInfoItem";
+    private static final Set<String> VISIBLE=Set.of("tab_DeviceInfoItem","tab_MenuNotificationItem","tab_MenuSportHealthView","tab_MenuMoreView");
+    private final XposedInterface module;
+    private final ClassLoader loader;
+    private final Context app;
+    private final SharedPreferences settings;
+    private final OHealthUiBridge owner;
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final List<XposedInterface.HookHandle> hooks=new CopyOnWriteArrayList<>();
+    private final Map<Object,State> controllers=new WeakHashMap<>();
+    private final Map<Object,View> itemRoots=new WeakHashMap<>();
+    private final Set<View> projectedMenus=Collections.newSetFromMap(new WeakHashMap<>());
+    private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-native-device");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
+    private volatile boolean closed;
+    private Class<?> controllerType,infoType;
+    private Constructor<?> wrapper;
+    private Method refresh,selected;
+    private Field devices,selectedId;
+    private record Snapshot(String account,Bundle data,Bitmap image){}
+    private static final class State {Object event,info,wrapper;Snapshot snapshot;long requested;boolean pending;String id,previousSelection;}
+    OHealthDeviceBridge(XposedInterface m,ClassLoader l,Context a,SharedPreferences s,OHealthUiBridge o){module=m;loader=l;app=a;settings=s;owner=o;worker.allowCoreThreadTimeOut(true);}
+    private boolean enabled(){return !closed&&settings.getBoolean(HealthSyncConfig.DEVICE,false);}
+    private boolean valid(State state){try{return enabled()&&state!=null&&state.snapshot!=null&&state.snapshot.account.equals(owner.account());}catch(Exception e){return false;}}
+
+    void install(Map<String,String> symbols)throws Exception {
+        controllerType=Class.forName(CONTROLLER,false,loader);infoType=Class.forName(INFO,false,loader);
+        String[] ref=Objects.requireNonNull(symbols.get("DeviceRefresh")).split("#");
+        refresh=Arrays.stream(controllerType.getDeclaredMethods()).filter(m->m.getName().equals(ref[1])&&m.getParameterCount()==1&&m.getReturnType()==void.class).findFirst().orElseThrow();
+        Class<?> event=refresh.getParameterTypes()[0];
+        wrapper=Class.forName(Objects.requireNonNull(symbols.get("DeviceWrapper")),false,loader).getConstructor(infoType);
+        devices=uniqueField(controllerType,f->f.getType().getName().equals("com.heytap.health.devicemanager.lock.LockSortTreeSet"));
+        selectedId=uniqueField(controllerType,f->f.getType()==String.class&&!Modifier.isFinal(f.getModifiers())&&!Modifier.isStatic(f.getModifiers()));
+        selected=uniqueMethod(controllerType,infoType);
+        hooks.add(HealthSyncHooks.hook(module,refresh,"healthsync.device.native.refresh").intercept(chain->{
+            Object controller=chain.getThisObject();State state=controllers.computeIfAbsent(controller,k->new State());state.event=chain.getArg(0);
+            try{if(valid(state))project(controller,state);else detach(controller,state);}catch(Exception e){failure("PROJECT",e);}
+            return chain.proceed();
+        }));
+        hooks.add(HealthSyncHooks.hook(module,uniqueMethod(controllerType,boolean.class,infoType),"healthsync.device.native.support").intercept(chain->{State state=controllers.get(chain.getThisObject());return valid(state)&&state.info==chain.getArg(0)?false:chain.proceed();}));
+        hooks.add(HealthSyncHooks.hook(module,uniqueMethod(controllerType,void.class,infoType,String.class),"healthsync.device.native.noConnect").intercept(chain->{State state=controllers.get(chain.getThisObject());return state!=null&&state.info==chain.getArg(0)?null:chain.proceed();}));
+        Class<?> fragment=Class.forName("com.heytap.health.device.tab.NewDeviceFragment",false,loader);
+        Field controller=uniqueField(fragment,f->f.getType()==controllerType);
+        for(String name:List.of("onResume","onViewCreated")){
+            Method method=name.equals("onResume")?fragment.getDeclaredMethod(name):fragment.getDeclaredMethod(name,View.class,Bundle.class);
+            hooks.add(HealthSyncHooks.hook(module,method,"healthsync.device.native."+name).intercept(chain->{Object result=chain.proceed();Object target=controller.get(chain.getThisObject());if(target!=null)request(target);return result;}));
+        }
+        Set<Method> filters=new HashSet<>(),binds=new HashSet<>(),inits=new HashSet<>();
+        for(String name:Objects.requireNonNull(symbols.get("DeviceItems")).split(";")){
+            Class<?> item=Class.forName(name,false,loader);if(Modifier.isAbstract(item.getModifiers()))continue;
+            try{filters.add(uniqueMethod(item,boolean.class,event));}catch(ReflectiveOperationException unavailable){continue;}
+            binds.add(itemMethod(item,Object.class));inits.add(itemMethod(item,View.class));
+        }
+        if(filters.isEmpty())throw new IllegalStateException("DEVICE_FILTER_CONTRACT");
+        for(Method filter:filters)hooks.add(HealthSyncHooks.hook(module,filter,"healthsync.device.native.filter."+filter.getDeclaringClass().getName()).intercept(chain->{Object item=chain.getThisObject();return selectedState(item)!=null?!VISIBLE.contains(tag(item)):chain.proceed();}));
+        for(Method init:inits)hooks.add(HealthSyncHooks.hook(module,init,"healthsync.device.native.init."+init.getDeclaringClass().getName()).intercept(chain->{Object result=chain.proceed();itemRoots.put(chain.getThisObject(),(View)chain.getArg(0));return result;}));
+        for(Method bind:binds)hooks.add(HealthSyncHooks.hook(module,bind,"healthsync.device.native.bind."+bind.getDeclaringClass().getName()).intercept(chain->{
+            Object item=chain.getThisObject();State state=selectedState(item);View root=itemRoots.get(item);
+            if(state!=null&&root!=null&&item.getClass().getName().equals(HEADER)){paintHeader(root,state);return null;}
+            if(state==null&&root!=null&&projectedMenus.remove(root))itemMethod(item.getClass(),View.class).invoke(item,root);
+            Object result=chain.proceed();
+            if(state!=null&&root!=null&&VISIBLE.contains(tag(item))){projectedMenus.add(root);text(root,"tv_device_more_right","华为运动健康");visible(root,"iv_device_more_point",View.GONE);root.setOnClickListener(v->openHuawei(v.getContext()));}
+            return result;
+        }));
+    }
+
+    private void request(Object controller){
+        State state=controllers.computeIfAbsent(controller,k->new State());
+        if(!enabled()){try{detach(controller,state);refresh(controller,state);}catch(Exception e){failure("DISABLE",e);}return;}
+        if(state.pending||SystemClock.elapsedRealtime()-state.requested<30000)return;
+        state.pending=true;state.requested=SystemClock.elapsedRealtime();
+        worker.execute(()->{try{
+            String account=owner.account();Bundle value=HealthDeviceWire.request(app);
+            if(!value.getString("identity","").matches("[0-9a-f]{64}"))throw new IllegalStateException("DEVICE_IDENTITY_MISSING");
+            byte[] bytes=value.getByteArray("image");Bitmap image=bytes==null?null:BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+            Snapshot snapshot=new Snapshot(account,value,image);
+            main.post(()->{state.pending=false;try{if(!enabled()||!account.equals(owner.account()))return;state.snapshot=snapshot;project(controller,state);refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}catch(Exception e){failure("REFRESH",e);}});
+        }catch(Exception e){main.post(()->state.pending=false);failure("READ",e);}});
+    }
+
+    @SuppressWarnings("unchecked") private void project(Object controller,State state)throws Exception {
+        Bundle value=state.snapshot.data;String id="WatchLink:"+value.getString("identity");
+        Object set=devices.get(controller);HostDatabase.call(set,"writeLock");
+        try{
+            Collection<Object> list=(Collection<Object>)set;
+            if(state.info==null||!id.equals(state.id)){
+                if(state.wrapper!=null)list.remove(state.wrapper);
+                state.info=infoType.getConstructor().newInstance();state.id=id;
+                set(state.info,"setMac",id);set(state.info,"setDeviceUniqueId",id);set(state.info,"setBleMac","");
+                set(state.info,"setManufacturer","HUAWEI");set(state.info,"setModel",value.getString("model","HUAWEI"));
+                state.wrapper=wrapper.newInstance(state.info);
+            }
+            set(state.info,"setDeviceName",value.getString("name","华为手表"));set(state.info,"setCapacityPercent",value.getInt("battery",-1));
+            set(state.info,"setConnectionState",value.getBoolean("connected")?102:103);set(state.info,"setChargeStatus",value.getBoolean("charging")?1:0);
+            if(!list.contains(state.wrapper))list.add(state.wrapper);
+            String prior=(String)selectedId.get(controller);
+            if(prior==null||prior.isBlank()||prior.startsWith("WatchLink:")||list.size()==1){if(state.previousSelection==null)state.previousSelection=prior;selectedId.set(controller,id);}
+        }finally{HostDatabase.call(set,"writeUnLock");}
+    }
+    private void detach(Object controller,State state)throws Exception {
+        if(state.wrapper==null)return;Object set=devices.get(controller);HostDatabase.call(set,"writeLock");
+        try{((Collection<?>)set).remove(state.wrapper);if(Objects.equals(selectedId.get(controller),state.id))selectedId.set(controller,state.previousSelection==null?"":state.previousSelection);}
+        finally{HostDatabase.call(set,"writeUnLock");}
+        state.wrapper=null;state.info=null;state.snapshot=null;
+    }
+    private void refresh(Object controller,State state)throws Exception {if(state.event!=null)refresh.invoke(controller,state.event);}
+    private State selectedState(Object item){try{
+        Object controller=null;for(Class<?> type=item.getClass();type!=null&&controller==null;type=type.getSuperclass())for(Field f:type.getDeclaredFields())if(!Modifier.isStatic(f.getModifiers())&&f.getType().isAssignableFrom(controllerType)&&f.getType()!=Object.class){f.setAccessible(true);Object candidate=f.get(item);if(controllerType.isInstance(candidate)){controller=candidate;break;}}
+        State state=controllers.get(controller);return valid(state)&&selected.invoke(controller)==state.info?state:null;
+    }catch(Exception ignored){return null;}}
+    private String tag(Object item)throws Exception {
+        for(Class<?> type=item.getClass();type!=null;type=type.getSuperclass())for(Field f:type.getDeclaredFields())if(f.getType()==String.class&&!Modifier.isStatic(f.getModifiers())){f.setAccessible(true);String value=(String)f.get(item);if(value!=null&&value.startsWith("tab_"))return value;}
+        return "";
+    }
+    private void paintHeader(View root,State state)throws Exception {
+        Bundle value=state.snapshot.data;visible(root,"group_device_wearable",View.VISIBLE);visible(root,"watch_view",View.VISIBLE);
+        for(String id:List.of("third_device_img","ll_third_device_connect","tv_third_device_tip_mode","lottie_view","tv_state_error_tip","iv_device_tip_point","iv_device_tip_device_expand","view_divider_connect","iv_device_battery","tv_device_tip","tv_device_reconnect"))visible(root,id,View.GONE);
+        text(root,"tv_device_tip_device_name",value.getString("name","华为手表"));
+        int battery=value.getInt("battery",-1);text(root,"tv_device_tip_battery",battery<0?"电量未知":battery+"%"+(value.getBoolean("charging")?" · 充电中":""));
+        long updated=value.getLong("updated",0);text(root,"tv_device_tip_mode",(value.getBoolean("connected")?"已连接":"已断开连接")+(updated>0?" · "+DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(updated).atZone(ZoneId.systemDefault()))+" 更新 ·":""));
+        View name=find(root,"layout_device_tip_device_name");if(name!=null)name.setOnClickListener(v->openHuawei(v.getContext()));
+        View watch=find(root,"watch_view");if(watch!=null){set(watch,"setAutoDownloadRes",false);ImageView face=(ImageView)HostDatabase.call(watch,"getFaceView"),shell=(ImageView)HostDatabase.call(watch,"getShellView");shell.setVisibility(View.INVISIBLE);face.setVisibility(View.VISIBLE);face.setScaleType(ImageView.ScaleType.FIT_CENTER);face.setImageBitmap(state.snapshot.image);face.setContentDescription(value.getString("name","华为手表"));}
+    }
+    private void openHuawei(Context context){Intent intent=context.getPackageManager().getLaunchIntentForPackage(HealthSyncConfig.HUAWEI);if(intent!=null)context.startActivity(intent);}
+    private View find(View root,String name){int id=app.getResources().getIdentifier(name,"id",app.getPackageName());return id==0?null:root.findViewById(id);}
+    private void text(View root,String name,String text){View v=find(root,name);if(v instanceof TextView t){t.setText(text);t.setVisibility(View.VISIBLE);}}
+    private void visible(View root,String name,int value){View v=find(root,name);if(v!=null)v.setVisibility(value);}
+    private static void set(Object object,String name,Object value)throws Exception{Class<?> type=value instanceof Integer?int.class:value instanceof Boolean?boolean.class:value.getClass();HostDatabase.call(object,name,new Class<?>[]{type},value);}
+    private static Method itemMethod(Class<?> type,Class<?> arg)throws ReflectiveOperationException {Set<String> names=new HashSet<>();for(Class<?> c=type;c!=null;c=c.getSuperclass())for(Method m:c.getDeclaredMethods())if(Modifier.isAbstract(m.getModifiers())&&m.getReturnType()==void.class&&Arrays.equals(m.getParameterTypes(),new Class<?>[]{arg}))names.add(m.getName());if(names.size()!=1)throw new NoSuchMethodException("DEVICE_ITEM_CONTRACT");return type.getMethod(names.iterator().next(),arg);}
+    private static Field uniqueField(Class<?> type,java.util.function.Predicate<Field> filter)throws ReflectiveOperationException {List<Field> found=Arrays.stream(type.getDeclaredFields()).filter(filter).toList();if(found.size()!=1)throw new NoSuchFieldException("DEVICE_FIELD_CONTRACT");Field f=found.get(0);f.setAccessible(true);return f;}
+    private static Method uniqueMethod(Class<?> type,Class<?> result,Class<?>... args)throws ReflectiveOperationException {Map<String,Method> found=new HashMap<>();for(Class<?> c=type;c!=null;c=c.getSuperclass())for(Method m:c.getDeclaredMethods())if(m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)&&!Modifier.isStatic(m.getModifiers())&&!Modifier.isAbstract(m.getModifiers()))found.putIfAbsent(m.getName(),m);if(found.size()!=1)throw new NoSuchMethodException("DEVICE_METHOD_CONTRACT "+type.getName()+" count="+found.size());Method m=found.values().iterator().next();m.setAccessible(true);return m;}
+    private void failure(String step,Exception e){Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_"+step+"_FAILED error="+cause.getClass().getSimpleName());}
+    @Override public void close(){closed=true;worker.shutdownNow();hooks.forEach(XposedInterface.HookHandle::unhook);hooks.clear();main.post(()->{for(var entry:itemRoots.entrySet())if(projectedMenus.remove(entry.getValue()))try{itemMethod(entry.getKey().getClass(),View.class).invoke(entry.getKey(),entry.getValue());}catch(Exception ignored){}for(var entry:controllers.entrySet())try{detach(entry.getKey(),entry.getValue());refresh(entry.getKey(),entry.getValue());}catch(Exception ignored){}controllers.clear();itemRoots.clear();projectedMenus.clear();});}
+}

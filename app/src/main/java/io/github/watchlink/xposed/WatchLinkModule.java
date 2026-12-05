@@ -47,23 +47,36 @@ public final class WatchLinkModule extends XposedModule {
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
-        if (Build.VERSION.SDK_INT < 34 || processName == null || !param.isFirstPackage()) return;
+        if (Build.VERSION.SDK_INT < 34 || processName == null) return;
         if ("com.heytap.health".equals(param.getPackageName())) {
+            ProbeLog.info("HEALTH_SYNC_PACKAGE_READY first="+param.isFirstPackage()+" process="+("com.heytap.health".equals(processName)?"main":"service"));
             if (!"com.heytap.health:SportDaemonService".equals(processName) && !"com.heytap.health".equals(processName)) return;
             ApplicationInfo owner=getModuleApplicationInfo();
-            if(owner==null||owner.uid<0||!BuildConfig.APPLICATION_ID.equals(owner.packageName)) return;
-            if (!scheduled.compareAndSet(false, true)) return;
+            if(owner==null||owner.uid<0||!BuildConfig.APPLICATION_ID.equals(owner.packageName)){ProbeLog.info("HEALTH_SYNC_BOOTSTRAP_REJECTED owner=true");return;}
+            if (!scheduled.compareAndSet(false, true)){ProbeLog.info("HEALTH_SYNC_BOOTSTRAP_ALREADY_SCHEDULED");return;}
             hostLoader = param.getClassLoader();
             hostSources = extractSources(param.getApplicationInfo());
-            Consumer<Application> start = app -> {
-                Context ctx = app != null ? app.getApplicationContext() : currentHostApplication();
-                if (ctx != null) { hostContext = ctx; launchHealthSync(hostLoader, ctx); }
-            };
-            bootstrapHandle = HostApplicationReady.observe(this, param.getPackageName(),
-                    param.getApplicationInfo().className, hostLoader, start);
-            if (bootstrapHandle == null) start.accept(null);
+            java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                bootstrapHandle=HealthSyncHooks.hook(this,android.app.Instrumentation.class.getDeclaredMethod("callApplicationOnCreate",Application.class),"healthsync.application.ready").intercept(chain->{
+                    Object result=chain.proceed();Application app=(Application)chain.getArg(0);
+                    if(app!=null&&"com.heytap.health".equals(app.getPackageName())&&started.compareAndSet(false,true)) {
+                        hostContext=app.getApplicationContext();hostLoader=app.getClassLoader();
+                        launchHealthSync(hostLoader,hostContext);ProbeLog.info("HEALTH_SYNC_APPLICATION_READY");
+                    }return result;
+                });
+                ProbeLog.info("HEALTH_SYNC_BOOTSTRAP_ARMED");
+            }catch(Throwable e){ProbeLog.failure("HEALTH_SYNC_APPLICATION_UNAVAILABLE",e);}
+            // Some host startup paths have already created Application before PackageReady.
+            // Queue after the current main-loop startup message rather than permanently missing it.
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{
+                Context app=currentHostApplication();ProbeLog.info("HEALTH_SYNC_BOOTSTRAP_APPLICATION available="+(app!=null));if(app!=null&&started.compareAndSet(false,true)){
+                    hostContext=app;hostLoader=app.getClassLoader();launchHealthSync(hostLoader,app);ProbeLog.info("HEALTH_SYNC_APPLICATION_READY deferred=true");
+                }
+            });
             return;
         }
+        if(!param.isFirstPackage())return;
         TargetProfile profile = TargetProfile.fromPackage(param.getPackageName());
         if (profile == null) return;
 
@@ -158,7 +171,7 @@ public final class WatchLinkModule extends XposedModule {
 
     @Override public boolean onHotReloading(HotReloadingParam param) {
         if (Build.VERSION.SDK_INT < 34) return false;
-        if (healthSyncBridge != null && healthSyncBridge.busy()) {
+        if ((oHealthUiBridge!=null&&oHealthUiBridge.busy())||(oHealthHrvBridge!=null&&oHealthHrvBridge.busy())||(healthSyncBridge != null && healthSyncBridge.busy())) {
             ProbeLog.info("MODULE_HOT_RELOAD_DEFERRED source=HEALTH_SYNC"); return false;
         }
         AlarmObserverInstaller installer = currentInstaller;
@@ -359,13 +372,14 @@ public final class WatchLinkModule extends XposedModule {
 
     @RequiresApi(34)
     private void launchHealthSync(ClassLoader loader, Context ctx) {
+        ProbeLog.info("HEALTH_SYNC_INSTALL_BEGIN process="+("com.heytap.health".equals(processName)?"main":"service"));
         if("com.heytap.health".equals(ctx.getPackageName())) {
             OHealthHrvBridge hrv=new OHealthHrvBridge(this,loader,ctx,openRemotePreferences()); oHealthHrvBridge=hrv;
-            new Thread(()->hrv.install("com.heytap.health".equals(processName)),"WatchLink-hrv-ui").start();
+            Thread worker=new Thread(()->hrv.install("com.heytap.health".equals(processName)),"WatchLink-hrv-ui");worker.setDaemon(true);worker.start();
         }
         if ("com.heytap.health".equals(processName)) {
             OHealthUiBridge ui=new OHealthUiBridge(this,loader,ctx,openRemotePreferences()); oHealthUiBridge=ui;
-            new Thread(ui::install,"WatchLink-health-ui").start(); return;
+            Thread worker=new Thread(ui::install,"WatchLink-health-ui");worker.setDaemon(true);worker.start(); return;
         }
         HealthSyncBridge bridge = new HealthSyncBridge(this, ctx, loader, openRemotePreferences());
         healthSyncBridge = bridge;

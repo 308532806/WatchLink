@@ -63,6 +63,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
     private HealthNotificationRemovalBridge notificationRemovalBridge;
     private HealthWechatTakeover wechatTakeover;
     private HealthWatchStatusCollector watchStatusCollector;
+    private HealthDeviceSource healthDeviceSource;
     private HealthWatchImageResolver watchImageResolver;
     private volatile String lastSentIconHash = "";
     private volatile String lastSentIconDeviceId = "";
@@ -201,6 +202,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         });
         watchStatus.install(installer, symbols);
         watchStatusCollector = watchStatus;
+        healthDeviceSource=new HealthDeviceSource(app,worker,settings,watchStatus,watchImageResolver);healthDeviceSource.install();
         registerMyDevicesPullReceiver();
         settings.onMyDevicesCardChanged(enabled -> worker.execute(() -> {
             if (installed && Boolean.TRUE.equals(enabled) && watchStatusCollector != null) {
@@ -395,6 +397,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             try { app.unregisterReceiver(myDevicesPullReceiver); } catch (RuntimeException ignored) {}
             myDevicesPullReceiver = null;
         }
+        if(healthDeviceSource!=null){healthDeviceSource.close();healthDeviceSource=null;}
         if (watchStatusCollector != null) {
             try { watchStatusCollector.close(); } catch (RuntimeException ignored) {}
             watchStatusCollector = null;

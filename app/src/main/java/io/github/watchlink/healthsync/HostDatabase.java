@@ -54,6 +54,20 @@ public final class HostDatabase {
         }
     }
 
+    /** Parameterized changes are used only for source-owned correction rows, within Room's transaction. */
+    public int execute(String sql,Object... args)throws Exception {
+        call(database,"execSQL",new Class<?>[]{String.class,Object[].class},sql,args);
+        try(Cursor c=query("SELECT changes()")){return c.moveToFirst()?c.getInt(0):0;}
+    }
+    public int update(String table,java.util.Map<String,?> values,String where,Object... args)throws Exception {
+        if(!table.matches("DB[A-Za-z0-9_]+")||values.isEmpty())throw new IllegalArgumentException("INVALID_TABLE");
+        java.util.Set<String> columns=new java.util.HashSet<>();
+        try(Cursor c=query("PRAGMA table_info("+table+")")){while(c.moveToNext())columns.add(c.getString(1));}
+        if(!columns.containsAll(values.keySet()))throw new IllegalStateException("TARGET_SCHEMA_CHANGED");
+        java.util.List<Object> parameters=new java.util.ArrayList<>(values.values());java.util.Collections.addAll(parameters,args);
+        return execute("UPDATE "+table+" SET "+String.join(",",values.keySet().stream().map(k->k+"=?").collect(java.util.stream.Collectors.toList()))+" WHERE "+where,parameters.toArray());
+    }
+
     public static Object call(Object target, String method) throws Exception {
         return call(target, method, new Class<?>[0]);
     }

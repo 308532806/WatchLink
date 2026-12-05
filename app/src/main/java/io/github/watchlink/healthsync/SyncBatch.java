@@ -13,7 +13,7 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
     public SyncBatch(String source,long from,long until,List<SyncRecord> records,List<WorkoutRecord> workouts) { this(source,from,until,records,workouts,List.of()); }
     public SyncBatch {
         if (source == null || !source.matches("[0-9a-f]{64}") || from <= 0 || until <= from
-                || until - from > 9L * 86400000 || records == null || records.size() > MAX_RECORDS)
+                || until - from > 367L * 86400000 || records == null || records.size() > MAX_RECORDS)
             throw new IllegalArgumentException("INVALID_BATCH");
         if(scales==null||scales.size()>512)throw new IllegalArgumentException("SCALE_LIMIT");
         scales=List.copyOf(scales);
@@ -24,13 +24,21 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
         if(workouts==null || workouts.size()>128)throw new IllegalArgumentException("WORKOUT_LIMIT");
         workouts=List.copyOf(workouts);
         for(WorkoutRecord r:workouts)if(r.start()<until-90L*86400000 || r.end()>until)throw new IllegalArgumentException("WORKOUT_OUTSIDE_WINDOW");
-        for (SyncRecord r : records) if (r.start() < from || r.end() > until)
+        for (SyncRecord r : records) if (r.start() < ((r.kind()==SyncRecord.WRIST||r.kind()==SyncRecord.WRIST_NIGHT)?until-366L*86400000:from) || r.end() > until)
             throw new IllegalArgumentException("OUTSIDE_WINDOW");
+    }
+    public String contentHash() throws IOException {
+        byte[] bytes=encode();
+        // Header is magic + UTF length + 64 ASCII source hash + two bounds. A growing today's
+        // upper time bound must not invalidate an otherwise identical content fingerprint.
+        java.util.Arrays.fill(bytes,70,86,(byte)0);
+        try{byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);StringBuilder out=new StringBuilder(64);for(byte b:hash){out.append(Character.forDigit((b>>>4)&15,16));out.append(Character.forDigit(b&15,16));}return out.toString();}
+        catch(java.security.NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
     }
     public byte[] encode() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(0x57485334); out.writeUTF(source); out.writeLong(from); out.writeLong(until);
+            out.writeInt(0x57485335); out.writeUTF(source); out.writeLong(from); out.writeLong(until);
             out.writeInt(records.size());
             for (SyncRecord r : records) {
                 out.writeInt(r.kind()); out.writeLong(r.start()); out.writeLong(r.end());
@@ -41,7 +49,8 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
             for(WorkoutRecord r:workouts) {
                 out.writeLong(r.start()); out.writeLong(r.end()); out.writeInt(r.sourceType()); out.writeLong(r.duration());
                 out.writeLong(r.distance()); out.writeLong(r.calories()); out.writeInt(r.steps()); out.writeInt(r.averageHeart());
-                out.writeInt(r.averagePace()); out.writeInt(r.bestPace()); out.writeUTF(r.zone());
+                out.writeInt(r.averagePace()); out.writeInt(r.bestPace()); out.writeUTF(r.zone());out.writeUTF(r.track().coordinate());out.writeInt(r.track().points().size());
+                for(var p:r.track().points()){out.writeLong(p.time());out.writeDouble(p.latitude());out.writeDouble(p.longitude());}
             }
             out.writeInt(scales.size());
             for(ScaleRecord r:scales) {
@@ -57,7 +66,7 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
     public static SyncBatch decode(byte[] bytes) throws IOException {
         if (bytes == null || bytes.length > MAX_BYTES) throw new IOException("BATCH_TOO_LARGE");
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            if (in.readInt() != 0x57485334) throw new IOException("WIRE_VERSION");
+            if (in.readInt() != 0x57485335) throw new IOException("WIRE_VERSION");
             String source = in.readUTF(); long from = in.readLong(), until = in.readLong();
             int count = in.readInt();
             if (count < 0 || count > MAX_RECORDS) throw new IOException("RECORD_LIMIT");
@@ -67,8 +76,13 @@ public record SyncBatch(String source, long from, long until, List<SyncRecord> r
             int workoutCount=in.readInt();
             if(workoutCount<0 || workoutCount>128)throw new IOException("WORKOUT_LIMIT");
             List<WorkoutRecord> workouts=new ArrayList<>(workoutCount);
-            for(int i=0;i<workoutCount;i++)workouts.add(new WorkoutRecord(in.readLong(),in.readLong(),in.readInt(),in.readLong(),
-                    in.readLong(),in.readLong(),in.readInt(),in.readInt(),in.readInt(),in.readInt(),in.readUTF()));
+            for(int i=0;i<workoutCount;i++) {
+                long start=in.readLong(),end=in.readLong();int type=in.readInt();long duration=in.readLong(),distance=in.readLong(),calories=in.readLong();
+                int steps=in.readInt(),heart=in.readInt(),pace=in.readInt(),best=in.readInt();String zone=in.readUTF(),coordinate=in.readUTF();int n=in.readInt();
+                if(n<0||n>WorkoutTrack.MAX_POINTS)throw new IOException("GPS_POINT_LIMIT");List<WorkoutTrack.Point> points=new ArrayList<>(n);
+                for(int j=0;j<n;j++)points.add(new WorkoutTrack.Point(in.readLong(),in.readDouble(),in.readDouble()));
+                workouts.add(new WorkoutRecord(start,end,type,duration,distance,calories,steps,heart,pace,best,zone,new WorkoutTrack(coordinate,points)));
+            }
             int scaleCount=in.readInt(); if(scaleCount<0||scaleCount>512)throw new IOException("SCALE_LIMIT");
             List<ScaleRecord> scales=new ArrayList<>(scaleCount);
             for(int i=0;i<scaleCount;i++) {

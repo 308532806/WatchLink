@@ -23,7 +23,7 @@ public final class HealthSyncControl {
         catch (Exception absent) { result.accept("未安装目标应用"); return; }
         Binder callback = new Binder() {
             @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
-                if (code != 1 || Binder.getCallingUid() != uid || data.dataSize()>4096 || finished.get()) return false;
+                if (code != 1 || Binder.getCallingUid() != uid || data.dataSize()>65536 || finished.get()) return false;
                 String status = data.readString(); data.enforceNoDataAvail();
                 if (finished.compareAndSet(false, true)) main.post(() -> result.accept(status));
                 return true;

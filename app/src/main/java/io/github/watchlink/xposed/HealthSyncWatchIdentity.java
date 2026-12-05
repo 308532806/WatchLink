@@ -16,9 +16,10 @@ final class HealthSyncWatchIdentity implements AutoCloseable {
     private static final String ACTION=BuildConfig.APPLICATION_ID+".healthsync.WATCH_ID_V1";
     private final Context app;
     private final ClassLoader loader;
-    private final ScheduledThreadPoolExecutor worker=new ScheduledThreadPoolExecutor(1);
+    private final ScheduledThreadPoolExecutor worker=new ScheduledThreadPoolExecutor(1,r->{Thread t=new Thread(r,"WatchLink-watch-identity");t.setDaemon(true);return t;});
     private BroadcastReceiver receiver;
     private volatile boolean closed;
+    private HealthSymbolResolver.Symbols cachedSymbols;
     HealthSyncWatchIdentity(Context app,ClassLoader loader) { this.app=app; this.loader=loader;
         worker.setKeepAliveTime(15,TimeUnit.SECONDS); worker.allowCoreThreadTimeOut(true); }
     void install() {
@@ -42,7 +43,8 @@ final class HealthSyncWatchIdentity implements AutoCloseable {
     private String read() throws Exception {
         var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
         if(info.splitSourceDirs!=null) sources.addAll(List.of(info.splitSourceDirs));
-        var symbols=HealthSymbolResolver.resolve(null,new ApkSymbolCache(app,"health_sync"),sources.toArray(String[]::new));
+        var symbols=cachedSymbols;
+        if(symbols==null){symbols=HealthSymbolResolver.resolve(null,new ApkSymbolCache(app,"health_sync"),sources.toArray(String[]::new));cachedSymbols=symbols;}
         if(symbols==null) throw new IllegalStateException("WATCH_SYMBOLS_UNAVAILABLE");
         Class<?> api=Class.forName("com.huawei.health.devicemgr.api.DeviceMgrApi",false,loader);
         Class<?> proxy=Class.forName("com.huawei.haf.bundle.AppBundlePluginProxy",false,loader);

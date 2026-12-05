@@ -6,7 +6,7 @@ public class OHealthSymbolResolverTest {
     @Test public void optionalInstalledApkContractsResolveUniquely() throws Exception {
         String apk=System.getenv("WATCHLINK_OHEALTH_APK"); Assume.assumeTrue(apk!=null);
         var symbols=OHealthSymbolResolver.resolve(null,apk);
-        assertEquals(5,symbols.size());
+        assertTrue("Missing anchors: "+symbols.keySet(),symbols.keySet().containsAll(OHealthSymbolResolver.REQUIRED));
         assertTrue(symbols.containsKey("WristTemperatureCard"));
         assertTrue(symbols.containsKey("HrvRepository"));
     }

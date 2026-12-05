@@ -1,0 +1,65 @@
+package io.github.watchlink.xposed;
+
+import org.junit.*;import static org.junit.Assert.*;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
+import com.android.tools.smali.dexlib2.iface.reference.StringReference;
+import java.io.*;import java.nio.file.*;import java.nio.charset.StandardCharsets;import java.util.*;import java.util.zip.ZipFile;
+import io.github.watchlink.healthsync.*;
+
+/** Opt-in offline validation of actual APK strings and every affected compiled Room query. */
+public class HealthSyncContractsTest {
+ @Test public void nativeDeviceControllerAndItemContractsHaveUniqueShapes()throws Exception {
+  String apk=System.getenv("WATCHLINK_OHEALTH_APK");Assume.assumeTrue(apk!=null);
+  Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes=new HashMap<>();
+  try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
+   try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses())classes.put(c.getType(),c);}
+  }}
+  var controller=classes.get("Lcom/heytap/health/device/tab/controller/DeviceTabAdapterController;");assertNotNull(controller);
+  String info="Lcom/heytap/health/devicemanager/processor/bean/UserDeviceInfo;";
+  assertEquals(1,shape(controller,info,List.of()).size());assertEquals(1,shape(controller,"Z",List.of(info)).size());assertEquals(1,shape(controller,"V",List.of(info,"Ljava/lang/String;")).size());
+  long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(1,mutableStrings);assertEquals(1,sets);
+  var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
+  for(String name:symbols.get("DeviceItems").split(";")){var item=classes.get("L"+name.replace('.','/')+";");if((item.getAccessFlags()&1024)!=0)continue;
+   for(String arg:List.of("Ljava/lang/Object;","Landroid/view/View;")){Set<String> names=new HashSet<>();for(var c=item;c!=null;c=classes.get(c.getSuperclass()))for(var m:shape(c,"V",List.of(arg)))if((m.getAccessFlags()&1024)!=0)names.add(m.getName());assertEquals(name+" "+arg,1,names.size());}items++;
+  }assertTrue("Native adapter item coverage",items>30);
+  var preview=classes.get("L"+symbols.get("EcgPreview").replace('.','/')+";");long times=0;
+  for(var c=preview;c!=null;c=classes.get(c.getSuperclass()))for(var f:c.getFields())if(f.getType().equals("J")&&(f.getAccessFlags()&8)==0)times++;
+  assertEquals("ECG list timestamp contract",1,times);
+ }
+ private static List<com.android.tools.smali.dexlib2.iface.Method> shape(com.android.tools.smali.dexlib2.iface.ClassDef c,String result,List<String> args){var out=new ArrayList<com.android.tools.smali.dexlib2.iface.Method>();for(var m:c.getMethods())if((m.getAccessFlags()&8)==0&&m.getReturnType().equals(result)&&m.getParameterTypes().equals(args))out.add(m);return out;}
+ @Test public void huaweiReaderAndCodecAnchorsAreUnambiguous()throws Exception {
+  String apk=System.getenv("WATCHLINK_HUAWEI_APK");Assume.assumeTrue(apk!=null);
+  var cache=new ApkSymbolCache(new ClockSymbolResolverTest.MemoryPrefs());var symbols=HealthSymbolResolver.resolve(null,cache,apk);assertNotNull(symbols);assertTrue(symbols.completeSdk());
+  Set<String> sequenceReaders=new HashSet<>(),gzipReaders=new HashSet<>();boolean motionPath=false;
+  try(var zip=new ZipFile(apk)){assertNotNull(zip.getEntry("assets/dict_config.txt"));var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
+   try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses())for(var m:c.getMethods())if(m.getImplementation()!=null){
+    boolean sequence=false,gzip=false;for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r){
+     if(r.getReference() instanceof StringReference str){if(str.getString().contains("read sequence detail from file,name:"))sequence=true;if(c.getType().equals("Lcom/huawei/hwfoundationmodel/trackmodel/MotionPath;")&&str.getString().equals("tp=lbs"))motionPath=true;}
+     if(r.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.MethodReference call&&call.getDefiningClass().equals("Ljava/util/zip/GZIPInputStream;"))gzip=true;
+    }
+    if(sequence&&m.getReturnType().equals("Ljava/lang/String;")&&m.getParameterTypes().equals(List.of("Ljava/lang/String;")))sequenceReaders.add(c.getType()+"#"+m.getName());
+    if(gzip&&c.getType().equals("Lcom/huawei/hihealth/util/HiZipUtil;")&&m.getReturnType().equals("Ljava/lang/String;")&&m.getParameterTypes().equals(List.of("Ljava/lang/String;")))gzipReaders.add(m.getName());
+   }}
+  }}assertEquals(1,sequenceReaders.size());assertEquals(1,gzipReaders.size());assertTrue(motionPath);
+ }
+ @Test public void exportNativeSchemasAndAdaptedQueries()throws Exception {
+  String apk=System.getenv("WATCHLINK_OHEALTH_APK"),out=System.getenv("WATCHLINK_CONTRACT_OUTPUT");Assume.assumeTrue(apk!=null&&out!=null);
+  List<String> schema=List.of();Set<String> queries=new TreeSet<>();
+  try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
+   try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses()){
+    List<String> tables=new ArrayList<>();for(var m:c.getMethods())if(m.getImplementation()!=null)for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof StringReference str){String sql=str.getString();
+     if(sql.startsWith("CREATE TABLE IF NOT EXISTS `DB"))tables.add(sql);
+     if(sql.toLowerCase(Locale.ROOT).startsWith("select ")){String adapted=CloudPolicy.adaptSql(HrvQuery.adaptSql(sql,true,true));if(!adapted.equals(sql))queries.add(adapted);}
+    }if(tables.size()>schema.size())schema=tables;
+   }}
+  }}
+  assertTrue("Room schema missing",schema.size()>70);assertTrue("Upload queries missing",queries.size()>20);
+  var lines=new ArrayList<String>();for(String s:schema)lines.add("schema\t"+Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8)));for(String s:queries)lines.add("query\t"+Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8)));
+  for(var t:CloudPolicy.TABLES){lines.add("column\t"+t.name()+"\t"+t.time()+"\t"+t.source()+"\t"+t.updated());}
+  for(String table:List.of("DBPhysicalMentalStatus","DBPhysicalMentalStat","DBSportDataStat")){
+   String sql=CloudPolicy.adaptSql("SELECT * FROM "+table+" WHERE ssoid=? AND sync_status=0");lines.add("fixture\t"+Base64.getEncoder().encodeToString(sql.getBytes(StandardCharsets.UTF_8)));
+  }
+  Files.write(Path.of(out),lines,StandardCharsets.UTF_8);
+ }
+}
