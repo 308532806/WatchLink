@@ -7,7 +7,9 @@ internal enum class InterfaceStyle(val preferenceValue: String, val title: Strin
     ;
 
     companion object {
+        val Default = COUI
+
         fun fromPreference(value: String?): InterfaceStyle =
-            entries.firstOrNull { it.preferenceValue == value } ?: MIUIX
+            entries.firstOrNull { it.preferenceValue == value } ?: Default
     }
 }

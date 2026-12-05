@@ -95,7 +95,7 @@ internal data class AppUpdateUiState(
 )
 
 internal data class WatchLinkUiState(
-    val interfaceStyle: InterfaceStyle = InterfaceStyle.MIUIX,
+    val interfaceStyle: InterfaceStyle = InterfaceStyle.Default,
     val clockHost: ClockHostControl.Reply? = null,
     val calendarHost: CalendarHostControl.Reply? = null,
     val healthHost: HealthHostControl.Reply? = null,
@@ -2901,17 +2901,21 @@ private fun LazyListScope.purificationPage(
                     else -> "后台净化（未开启）"
                 },
                 summary = "后台仅保留核心连接进程，降低 CPU 与内存占用。修改开关后需停止华为运动健康生效（建议重启手机）。",
-                endActions = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (!allEnabled) {
-                            TextButton("全部开启", { onSwitches(HealthPurificationConfig.SWITCH_KEYS, true) }, enabled = canSave)
-                        }
-                        if (anyEnabled) {
-                            TextButton("全部关闭", { onSwitches(HealthPurificationConfig.SWITCH_KEYS, false) }, enabled = canSave)
-                        }
-                    }
-                },
             )
+            // Keep bulk actions out of BasicComponent's constrained trailing slot.
+            // Flow onto another line on narrow windows or with a large system font.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!allEnabled) {
+                    TextButton("全部开启", { onSwitches(HealthPurificationConfig.SWITCH_KEYS, true) }, enabled = canSave)
+                }
+                if (anyEnabled) {
+                    TextButton("全部关闭", { onSwitches(HealthPurificationConfig.SWITCH_KEYS, false) }, enabled = canSave)
+                }
+            }
             if (versionMismatch) {
                 HorizontalDivider()
                 BasicComponent(title = "版本提示", summary = "当前运动健康 $healthVersion 与实测基线 ${HealthPurificationConfig.VERIFIED_HEALTH_VERSION} 不同，将按接口逐项检查兼容")

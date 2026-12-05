@@ -15,13 +15,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.TextUnit
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // Keep feature pages independent of either library's types. Each branch uses the
 // actual library component and its defaults, including typography and interaction.
-private val LocalInterfaceStyle = staticCompositionLocalOf { InterfaceStyle.MIUIX }
+private val LocalInterfaceStyle = staticCompositionLocalOf { InterfaceStyle.Default }
 private val useCoui: Boolean
     @Composable get() = LocalInterfaceStyle.current == InterfaceStyle.COUI
 
@@ -167,10 +168,29 @@ internal fun TextField(
     singleLine: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
-    if (useCoui) io.github.suqi8.coui.kmp.basic.TextField(
-        value = value, onValueChange = onValueChange, modifier = modifier, label = label,
-        singleLine = singleLine, keyboardOptions = keyboardOptions,
-    ) else top.yukonga.miuix.kmp.basic.TextField(
+    if (useCoui) {
+        val numeric = keyboardOptions.keyboardType == KeyboardType.Number ||
+            keyboardOptions.keyboardType == KeyboardType.Decimal ||
+            keyboardOptions.keyboardType == KeyboardType.NumberPassword
+        if (numeric) {
+            // InputView provides COUI's filled input layout and editing affordances.
+            // Reuse the reference TopTips palette instead of drawing our own container.
+            io.github.suqi8.coui.kmp.basic.InputView(
+                value = value, onValueChange = onValueChange,
+                modifier = modifier,
+                colors = io.github.suqi8.coui.kmp.basic.InputViewDefaults.inputViewColors(
+                    cardColor = io.github.suqi8.coui.kmp.basic.TopTipsDefaults.topTipsColors().containerColor,
+                ),
+                label = label,
+                singleLine = singleLine, keyboardOptions = keyboardOptions,
+            )
+        } else {
+            io.github.suqi8.coui.kmp.basic.TextField(
+                value = value, onValueChange = onValueChange, modifier = modifier, label = label,
+                singleLine = singleLine, keyboardOptions = keyboardOptions,
+            )
+        }
+    } else top.yukonga.miuix.kmp.basic.TextField(
         value = value, onValueChange = onValueChange, modifier = modifier, label = label,
         singleLine = singleLine, keyboardOptions = keyboardOptions,
     )
