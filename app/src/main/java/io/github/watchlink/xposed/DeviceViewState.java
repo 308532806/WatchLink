@@ -10,6 +10,8 @@ final class DeviceViewState {
  private final List<Runnable> restores=new ArrayList<>();
  DeviceViewState(View root)throws ReflectiveOperationException{capture(root);}
  private void capture(View v)throws ReflectiveOperationException{
+  ViewGroup.LayoutParams layout=v.getLayoutParams();int width=layout==null?0:layout.width,height=layout==null?0:layout.height;
+  if(layout!=null)restores.add(()->{layout.width=width;layout.height=height;v.setLayoutParams(layout);});
   int visibility=v.getVisibility();boolean clickable=v.isClickable();CharSequence desc=v.getContentDescription();
   Field f=View.class.getDeclaredField("mListenerInfo");f.setAccessible(true);Object info=f.get(v);View.OnClickListener click=null;
   if(info!=null){Field c=info.getClass().getDeclaredField("mOnClickListener");c.setAccessible(true);click=(View.OnClickListener)c.get(info);}final View.OnClickListener original=click;

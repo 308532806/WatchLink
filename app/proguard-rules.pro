@@ -8,6 +8,9 @@
 -keepnames interface kotlin.jvm.functions.Function1 {
     public java.lang.Object invoke(java.lang.Object);
 }
+-keepnames interface kotlin.jvm.functions.Function2 {
+    public java.lang.Object invoke(java.lang.Object, java.lang.Object);
+}
 -keepnames interface androidx.compose.runtime.Composer
 -keepnames class kotlin.Unit {
     public static final kotlin.Unit INSTANCE;

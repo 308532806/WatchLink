@@ -30,6 +30,22 @@ public class HealthSyncContractsTest {
   assertEquals(1,shape(controller,info,List.of()).size());assertEquals(1,shape(controller,"Z",List.of(info)).size());assertEquals(1,shape(controller,"V",List.of(info,"Ljava/lang/String;")).size());
   long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(1,mutableStrings);assertEquals(1,sets);
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
+  var battery=classes.get("L"+symbols.get("DeviceBatteryRenderer").replace('.','/')+";");assertNotNull(battery);
+  assertEquals(1,shape(battery,"V",List.of(info,"I")).stream().filter(m->m.getName().equals("<init>")).count());
+  String[] content=symbols.get("DeviceBatteryContent").split("#");
+  var compose=classes.get("L"+content[0].replace('.','/')+";");
+  assertTrue(hasField(compose,content[1],"Landroidx/compose/runtime/MutableState;"));
+  assertTrue(hasField(compose,symbols.get("DeviceBatteryAttach").split("#")[1],"Z"));
+  assertMethod(classes,compose,"setContent");assertMethod(classes,compose,"disposeComposition");
+  var header=classes.get("Lcom/heytap/health/device/tab/itemview/wearable/DeviceInfoItem;");
+  Set<String> headerIds=new HashSet<>();boolean shellSize=false;
+  for(var m:header.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions()){
+   if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference f)headerIds.add(f.getName());
+   if(ins instanceof com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction n&&n.getNarrowLiteral()==Float.floatToIntBits(256f))shellSize=true;
+  }
+  assertTrue("Native header uses 256dp watch",shellSize);
+  assertTrue(headerIds.containsAll(Set.of("iv_device_battery","iv_device_tip_point","view_divider_connect","tv_device_tip_mode","tv_device_tip_battery","watch_view")));
+
   for(String name:symbols.get("DeviceItems").split(";")){var item=classes.get("L"+name.replace('.','/')+";");if((item.getAccessFlags()&1024)!=0)continue;
    for(String arg:List.of("Ljava/lang/Object;","Landroid/view/View;")){Set<String> names=new HashSet<>();for(var c=item;c!=null;c=classes.get(c.getSuperclass()))for(var m:shape(c,"V",List.of(arg)))if((m.getAccessFlags()&1024)!=0)names.add(m.getName());assertEquals(name+" "+arg,1,names.size());}items++;
   }assertTrue("Only the projected native item classes: "+symbols.get("DeviceItems"),items==OHealthSymbolResolver.DEVICE_TAGS.size());

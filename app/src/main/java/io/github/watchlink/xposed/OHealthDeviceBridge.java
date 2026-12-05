@@ -46,6 +46,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-native-device");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
     private volatile boolean closed,ready;
     private Class<?> controllerType,infoType;
+    private OHealthDeviceBattery nativeBattery;
     private Constructor<?> wrapper;
     private Method refresh,selected,itemHide,itemShow;
     private Field itemGroup;private Object synergyGroup,moreGroup;
@@ -65,6 +66,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
         for(String tag:OHealthSymbolResolver.DEVICE_TAGS){verified.add(Objects.requireNonNull(symbols.get("DeviceMenu:"+tag),tag));if(!tag.equals("DeviceInfoItem"))Objects.requireNonNull(symbols.get("DeviceIcon:"+tag),tag);}
         if(verified.size()!=OHealthSymbolResolver.DEVICE_TAGS.size())throw new IllegalStateException("DEVICE_MENU_CONTRACT");
         controllerType=Class.forName(CONTROLLER,false,loader);infoType=Class.forName(INFO,false,loader);
+        nativeBattery=new OHealthDeviceBattery(loader,symbols,infoType);
         String[] ref=Objects.requireNonNull(symbols.get("DeviceRefresh")).split("#");
         refresh=Arrays.stream(controllerType.getDeclaredMethods()).filter(m->m.getName().equals(ref[1])&&m.getParameterCount()==1&&m.getReturnType()==void.class).findFirst().orElseThrow();
         Class<?> event=refresh.getParameterTypes()[0];
@@ -203,12 +205,36 @@ final class OHealthDeviceBridge implements AutoCloseable {
     }
     private void paintHeader(View root,State state)throws Exception {
         Bundle value=state.snapshot.data;visible(root,"group_device_wearable",View.VISIBLE);visible(root,"watch_view",View.VISIBLE);
-        for(String id:List.of("third_device_img","ll_third_device_connect","tv_third_device_tip_mode","lottie_view","tv_state_error_tip","iv_device_tip_point","iv_device_tip_device_expand","view_divider_connect","iv_device_battery","tv_device_tip","tv_device_reconnect"))visible(root,id,View.GONE);
+        for(String id:List.of("third_device_img","ll_third_device_connect","tv_third_device_tip_mode","lottie_view","tv_state_error_tip","iv_device_tip_device_expand","tv_device_tip","tv_device_reconnect"))visible(root,id,View.GONE);
         text(root,"tv_device_tip_device_name",value.getString("name","华为手表"));
-        int battery=value.getInt("battery",-1);text(root,"tv_device_tip_battery",battery<0?"电量未知":battery+"%"+(value.getBoolean("charging")?" · 充电中":""));
-        long updated=app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).getLong("at",0);text(root,"tv_device_tip_mode",(value.getBoolean("connected")?"已连接":"已断开连接")+(updated>0?" · "+DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(updated).atZone(ZoneId.systemDefault()))+" 健康同步":""));
+        boolean connected=value.getBoolean("connected"),charging=value.getBoolean("charging");
+        int battery=value.getInt("battery",-1);boolean known=battery>=0&&battery<=100;
+        text(root,"tv_device_tip_mode",connected?"已连接":"已断开连接");
+        text(root,"tv_device_tip_battery",known?battery+"%":"电量未知");
+        visible(root,"view_divider_connect",View.VISIBLE);
+        View point=find(root,"iv_device_tip_point");
+        if(point instanceof ImageView iv){iv.setImageResource(app.getResources().getIdentifier(connected?"settings_device_state_connect":"settings_device_state_disconnect","drawable",app.getPackageName()));iv.setVisibility(View.VISIBLE);}
+        View batteryView=find(root,"iv_device_battery");
+        nativeBattery.paint(batteryView,state.info,battery,charging);
+        visible(root,"iv_device_battery",known?View.VISIBLE:View.GONE);
+        if(batteryView!=null)batteryView.setContentDescription(charging?"充电中":"电池电量");
         View name=find(root,"layout_device_tip_device_name");if(name!=null)name.setOnClickListener(v->actions(v.getContext(),state));
-        View watch=find(root,"watch_view");if(watch!=null){ImageView face=(ImageView)HostDatabase.call(watch,"getFaceView"),shell=(ImageView)HostDatabase.call(watch,"getShellView");if(state.snapshot.image!=null){shell.setVisibility(View.INVISIBLE);face.setVisibility(View.VISIBLE);face.setScaleType(ImageView.ScaleType.FIT_CENTER);if(paintedBitmaps.get(face)!=state.snapshot.image){face.setImageBitmap(state.snapshot.image);paintedBitmaps.put(face,state.snapshot.image);}}face.setContentDescription(value.getString("name","华为手表"));}
+        View watch=find(root,"watch_view");
+        if(watch!=null){
+            ImageView face=(ImageView)HostDatabase.call(watch,"getFaceView"),shell=(ImageView)HostDatabase.call(watch,"getShellView");
+            if(state.snapshot.image!=null){
+                // DeviceInfoItem's native bind uses a 256dp shell. The Huawei asset is a
+                // complete watch, so it belongs in that shell, not the smaller dial layer.
+                int height=Math.round(256*root.getResources().getDisplayMetrics().density);
+                int width=Math.round(height*(float)state.snapshot.image.getWidth()/state.snapshot.image.getHeight());
+                android.view.ViewGroup.LayoutParams size=shell.getLayoutParams();
+                if(size.width!=width||size.height!=height){size.width=width;size.height=height;shell.setLayoutParams(size);}
+                face.setVisibility(View.GONE);shell.setVisibility(View.VISIBLE);shell.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                if(paintedBitmaps.get(shell)!=state.snapshot.image){shell.setImageBitmap(state.snapshot.image);paintedBitmaps.put(shell,state.snapshot.image);}
+            }
+            if(state.snapshot.image==null){face.setVisibility(View.GONE);shell.setVisibility(View.INVISIBLE);}
+            shell.setContentDescription(value.getString("name","华为手表"));
+        }
     }
     private boolean hasAttachedHeader(Object controller){
         for(var entry:itemRoots.entrySet()){Object item=entry.getKey();View root=entry.getValue();
@@ -230,7 +256,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
     }catch(Exception ignored){}return null;}
     private void restoreItem(Object item)throws Exception {
         if(originalGroups.containsKey(item))itemGroup.set(item,originalGroups.remove(item));
-        View root=itemRoots.get(item);if(root==null)return;DeviceViewState state=originals.remove(root);if(state!=null){state.restore();paintedBitmaps.clear();}
+        View root=itemRoots.get(item);if(root==null)return;nativeBattery.restore(find(root,"iv_device_battery"));DeviceViewState state=originals.remove(root);if(state!=null){state.restore();paintedBitmaps.clear();}
     }
     private void paintMenu(View root,State state,String tag){
         text(root,"tv_prominent_vaule",DeviceMenuSummary.title(tag));
@@ -245,7 +271,11 @@ final class OHealthDeviceBridge implements AutoCloseable {
         if(SettingsPageRoute.accept(page)!=null)intent.putExtra(SettingsPageRoute.EXTRA,page);
         try{context.startActivity(intent,android.app.ActivityOptions.makeCustomAnimation(app.createPackageContext(BuildConfig.APPLICATION_ID,0),io.github.watchlink.R.anim.watchlink_enter,io.github.watchlink.R.anim.watchlink_behind).toBundle());}catch(android.content.pm.PackageManager.NameNotFoundException|ActivityNotFoundException|SecurityException e){failure("OPEN",e);}
     }
-    private void actions(Context context,State state){if(!valid(state))return;new AlertDialog.Builder(context).setTitle("手表管理").setItems(new String[]{"立即同步健康数据","打开华为运动健康","打开 WatchLink"},(d,n)->{if(!valid(state))return;if(n==0)HealthSyncWake.send(app);else if(n==1)openHuawei(context);else openWatchLink(context,null);}).show();}
+    private String deviceActionsTitle(){
+        long at=app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).getLong("at",0);
+        return "手表管理"+(at>0?" · 最近同步 "+DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())):"");
+    }
+    private void actions(Context context,State state){if(!valid(state))return;new AlertDialog.Builder(context).setTitle(deviceActionsTitle()).setItems(new String[]{"立即同步健康数据","打开华为运动健康","打开 WatchLink"},(d,n)->{if(!valid(state))return;if(n==0)HealthSyncWake.send(app);else if(n==1)openHuawei(context);else openWatchLink(context,null);}).show();}
     private void about(Context context,State state){
         Bundle b=state.snapshot.data;String status=app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).getString("status","");
         String first=status==null?"":status.split("\\n",2)[0];String summary=first.matches("同步窗口：完成 [0-9]+，内容未变 [0-9]+，未完成 [0-9]+")?first:"尚无同步结果摘要";
