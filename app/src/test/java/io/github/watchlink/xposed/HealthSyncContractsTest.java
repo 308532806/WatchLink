@@ -52,12 +52,13 @@ public class HealthSyncContractsTest {
   assertEquals("ECG list timestamp contract",1,times);
   var ecg=classes.get("Lcom/heytap/health/core/widget/charts/EcgLineChart;");assertNotNull(ecg);
   assertTrue(hasField(ecg,symbols.get("EcgPreviewBorder"),"Z"));
-  for(String method:List.of("setStyle","setGridLineColor","setAxisLineColor","setMiddleLineColor","setXAxisMinimum","setXAxisMaximum","setYAxisMinimum","setYAxisMaximum"))assertMethod(classes,ecg,method);
+  for(String method:List.of("setStyle","setIsFullBackgroundEnabled","setEcgGain","getViewPortHandler","setGridLineColor","setAxisLineColor","setMiddleLineColor","setXAxisMinimum","setXAxisMaximum","setYAxisMinimum","setYAxisMaximum"))assertMethod(classes,ecg,method);
   var wrist=classes.get("Lcom/heytap/health/wrist_temperature/view/WristTemperatureChart;");
-  for(String method:List.of("getRendererRightYAxis","setRendererRightYAxis","isDrawMarkersEnabled","isHighlightPerDragEnabled","isHighlightPerTapEnabled","getIfIntercept","getMarker","setMarker","getHighlighted","highlightValues","getExtraTopOffset","setExtraTopOffset","getOnTouchListener","setOnTouchListener","getOnChartGestureListener","setOnChartGestureListener","getTransformer","setOnChartValueSelectedListener","fitScreen"))assertMethod(classes,wrist,method);
+  for(String method:List.of("getRendererRightYAxis","setRendererRightYAxis","isDrawMarkersEnabled","isHighlightPerDragEnabled","isHighlightPerTapEnabled","getIfIntercept","getMarker","setMarker","getHighlighted","highlightValues","getExtraLeftOffset","getExtraTopOffset","getExtraRightOffset","getExtraBottomOffset","setExtraOffsets","getOnTouchListener","setOnTouchListener","getOnChartGestureListener","setOnChartGestureListener","getTransformer","setOnChartValueSelectedListener","fitScreen"))assertMethod(classes,wrist,method);
+  var xAxis=classes.get("Lcom/github/mikephil/charting/components/XAxis;");for(String method:List.of("isAvoidFirstLastClippingEnabled","setAvoidFirstLastClipping"))assertMethod(classes,xAxis,method);
   var animator=classes.get("Lcom/heytap/health/core/widget/charts/animator/CustomChartAnimator;");for(String method:List.of("getPhaseX","setPhaseX","getPhaseY","setPhaseY","makeChartVisible"))assertMethod(classes,animator,method);
   var axis=classes.get("Lcom/github/mikephil/charting/components/YAxis;");for(String method:List.of("getGranularity","isGranularityEnabled","getLabelCount","isForceLabelsEnabled","setLabelCount"))assertMethod(classes,axis,method);
-  var viewport=classes.get("Lcom/github/mikephil/charting/utils/ViewPortHandler;");for(String method:List.of("getContentRect","getMatrixTouch","refresh"))assertMethod(classes,viewport,method);
+  var viewport=classes.get("Lcom/github/mikephil/charting/utils/ViewPortHandler;");for(String method:List.of("getContentRect","getMatrixTouch","refresh","contentHeight"))assertMethod(classes,viewport,method);
   var layout=classes.get("Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;");assertNotNull(layout);
   for(String field:List.of("startToStart","endToEnd","topToTop","topToBottom"))assertTrue(field,hasField(layout,field,"I"));
   assertEquals(1,shape(layout,"V",List.of(layout.getType())).stream().filter(m->m.getName().equals("<init>")).count());

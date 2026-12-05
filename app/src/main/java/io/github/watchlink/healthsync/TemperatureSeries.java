@@ -8,6 +8,23 @@ public final class TemperatureSeries {
     public record Sample(long time,int value){}
     public record Stats(int count,int min,int max,double mean,Sample latest){}
     public record Day(LocalDate date,long time,Stats stats){}
+    public record AxisScale(float low,float high,int labelCount){}
+    public static AxisScale axisScale(float min,float max){
+        float a=Math.min(min,max),b=Math.max(min,max),rawSpan=b-a;
+        float step=rawSpan<=1.2f?0.5f:rawSpan<=2.6f?1.0f:2.0f;
+        float pad=step*0.4f;
+        float low=(float)(Math.floor((a-pad)/step)*step);
+        float high=(float)(Math.ceil((b+pad)/step)*step);
+        if(high-low<step*2f-0.001f){if((a-low)<=(high-b))low-=step;else high+=step;}
+        int steps=Math.round((high-low)/step);
+        while(steps>4){
+            step=step<1.0f?1.0f:step*2f;
+            low=(float)(Math.floor((a-0.2f)/step)*step);
+            high=(float)(Math.ceil((b+0.2f)/step)*step);
+            steps=Math.max(2,Math.round((high-low)/step));
+        }
+        return new AxisScale(low,high,Math.max(2,steps)+1);
+    }
     public static List<Sample> between(Collection<Sample> values,long from,long until){
         if(until<from)return List.of();
         return values.stream().filter(p->p.time()>=from&&p.time()<=until).sorted(Comparator.comparingLong(Sample::time)).collect(java.util.stream.Collectors.toList());

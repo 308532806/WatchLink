@@ -5,8 +5,13 @@
 # bundled Kotlin/Compose copies. R8 otherwise rewrites Class.forName strings to
 # our private obfuscated names, breaking only the minified native UI adapter.
 -keepnames class kotlin.Pair
--keepnames interface kotlin.jvm.functions.Function1
+-keepnames interface kotlin.jvm.functions.Function1 {
+    public java.lang.Object invoke(java.lang.Object);
+}
 -keepnames interface androidx.compose.runtime.Composer
+-keepnames class kotlin.Unit {
+    public static final kotlin.Unit INSTANCE;
+}
 
 # LSPosed loads this class from META-INF/xposed/java_init.list, outside the
 # application's call graph. Keep its name and framework callbacks unchanged;

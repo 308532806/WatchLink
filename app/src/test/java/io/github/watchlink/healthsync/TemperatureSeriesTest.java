@@ -21,4 +21,9 @@ public class TemperatureSeriesTest {
     @Test public void daylightSavingUsesCalendarDayNotFixed24Hours(){
         var days=TemperatureSeries.days(List.of(at("2026-03-08T06:30:00Z",3600),at("2026-03-09T03:30:00Z",3700)),ZoneId.of("America/New_York"));assertEquals(1,days.size());assertEquals(2,days.get(0).stats().count());assertEquals(Instant.parse("2026-03-08T16:30:00Z").toEpochMilli(),days.get(0).time());
     }
+    @Test public void axisScaleProducesCleanRoundHalfDegreeTicks(){
+        var skin=TemperatureSeries.axisScale(33.7f,33.7f);assertEquals(33.0f,skin.low(),0.001f);assertEquals(34.0f,skin.high(),0.001f);assertEquals(3,skin.labelCount());
+        var body=TemperatureSeries.axisScale(36.5f,37.3f);assertEquals(36.0f,body.low(),0.001f);assertEquals(37.5f,body.high(),0.001f);assertEquals(4,body.labelCount());
+        var wide=TemperatureSeries.axisScale(32.1f,36.8f);assertTrue(wide.labelCount()>=3&&wide.labelCount()<=5);assertEquals(0f,((wide.high()-wide.low())/(wide.labelCount()-1))%0.5f,0.001f);
+    }
 }

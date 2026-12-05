@@ -26,7 +26,7 @@ public final class HealthDeviceWire {
             }catch(RuntimeException malformed){return false;}
         }};
         Bundle extras=new Bundle();extras.putString("nonce",nonce);extras.putBinder("reply",reply);
-        app.sendBroadcast(new Intent(ACTION).setPackage(HealthSyncConfig.HUAWEI).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY).putExtras(extras),null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+        app.sendBroadcast(new Intent(ACTION).setPackage(HealthSyncConfig.HUAWEI).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY).putExtras(extras),null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         try{return pending.get(10,TimeUnit.SECONDS);}finally{pending.cancel(false);}
     }
     public static void reply(IBinder target,String nonce,Bundle value){Parcel p=Parcel.obtain();try{p.writeString(nonce);p.writeBundle(value);target.transact(1,p,null,IBinder.FLAG_ONEWAY);}catch(Exception ignored){}finally{p.recycle();}}

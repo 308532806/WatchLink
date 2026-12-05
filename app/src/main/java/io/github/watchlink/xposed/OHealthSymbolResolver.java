@@ -13,16 +13,16 @@ public final class OHealthSymbolResolver {
     public static final Set<String> DEVICE_TAGS=Set.of("DeviceInfoItem","MenuKeepAliveView","MenuWechatSettingView","MenuNotificationItem","MenuSportHealthView","MenuIWatchFluidItem","MenuClockView","MenuCalendarView","MenuSleepItem","MenuAboutItem","MenuMoreView");
     static Map<String,String> cached(android.content.Context app){
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
-        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v14",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v13",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
+        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v15",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v14",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v13",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
     }
     public static Map<String,String> resolve(android.content.Context app)throws Exception {
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v14",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v15",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
-        if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t))) return available(cached);
+        if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t)&&(t.equals("DeviceInfoItem")||cached.containsKey("DeviceIcon:"+t)))) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
         Map<String,Set<String>> icons=new HashMap<>();
         for(String tag:REQUIRED) candidates.put(tag,new HashSet<>());

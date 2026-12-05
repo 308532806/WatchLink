@@ -36,7 +36,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
     private final Map<View,Binding> bindings=new WeakHashMap<>();
     private final List<XposedInterface.HookHandle> handles=new ArrayList<>();
     private static final class Binding {
-        final String account;volatile boolean owned,cancelled;volatile int generation;FutureTask<Void> task;View.OnAttachStateChangeListener listener;View.OnLayoutChangeListener layout;
+        final String account;volatile boolean owned,cancelled;volatile int generation,heightPx;FutureTask<Void> task;View.OnAttachStateChangeListener listener;View.OnLayoutChangeListener layout;
         Binding(String account,boolean owned){this.account=account;this.owned=owned;}String account(){return account;}
     }
     private record PreviewKey(String account,String recordId,long timestamp,float span){}
@@ -101,7 +101,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
             @androidx.annotation.UiThread
             @Override public Object intercept(XposedInterface.Chain chain)throws Throwable {
             View view=(View)HostDatabase.call(chain.getArg(0),"getView",new Class<?>[]{int.class},id("view_health_ecg_home_item_chart"));
-            cancel(view);HostDatabase.call(view,"clear"); // Clear recycled waveforms before the stock early return.
+            cancel(view);call(view,"setNoDataText",String.class,"");HostDatabase.call(view,"clear"); // Clear recycled waveforms before the stock early return.
             Object result=chain.proceed();
             if(!enabled())return result;String uid=owner.account();if(uid==null||uid.isBlank())return result;
             long timestamp=timestamps.get(0).getLong(chain.getThisObject());Set<String> ids=new HashSet<>();
@@ -113,7 +113,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
                 public void onViewAttachedToWindow(View v){if(valid(v,binding)){binding.cancelled=false;request.run();}}
                 public void onViewDetachedFromWindow(View v){binding.generation++;binding.cancelled=true;if(binding.task!=null){binding.task.cancel(false);worker.remove(binding.task);}}
             };view.addOnAttachStateChangeListener(binding.listener);
-            binding.layout=(v,l,t,r,b,ol,ot,or,ob)->{if(io.github.watchlink.healthsync.EcgPreview.end((r-l)/v.getResources().getDisplayMetrics().density)!=io.github.watchlink.healthsync.EcgPreview.end((or-ol)/v.getResources().getDisplayMetrics().density))request.run();};
+            binding.layout=(v,l,t,r,b,ol,ot,or,ob)->{int h=b-t;boolean widthChanged=io.github.watchlink.healthsync.EcgPreview.end((r-l)/v.getResources().getDisplayMetrics().density)!=io.github.watchlink.healthsync.EcgPreview.end((or-ol)/v.getResources().getDisplayMetrics().density);boolean heightChanged=h>0&&h!=binding.heightPx;if(widthChanged||heightChanged)request.run();};
             view.addOnLayoutChangeListener(binding.layout);request.run();return result;
         }}));
     }
@@ -155,15 +155,26 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
         if(!valid(view,binding)||binding.cancelled)return;
         try{
             previewBorder.setBoolean(view,false);call(view,"setStyle",boolean.class,false);
+            call(view,"setIsFullBackgroundEnabled",boolean.class,true);
             call(view,"setDragEnabled",boolean.class,false);call(HostDatabase.call(view,"getXAxis"),"setDrawLabels",boolean.class,false);
             boolean dark=(view.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
-            String suffix=dark?"_night":"";
-            call(view,"setGridLineColor",int.class,color(view,"lib_core_charts_ecg_grid_line"+suffix));
-            int axis=color(view,"lib_core_charts_ecg_axis_middle_line"+suffix);call(view,"setAxisLineColor",int.class,axis);call(view,"setMiddleLineColor",int.class,axis);
-            call(HostDatabase.call(view,"getXAxis"),"setTextColor",int.class,color(view,"lib_core_charts_ecg_axis_text"+suffix));
+            call(view,"setGridLineColor",int.class,color(view,dark?"lib_core_charts_ecg_grid_line_night":"lib_chart_ecg_grid_line"));
+            int axis=color(view,dark?"lib_core_charts_ecg_axis_middle_line_night":"lib_chart_ecg_axis_middle_line");
+            call(view,"setAxisLineColor",int.class,axis);call(view,"setMiddleLineColor",int.class,axis);
+            call(HostDatabase.call(view,"getXAxis"),"setTextColor",int.class,color(view,dark?"lib_core_charts_ecg_axis_text_night":"lib_core_charts_ecg_axis_text"));
+            var dm=view.getResources().getDisplayMetrics();
+            float pxPerMm=(Float.isFinite(dm.ydpi)&&dm.ydpi>50f)?(dm.ydpi/25.4f):(dm.density*5.04f);
+            float contentHeight=0f;
+            try{Object vp=HostDatabase.call(view,"getViewPortHandler");if(vp!=null)contentHeight=((Number)HostDatabase.call(vp,"contentHeight")).floatValue();}catch(Exception ignored){}
+            if(contentHeight<=1f)contentHeight=view.getHeight();
+            if(view.getHeight()>0)binding.heightPx=view.getHeight();
+            float heightMm=contentHeight>1f?(contentHeight/pxPerMm):io.github.watchlink.healthsync.EcgPreview.DEFAULT_HEIGHT_MM;
+            var frame=io.github.watchlink.healthsync.EcgPreview.frame(window,heightMm);
+            call(view,"setEcgGain",float.class,frame.gain());
             call(view,"setXAxisMinimum",float.class,window.from());call(view,"setXAxisMaximum",float.class,window.until());
-            call(view,"setYAxisMinimum",float.class,-window.limit());call(view,"setYAxisMaximum",float.class,window.limit());
+            call(view,"setYAxisMinimum",float.class,frame.low());call(view,"setYAxisMaximum",float.class,frame.high());
             render(view,preview.entries());if(!preview.entries().isEmpty())HostDatabase.call(view,"fitScreen");
+            call(view,"setOnTouchListener",Class.forName("com.github.mikephil.charting.listener.ChartTouchListener",false,loader),(Object)null);
         }catch(Throwable e){failed(view,binding,e);}
     }
     private int color(View v,String name){int id=v.getResources().getIdentifier(name,"color",app.getPackageName());if(id==0)throw new IllegalStateException("ECG_THEME_CONTRACT");return v.getContext().getColor(id);}
@@ -202,7 +213,7 @@ final class OHealthEcgBridge implements AutoCloseable, Application.ActivityLifec
     }
     private void failed(View view,Binding binding,Throwable error) {
         if(!valid(view,binding))return;
-        try{HostDatabase.call(view,"clear");HostDatabase.call(HostDatabase.call(view,"getLiveData"),"postValue",new Class<?>[]{Object.class},Boolean.FALSE);}catch(Exception ignored){}
+        try{HostDatabase.call(view,"clear");if(pointsField!=null&&pointsField.getDeclaringClass().isInstance(view))HostDatabase.call(HostDatabase.call(view,"getLiveData"),"postValue",new Class<?>[]{Object.class},Boolean.FALSE);}catch(Exception ignored){}
         Throwable cause=error;while(cause.getCause()!=null)cause=cause.getCause();ProbeLog.info("HEALTH_SYNC_ECG_VIEW_FAILED error="+cause.getClass().getSimpleName());
     }
     private void decorate(Activity a,EcgRecord record) {

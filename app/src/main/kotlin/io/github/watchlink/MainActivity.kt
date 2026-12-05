@@ -20,28 +20,38 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WatchLinkController.attach(applicationContext)
+        // When opened directly into a sub-page from an external host (e.g. OPPO Health Device tab),
+        // forward straight to SubPageActivity and finish MainActivity so Back returns directly to
+        // the caller instead of dropping onto WatchLink's home menu.
+        val directTarget = if (savedInstanceState == null) consumeDirectRoute(intent) else null
+        if (directTarget != null) {
+            startActivity(SubPageActivity.intent(this, directTarget))
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            finish()
+            return
+        }
+        intent.removeExtra(SettingsPageRoute.EXTRA)
         setContent {
             WatchLinkHostScreen(
                 activity = this,
                 page = WatchLinkPage.HOME,
             )
         }
-        if (savedInstanceState == null) consumeRoute(intent)
-        else intent.removeExtra(SettingsPageRoute.EXTRA)
     }
 
-    private fun consumeRoute(incoming: Intent) {
+    private fun consumeDirectRoute(incoming: Intent): WatchLinkPage? {
         val target = runCatching { incoming.getStringExtra(SettingsPageRoute.EXTRA) }.getOrNull()
         incoming.removeExtra(SettingsPageRoute.EXTRA)
-        SettingsPageRoute.accept(target)?.let {
-            startActivity(SubPageActivity.intent(this, WatchLinkPage.valueOf(it)))
-        }
+        return SettingsPageRoute.accept(target)?.let { WatchLinkPage.valueOf(it) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        consumeRoute(intent)
+        consumeDirectRoute(intent)?.let {
+            startActivity(SubPageActivity.intent(this, it))
+        }
     }
 
     override fun onResume() {
