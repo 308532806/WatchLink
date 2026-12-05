@@ -574,7 +574,7 @@ internal fun WatchLinkScreen(
                                 }
                             }
                             WatchLinkPage.HOME -> homePage(state, onOpenPage)
-                            WatchLinkPage.HEALTH_SYNC -> healthSyncPage(state, onHotReload, onRefresh)
+                            WatchLinkPage.HEALTH_SYNC -> healthSyncPage(state, onRefresh)
                             WatchLinkPage.REMINDERS -> remindersPage(
                                 state = state,
                                 onEnable = onEnable,
@@ -701,60 +701,6 @@ private fun LazyListScope.homePage(
                 entries.forEachIndexed { index, (page, summary) ->
                     if (index > 0) HorizontalDivider()
                     Menu(page.title, summary) { openPage(page) }
-                }
-            }
-        }
-    }
-}
-
-private fun LazyListScope.healthSyncPage(state: WatchLinkUiState, onHotReload: (Boolean) -> Unit, onRefresh: () -> Unit) {
-    runtimeOverview(state, onHotReload, onRefresh)
-    item("health-sync-controls") {
-        val context = LocalContext.current
-        var status by remember { mutableStateOf("只读检查不会修改健康记录") }
-        var working by remember { mutableStateOf(false) }
-        var saving by remember { mutableStateOf(false) }
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(title = "华为运动健康 → OPPO 健康", summary = status)
-            BasicComponent(title = "健康指标近七天 · 运动、体重秤与心电近 90 天", summary = "腕温回溯一年。打开 OPPO 健康或华为数据更新时同步，并每 15 分钟补查。功能默认关闭；允许上传 OPPO 云默认开启。")
-            Menu("申请 OPPO 健康作用域", "需在 LSPosed 中允许并重新打开 OPPO 健康") {
-                ModuleScope.requestHealthSync(context)
-                status = "作用域请求已提交，请查看 LSPosed 授权提示"
-            }
-            Menu("查看框架状态", "检查作用域申请是否成功") {
-                val scope = ModuleScope.inspect()
-                status = "框架连接：${scope.frameworkConnected()}；申请结果：${scope.requestResult()}"
-            }
-            for ((pkg, title) in listOf("com.huawei.health" to "检查华为数据接口", "com.heytap.health" to "检查 OPPO 数据接口")) {
-                BasicComponent(title = title, endActions = {
-                    TextButton("只读检查", {
-                        working = true; status = "正在检查…"
-                        io.github.watchlink.healthsync.HealthSyncControl.request(context, pkg, "probe") {
-                            status = it; working = false
-                        }
-                    }, enabled = !working && !saving)
-                })
-            }
-            val syncKeys = io.github.watchlink.healthsync.HealthSyncConfig.KEYS
-            val titles = listOf("开启健康同步", "每日活动", "心率", "血氧", "压力", "睡眠分期与夜间生理统计", "运动记录（近 90 天）", "HRV（RMSSD）", "体重秤与身体成分（近 90 天）", "温度（皮肤温度与体温）", "ECG 心电记录（近 90 天）", "OPPO 设备页展示华为手表", "允许上传 OPPO 云")
-            for ((index, key) in syncKeys.withIndex()) {
-                var checked by remember(key, state.scope?.settings()) { mutableStateOf(state.scope?.settings()?.toggle(key) ?: (key == io.github.watchlink.healthsync.HealthSyncConfig.CLOUD)) }
-                SwitchRow(titles[index], when (key) { io.github.watchlink.healthsync.HealthSyncConfig.WRIST -> "同一原生入口查看皮肤温度及华为分析的体温；体温保存在 OPPO 本地，不上传为腕温"; io.github.watchlink.healthsync.HealthSyncConfig.DEVICE -> "使用 OPPO 原生设备页显示手表；设备设置由华为运动健康管理"; io.github.watchlink.healthsync.HealthSyncConfig.CLOUD -> "关闭后导入记录及涉及日期的合并统计仅保留本地；重新开启后这些记录仍不上传，已上传内容不撤回"; io.github.watchlink.healthsync.HealthSyncConfig.ENABLED -> "停用后停止后续导入，已导入记录保留"; else -> "仅在总开关开启时同步" }, checked, !saving && (!working || (index == 0 && checked))) { value ->
-                    saving = true
-                    ModuleScope.writeHealthSyncSwitch(key, value) { ok ->
-                        if (ok) { checked = value; onRefresh() }
-                        status = if (ok) "设置已保存" else "保存失败，请检查框架连接"
-                        saving = false
-                    }
-                }
-            }
-            for ((command, title) in listOf("single" to "同步一条最新心率", "sync" to "立即同步", "status" to "查看上次结果")) {
-                Menu(title, "先启用对应数据类型并打开两款健康应用") {
-                    if (working || saving) return@Menu
-                    working = true; status = "正在处理…"
-                    io.github.watchlink.healthsync.HealthSyncControl.request(context, "com.heytap.health", command) {
-                        status = it; working = false
-                    }
                 }
             }
         }
@@ -2470,7 +2416,7 @@ private fun UpdateCheckSection(
 }
 
 @Composable
-private fun ExpandableSection(
+internal fun ExpandableSection(
     visible: Boolean,
     content: @Composable () -> Unit,
 ) {
@@ -2500,7 +2446,7 @@ private fun ExpandableSection(
 }
 
 @Composable
-private fun SwitchRow(
+internal fun SwitchRow(
     title: String,
     summary: String,
     checked: Boolean,
@@ -2882,7 +2828,7 @@ private fun deliverySummarySimple(status: String, subject: String): String = whe
 }
 
 @Composable
-private fun Menu(title: String, summary: String? = null, action: () -> Unit) {
+internal fun Menu(title: String, summary: String? = null, action: () -> Unit) {
     BasicComponent(
         title = title,
         summary = summary,
@@ -2894,7 +2840,7 @@ private fun Menu(title: String, summary: String? = null, action: () -> Unit) {
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+internal fun SectionTitle(text: String) {
     SmallTitle(text, Modifier.semantics { heading() }, insideMargin = PaddingValues(horizontal = 12.dp))
 }
 

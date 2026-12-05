@@ -1,0 +1,416 @@
+package io.github.watchlink.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.watchlink.healthsync.HealthSyncConfig
+import io.github.watchlink.healthsync.HealthSyncControl
+import io.github.watchlink.setup.ModuleScope
+
+private data class SyncOptionSpec(
+    val key: String,
+    val title: String,
+    val summary: String,
+)
+
+private val dailySyncOptions = listOf(
+    SyncOptionSpec(HealthSyncConfig.ACTIVITY, "每日活动", "步数、热量与活动时长"),
+    SyncOptionSpec(HealthSyncConfig.HEART, "心率", "连续心率与静息心率"),
+    SyncOptionSpec(HealthSyncConfig.OXYGEN, "血氧", "单次与连续血氧饱和度"),
+    SyncOptionSpec(HealthSyncConfig.STRESS, "压力", "全天压力评估记录"),
+    SyncOptionSpec(HealthSyncConfig.SLEEP, "睡眠", "睡眠分期与夜间呼吸率"),
+    SyncOptionSpec(HealthSyncConfig.HRV, "HRV", "心率变异性（RMSSD）"),
+)
+
+private val specialtySyncOptions = listOf(
+    SyncOptionSpec(HealthSyncConfig.WORKOUT, "运动记录", "近 90 天锻炼数据、心率与轨迹"),
+    SyncOptionSpec(HealthSyncConfig.SCALE, "体重与体脂", "近 90 天体重秤与身体成分"),
+    SyncOptionSpec(HealthSyncConfig.WRIST, "皮肤温度与体温", "近 1 年腕温趋势与本地体温页面"),
+    SyncOptionSpec(HealthSyncConfig.ECG, "心电图（ECG）", "近 90 天原始波形与华为心律结论"),
+)
+
+internal val allHealthSyncMetricKeys: List<String> = (dailySyncOptions + specialtySyncOptions).map { it.key }
+
+internal fun LazyListScope.healthSyncPage(
+    state: WatchLinkUiState,
+    onRefresh: () -> Unit,
+) {
+    item("health-sync-body") {
+        HealthSyncContent(state = state, onRefresh = onRefresh)
+    }
+}
+
+@Composable
+private fun HealthSyncContent(
+    state: WatchLinkUiState,
+    onRefresh: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = state.scope
+    val settings = scope?.settings()
+    val ohealthInstalled = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(HealthSyncConfig.OHEALTH, 0); true }
+            .getOrDefault(false)
+    }
+    val remoteReady = scope?.remotePrefsSupported() == true
+    val ohealthGranted = scope?.ohealthGranted() == true
+
+    var overrides by remember(settings) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    fun checked(key: String): Boolean =
+        overrides[key] ?: settings?.toggle(key) ?: (key == HealthSyncConfig.CLOUD)
+
+    val masterEnabled = checked(HealthSyncConfig.ENABLED)
+    val deviceEnabled = checked(HealthSyncConfig.DEVICE)
+    val cloudEnabled = checked(HealthSyncConfig.CLOUD)
+    val enabledMetricCount = allHealthSyncMetricKeys.count { checked(it) }
+
+    val needsScope = (masterEnabled || deviceEnabled) && ohealthInstalled &&
+        scope?.frameworkConnected() == true && !ohealthGranted
+
+    var saving by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    var saveNotice by remember { mutableStateOf<String?>(null) }
+
+    var lastSyncRaw by remember { mutableStateOf<String?>(null) }
+    var showSyncDetail by remember { mutableStateOf(false) }
+
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var probingHuawei by remember { mutableStateOf(false) }
+    var probingOHealth by remember { mutableStateOf(false) }
+    var readingStatus by remember { mutableStateOf(false) }
+    var huaweiProbeText by remember { mutableStateOf<String?>(null) }
+    var ohealthProbeText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(masterEnabled, ohealthInstalled, ohealthGranted) {
+        if (masterEnabled && ohealthInstalled && !needsScope && lastSyncRaw == null) {
+            HealthSyncControl.request(context, HealthSyncConfig.OHEALTH, "status") { reply ->
+                if (!reply.startsWith("宿主未响应") && !reply.startsWith("未安装")) {
+                    lastSyncRaw = reply
+                }
+            }
+        }
+    }
+
+    fun saveToggle(key: String, value: Boolean) {
+        if (saving) return
+        saving = true
+        saveNotice = null
+        ModuleScope.writeHealthSyncSwitch(key, value) { ok ->
+            if (ok) {
+                overrides = overrides + (key to value)
+                onRefresh()
+            } else {
+                saveNotice = "保存失败，请检查 LSPosed 框架连接"
+            }
+            saving = false
+        }
+    }
+
+    fun enableAllMetrics() {
+        if (saving) return
+        saving = true
+        saveNotice = null
+        ModuleScope.writeHealthSyncSwitches(allHealthSyncMetricKeys, true) { ok ->
+            if (ok) {
+                overrides = overrides + allHealthSyncMetricKeys.associateWith { true }
+                onRefresh()
+            } else {
+                saveNotice = "保存失败，请检查 LSPosed 框架连接"
+            }
+            saving = false
+        }
+    }
+
+    fun triggerSyncNow() {
+        if (syncing || saving) return
+        syncing = true
+        saveNotice = null
+        HealthSyncControl.request(context, HealthSyncConfig.OHEALTH, "sync") { reply ->
+            lastSyncRaw = reply
+            syncing = false
+        }
+    }
+
+    val canEdit = remoteReady && !saving && !syncing
+    val canToggleMaster = ohealthInstalled && remoteReady && !saving && (!syncing || masterEnabled)
+
+    val masterSummary = when {
+        !ohealthInstalled -> "未检测到 OPPO 健康"
+        !remoteReady -> "请先在 LSPosed 启用模块并勾选宿主"
+        masterEnabled && needsScope -> "需授权「OPPO 健康」作用域"
+        masterEnabled -> "打开 OPPO 健康或数据更新时自动同步，每 15 分钟补查"
+        enabledMetricCount > 0 -> "已选 $enabledMetricCount 项内容，开启后自动同步"
+        else -> "将华为运动健康数据同步至 OPPO 健康"
+    }
+
+    val (syncHeadline, syncDetail) = parseSyncStatus(lastSyncRaw)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Master switch, conditional scope authorization, and primary manual sync action
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "开启健康数据同步",
+                summary = masterSummary,
+                checked = masterEnabled,
+                enabled = canToggleMaster,
+                onCheckedChange = { saveToggle(HealthSyncConfig.ENABLED, it) },
+            )
+            ExpandableSection(visible = saveNotice != null) {
+                saveNotice?.let { err ->
+                    HorizontalDivider()
+                    Text(
+                        text = err,
+                        fontSize = 12.sp,
+                        color = InterfaceColors.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            ExpandableSection(visible = needsScope) {
+                HorizontalDivider()
+                if (scope?.requestPending() == true) {
+                    BasicComponent(
+                        title = "等待 LSPosed 授权",
+                        summary = "请在弹窗中同意「OPPO 健康」",
+                    )
+                } else {
+                    Menu(
+                        title = "申请 OPPO 健康作用域",
+                        summary = "授权并重启 OPPO 健康后生效",
+                    ) {
+                        ModuleScope.requestHealthSync(context)
+                    }
+                }
+            }
+            ExpandableSection(visible = masterEnabled && ohealthInstalled && !needsScope) {
+                HorizontalDivider()
+                val actionSummary = when {
+                    syncing -> "正在同步，请保持两端健康应用在后台运行…"
+                    enabledMetricCount == 0 -> "尚未开启同步内容，点击右侧一键全选"
+                    syncHeadline != null -> if (syncDetail != null) {
+                        "$syncHeadline · 点击${if (showSyncDetail) "收起" else "展开"}详情"
+                    } else {
+                        syncHeadline
+                    }
+                    else -> "手动将最新数据同步至 OPPO 健康"
+                }
+                BasicComponent(
+                    title = "立即同步",
+                    summary = actionSummary,
+                    onClick = if (syncDetail != null) {
+                        { showSyncDetail = !showSyncDetail }
+                    } else null,
+                    endActions = {
+                        if (enabledMetricCount == 0) {
+                            TextButton(
+                                text = "一键全选",
+                                onClick = ::enableAllMetrics,
+                                enabled = canEdit,
+                            )
+                        } else {
+                            TextButton(
+                                text = if (syncing) "同步中…" else "同步",
+                                onClick = ::triggerSyncNow,
+                                enabled = !syncing && !saving,
+                            )
+                        }
+                    },
+                )
+                ExpandableSection(visible = showSyncDetail && !syncDetail.isNullOrBlank()) {
+                    syncDetail?.let { detail ->
+                        Text(
+                            text = detail,
+                            fontSize = 12.sp,
+                            color = InterfaceColors.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Daily health metrics (7-day sync window)
+        SectionTitle("日常健康 · 近 7 天")
+        Card(Modifier.fillMaxWidth()) {
+            dailySyncOptions.forEachIndexed { index, option ->
+                if (index > 0) HorizontalDivider()
+                SwitchRow(
+                    title = option.title,
+                    summary = option.summary,
+                    checked = checked(option.key),
+                    enabled = ohealthInstalled && canEdit,
+                    onCheckedChange = { saveToggle(option.key, it) },
+                )
+            }
+        }
+
+        // 3. Workouts & specialized metrics (90-day / 1-year windows)
+        SectionTitle("运动与专项")
+        Card(Modifier.fillMaxWidth()) {
+            specialtySyncOptions.forEachIndexed { index, option ->
+                if (index > 0) HorizontalDivider()
+                SwitchRow(
+                    title = option.title,
+                    summary = option.summary,
+                    checked = checked(option.key),
+                    enabled = ohealthInstalled && canEdit,
+                    onCheckedChange = { saveToggle(option.key, it) },
+                )
+            }
+        }
+
+        // 4. OPPO Health integration & cloud behavior
+        SectionTitle("OPPO 健康集成")
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "设备页显示华为手表",
+                summary = "在 OPPO 健康设备页展示手表外观、电量与快捷入口",
+                checked = deviceEnabled,
+                enabled = ohealthInstalled && canEdit,
+                onCheckedChange = { saveToggle(HealthSyncConfig.DEVICE, it) },
+            )
+            HorizontalDivider()
+            SwitchRow(
+                title = "允许上传 OPPO 云",
+                summary = "关闭后同步记录仅保存在本机，已上传内容不受影响",
+                checked = cloudEnabled,
+                enabled = ohealthInstalled && canEdit,
+                onCheckedChange = { saveToggle(HealthSyncConfig.CLOUD, it) },
+            )
+        }
+
+        // 5. Collapsible troubleshooting & interface checks
+        SectionTitle("排障工具")
+        Card(Modifier.fillMaxWidth()) {
+            BasicComponent(
+                title = "接口检查与作用域",
+                summary = "同步异常时检查两端应用接口或刷新状态",
+                onClick = { showDiagnostics = !showDiagnostics },
+                endActions = {
+                    Text(
+                        text = if (showDiagnostics) "收起" else "展开",
+                        fontSize = 13.sp,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                    )
+                },
+            )
+            ExpandableSection(visible = showDiagnostics) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "检查华为运动健康接口",
+                    summary = huaweiProbeText ?: "检测华为运动健康数据读取状态",
+                    endActions = {
+                        TextButton(
+                            text = if (probingHuawei) "检查中…" else "检查",
+                            enabled = !probingHuawei && !syncing,
+                            onClick = {
+                                probingHuawei = true
+                                huaweiProbeText = "正在检查…"
+                                HealthSyncControl.request(context, HealthSyncConfig.HUAWEI, "probe") { reply ->
+                                    huaweiProbeText = reply
+                                    probingHuawei = false
+                                }
+                            },
+                        )
+                    },
+                )
+                HorizontalDivider()
+                BasicComponent(
+                    title = "检查 OPPO 健康接口",
+                    summary = ohealthProbeText ?: "检测 OPPO 健康数据库与账号状态",
+                    endActions = {
+                        TextButton(
+                            text = if (probingOHealth) "检查中…" else "检查",
+                            enabled = ohealthInstalled && !probingOHealth && !syncing,
+                            onClick = {
+                                probingOHealth = true
+                                ohealthProbeText = "正在检查…"
+                                HealthSyncControl.request(context, HealthSyncConfig.OHEALTH, "probe") { reply ->
+                                    ohealthProbeText = reply
+                                    probingOHealth = false
+                                }
+                            },
+                        )
+                    },
+                )
+                HorizontalDivider()
+                BasicComponent(
+                    title = "查看最近同步结果",
+                    summary = syncHeadline ?: "读取 OPPO 健康保存的上次同步摘要",
+                    endActions = {
+                        TextButton(
+                            text = if (readingStatus) "读取中…" else "读取",
+                            enabled = ohealthInstalled && !readingStatus && !syncing,
+                            onClick = {
+                                readingStatus = true
+                                HealthSyncControl.request(context, HealthSyncConfig.OHEALTH, "status") { reply ->
+                                    lastSyncRaw = reply
+                                    readingStatus = false
+                                }
+                            },
+                        )
+                    },
+                )
+                ExpandableSection(visible = !syncDetail.isNullOrBlank()) {
+                    syncDetail?.let { detail ->
+                        Text(
+                            text = detail,
+                            fontSize = 12.sp,
+                            color = InterfaceColors.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        )
+                    }
+                }
+                HorizontalDivider()
+                Menu(
+                    title = "申请 OPPO 健康作用域",
+                    summary = when {
+                        scope?.requestPending() == true -> "等待 LSPosed 授权…"
+                        ohealthGranted -> "已授权，若异常可重新申请或重启 OPPO 健康"
+                        else -> "向 LSPosed 申请「OPPO 健康」作用域"
+                    },
+                ) {
+                    if (scope?.requestPending() != true) {
+                        ModuleScope.requestHealthSync(context)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun parseSyncStatus(raw: String?): Pair<String?, String?> {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null to null
+    val parts = trimmed.split('\n', limit = 2)
+    val first = parts[0].trim()
+    val rest = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    val match = Regex("^同步窗口：完成 (\\d+)，内容未变 (\\d+)，未完成 (\\d+)$").matchEntire(first)
+    val headline = if (match != null) {
+        val changed = match.groupValues[1].toInt()
+        val unchanged = match.groupValues[2].toInt()
+        val failed = match.groupValues[3].toInt()
+        buildString {
+            append("最近同步：完成 ").append(changed).append("，未变 ").append(unchanged)
+            if (failed > 0) append("，未完成 ").append(failed)
+        }
+    } else {
+        first
+    }
+    return headline to rest
+}

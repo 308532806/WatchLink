@@ -66,7 +66,33 @@ public final class ModuleScope {
                        boolean requestPending, String requestResult,
                        boolean remotePrefsSupported,
                        boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
-                       SettingsSnapshot settings) {
+                       SettingsSnapshot settings,
+                       boolean ohealthGranted) {
+        public View(boolean frameworkConnected,
+                    String frameworkName,
+                    String frameworkVersion,
+                    int frameworkApiVersion,
+                    boolean clockGranted, boolean healthGranted, boolean calendarGranted,
+                    boolean wirelessGranted, boolean umsGranted,
+                    boolean clockActive, boolean healthActive, boolean calendarActive,
+                    boolean wirelessActive, boolean umsActive,
+                    TargetRuntime clockRuntime, TargetRuntime healthRuntime,
+                    TargetRuntime calendarRuntime, TargetRuntime wirelessRuntime,
+                    TargetRuntime umsRuntime, TargetRuntime daemonRuntime,
+                    boolean checking,
+                    boolean requestPending, String requestResult,
+                    boolean remotePrefsSupported,
+                    boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
+                    SettingsSnapshot settings) {
+            this(frameworkConnected, frameworkName, frameworkVersion, frameworkApiVersion,
+                    clockGranted, healthGranted, calendarGranted, wirelessGranted, umsGranted,
+                    clockActive, healthActive, calendarActive, wirelessActive, umsActive,
+                    clockRuntime, healthRuntime, calendarRuntime, wirelessRuntime,
+                    umsRuntime, daemonRuntime, checking, requestPending, requestResult,
+                    remotePrefsSupported, myDevicesGranted, myDevicesActive, myDevicesRuntime,
+                    settings, false);
+        }
+
         public View(boolean frameworkConnected, String frameworkName, String frameworkVersion,
                     int frameworkApiVersion, boolean clockGranted, boolean healthGranted, boolean calendarGranted,
                     boolean clockActive, boolean healthActive, boolean calendarActive,
@@ -79,7 +105,7 @@ public final class ModuleScope {
                     clockRuntime, healthRuntime, calendarRuntime, TargetRuntime.ABSENT,
                     TargetRuntime.ABSENT, TargetRuntime.ABSENT, checking, requestPending, requestResult,
                     remotePrefsSupported, false, false, TargetRuntime.ABSENT,
-                    initialSettings(remoteEnabled, remoteCalendarEnabled));
+                    initialSettings(remoteEnabled, remoteCalendarEnabled), false);
         }
 
         private static SettingsSnapshot initialSettings(Boolean enabled, Boolean calendar) {
@@ -283,6 +309,40 @@ public final class ModuleScope {
     public static void writeHealthSyncSwitch(String key, boolean enabled, Consumer<Boolean> callback) {
         if (!io.github.watchlink.healthsync.HealthSyncConfig.KEYS.contains(key)) throw new IllegalArgumentException("Unknown sync switch");
         writeRemoteBoolean(key, enabled, callback);
+    }
+
+    public static void writeHealthSyncSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
+        if (keys == null || keys.isEmpty()) throw new IllegalArgumentException("Empty sync switches");
+        List<String> copy = List.copyOf(keys);
+        for (String key : copy) {
+            if (!io.github.watchlink.healthsync.HealthSyncConfig.KEYS.contains(key))
+                throw new IllegalArgumentException("Unknown sync switch");
+        }
+        worker.execute(() -> {
+            listen();
+            boolean written = false;
+            XposedService service = framework;
+            if (service != null && supportsRemote(service)) {
+                try {
+                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    for (String key : copy) editor.putBoolean(key, enabled);
+                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
+                    if (written) {
+                        remotePrefsSupported = true;
+                        Map<String, Object> changes = new HashMap<>();
+                        for (String key : copy) changes.put(key, enabled);
+                        remoteSettings = remoteSettings.withValues(changes);
+                        ProbeLog.info("REMOTE_PREFS_SAVED");
+                        publish();
+                    }
+                } catch (RuntimeException error) {
+                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
+                }
+            }
+            boolean ok = written;
+            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
+        });
     }
 
     static List<String> missingFrom(List<String> granted) {
@@ -999,7 +1059,8 @@ public final class ModuleScope {
                 !awaiting.isEmpty(), result,
                 remotePrefsSupported,
                 grants != null && grants.contains(TargetProfile.MY_DEVICES.packageName),
-                myDevicesActive, myDevicesRuntime, remoteSettings);
+                myDevicesActive, myDevicesRuntime, remoteSettings,
+                grants != null && grants.contains(io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH));
     }
 
     private ModuleScope() {}
