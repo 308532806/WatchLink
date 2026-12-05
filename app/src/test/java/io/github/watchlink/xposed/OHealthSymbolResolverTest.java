@@ -10,5 +10,7 @@ public class OHealthSymbolResolverTest {
         for(String tag:OHealthSymbolResolver.DEVICE_TAGS){assertNotNull(tag,symbols.get("DeviceMenu:"+tag));System.out.println(tag+"="+symbols.get("DeviceMenu:"+tag));}
         assertTrue(symbols.containsKey("WristTemperatureCard"));
         assertTrue(symbols.containsKey("HrvRepository"));
+        for(String key:java.util.List.of("HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses"))assertNotNull(key,symbols.get(key));
+        assertTrue(symbols.get("HomeCardClasses").split(";").length>=10);
     }
 }

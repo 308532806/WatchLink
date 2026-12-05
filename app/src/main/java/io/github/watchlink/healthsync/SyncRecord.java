@@ -18,7 +18,7 @@ public record SyncRecord(int kind, long start, long end, long value, long distan
                     &&(mode==0||mode==1)&&start%60000==0&&end-start==60000;
             case ACTIVITY -> value >= 0 && value <= 200000 && distance >= 0 && distance <= 1000000
                     && calories >= 0 && calories <= 100000000;
-            case HEART -> value > 0 && value <= 250 && (mode == 0 || mode == 3 || mode == 6);
+            case HEART -> value > 0 && value <= 250 && (mode == 0 || mode == 1 || mode == 3 || mode == 4 || mode == 5 || mode == 6);
             case OXYGEN -> value > 0 && value <= 100 && (mode == 10 || mode == 3);
             case STRESS -> value > 0 && value <= 100 && (mode == 0 || mode == 1);
             case SLEEP -> value >= 2 && value <= 6;

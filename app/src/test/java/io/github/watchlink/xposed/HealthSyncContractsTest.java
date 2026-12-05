@@ -30,6 +30,24 @@ public class HealthSyncContractsTest {
   assertEquals(1,shape(controller,info,List.of()).size());assertEquals(1,shape(controller,"Z",List.of(info)).size());assertEquals(1,shape(controller,"V",List.of(info,"Ljava/lang/String;")).size());
   long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(1,mutableStrings);assertEquals(1,sets);
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
+  var base=classes.get("L"+symbols.get("HomeBaseCard").replace('.','/')+";");assertNotNull(base);
+  var bind=shape(base,"V",List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;"));
+  assertEquals(1,bind.size());assertEquals(symbols.get("HomeBaseCardBind"),bind.get(0).getName());
+  var refresh=shape(base,"V",List.of()).stream().filter(m->(m.getAccessFlags()&(1|1024))==(1|1024)).toList();
+  assertEquals(1,refresh.size());assertEquals(symbols.get("HomeBaseCardRefresh"),refresh.get(0).getName());
+  int activityFields=0;for(var f:base.getFields())if((f.getAccessFlags()&8)==0&&f.getType().equals("Landroidx/fragment/app/FragmentActivity;"))activityFields++;
+  assertTrue(activityFields>0);
+  for(String key:List.of("WristTemperatureCard","HRVCard"))assertEquals(base.getType(),classes.get("L"+symbols.get(key).replace('.','/')+";").getSuperclass());
+  Set<String> expectedCards=new TreeSet<>();for(var c:classes.values())if(c.getType().startsWith("Lcom/heytap/health/main/card/")&&!c.getType().contains("$")&&(c.getAccessFlags()&1024)==0&&base.getType().equals(c.getSuperclass()))expectedCards.add(c.getType().substring(1,c.getType().length()-1).replace('/','.'));
+  assertTrue(expectedCards.size()>=10);assertEquals(String.join(";",expectedCards),symbols.get("HomeCardClasses"));
+  var heart=classes.get("Lcom/heytap/databaseengine/model/HeartRate;");assertNotNull(heart);
+  assertEquals(1,shape(heart,"V",List.of("Ljava/lang/Integer;")).stream().filter(m->m.getName().equals("setReliability")).count());
+  Map<String,List<String>> heartColumns=Map.of("DBHeartRate",List.of("ssoid","device_unique_id","data_created_timestamp","heart_rate_type","heart_rate_value","reliability","display","sync_status","updated"),
+    "DBHeartRateDataStatTable",List.of("_id","ssoid","date","metadata","rest_hr","walk_avg_hr","sleep_base_hr","sync_status","updated"));
+  Map<String,Set<String>> heartSchemas=new HashMap<>();
+  for(var c:classes.values())for(var m:c.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof StringReference str)
+    for(String table:heartColumns.keySet())if(str.getString().startsWith("CREATE TABLE IF NOT EXISTS `"+table+"`"))heartSchemas.computeIfAbsent(table,k->new HashSet<>()).add(str.getString());
+  for(var entry:heartColumns.entrySet()) {assertEquals(entry.getKey(),1,heartSchemas.get(entry.getKey()).size());String sql=heartSchemas.get(entry.getKey()).iterator().next();for(String col:entry.getValue())assertTrue(entry.getKey()+"."+col,sql.contains("`"+col+"`"));}
   var battery=classes.get("L"+symbols.get("DeviceBatteryRenderer").replace('.','/')+";");assertNotNull(battery);
   assertEquals(1,shape(battery,"V",List.of(info,"I")).stream().filter(m->m.getName().equals("<init>")).count());
   String[] content=symbols.get("DeviceBatteryContent").split("#");

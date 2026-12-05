@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Host-owned lifecycle. All database work runs outside hook/receiver callbacks. */
 @RequiresApi(34)
 final class HealthSyncBridge implements AutoCloseable {
+    static final String ACTION_SYNC_COMPLETED="io.github.watchlink.healthsync.ACTION_SYNC_COMPLETED";
+
     private final Context app;
     private final ClassLoader loader;
     private final SharedPreferences settings;
@@ -133,7 +135,7 @@ final class HealthSyncBridge implements AutoCloseable {
         var prefs=app.getSharedPreferences("watchlink_health_sync_windows_v2",Context.MODE_PRIVATE);
         OHealthWriter writer=new OHealthWriter(app,loader,()->!closed,settings);
         String account=writer.accountToken();
-        java.util.List<String> outcomes=new java.util.ArrayList<>();int unchanged=0,failed=0,changed=0;
+        java.util.List<String> outcomes=new java.util.ArrayList<>();int unchanged=0,failed=0,changed=0,changedMask=0;
         var plan=io.github.watchlink.healthsync.SyncWindowPlan.create(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault());
         if(single){plan=new java.util.ArrayList<>(plan);java.util.Collections.reverse(plan);}
         var queue=new java.util.ArrayDeque<>(plan);int windows=0;
@@ -152,6 +154,7 @@ final class HealthSyncBridge implements AutoCloseable {
                 if((HealthSyncConfig.mask(settings)&requested)!=requested)throw new IllegalStateException("SYNC_DISABLED");
                 if(single&&result.batch().records().isEmpty())continue;
                 String detail=writer.write(result.batch(),single);outcomes.add(window.key()+"："+detail);
+                if(writer.changed()||writer.succeeded())changedMask|=requested;
                 if(writer.succeeded()){prefs.edit().putString(key,result.digest()).putLong(key+":verified",System.currentTimeMillis()).apply();changed++;}else failed++;
             }catch(Exception error){
                 String reason=code(error);if(reason.equals("OPPO_ACCOUNT_CHANGED")||reason.equals("SYNC_DISABLED"))throw error;
@@ -163,9 +166,14 @@ final class HealthSyncBridge implements AutoCloseable {
             if(single)break;
         }}
         writer.checkAccount();
-        if((mask&(1<<io.github.watchlink.healthsync.SyncRecord.ACTIVITY))!=0)try{
-            if(changed>0)writer.refreshActivityCache();
-        }catch(Exception error){outcomes.add("首页缓存："+failure(error));}
+        if(changedMask!=0) {
+            boolean activity=(changedMask&(1<<io.github.watchlink.healthsync.SyncRecord.ACTIVITY))!=0;
+            boolean heart=(changedMask&((1<<io.github.watchlink.healthsync.SyncRecord.HEART)|(1<<io.github.watchlink.healthsync.SyncRecord.SLEEP)))!=0;
+            try{writer.notifyWidgetProviders(activity,heart);}catch(Exception error){outcomes.add("组件刷新："+failure(error));}
+            app.sendBroadcast(new Intent(ACTION_SYNC_COMPLETED).setPackage(app.getPackageName())
+                    .putExtra("changedMask",changedMask).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,
+                    android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+        }
         String status="同步窗口：完成 "+changed+"，内容未变 "+unchanged+"，未完成 "+failed+"\n"+String.join("\n",outcomes);
         if(status.length()>24000)status=status.substring(0,24000)+"\n更多窗口结果见宿主诊断日志";saveStatus(status);ProbeLog.info("HEALTH_SYNC_WINDOWS_RESULT changed="+changed+" unchanged="+unchanged+" failed="+failed+" durationMs="+(android.os.SystemClock.elapsedRealtime()-lastAttempt));return status;
     }

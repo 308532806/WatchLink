@@ -30,6 +30,7 @@ public final class OHealthWriter {
     private final List<String> outcomes=new ArrayList<>();
     private int failures,skipped;
     public boolean succeeded(){return failures==0;}
+    public boolean changed(){return inserted>0;}
 
     public OHealthWriter(Context app, ClassLoader loader, BooleanSupplier enabled) throws Exception {
         this(app,loader,enabled,null);
@@ -70,7 +71,7 @@ public final class OHealthWriter {
                 .sorted(Comparator.comparingLong(SyncRecord::start).reversed()).limit(1).toList() : batch.records();
         List<SleepTimeline.Night> nights=new ArrayList<>();
         isolated("活动",()->{activityMinutes(records,batch.from(),batch.until());writeKind(records,SyncRecord.ACTIVITY);verifyActivity(records,batch.from(),batch.until());});
-        for(int kind:new int[]{SyncRecord.HEART,SyncRecord.OXYGEN,SyncRecord.STRESS})isolated(kind==SyncRecord.HEART?"心率":kind==SyncRecord.OXYGEN?"血氧":"压力",()->writeKind(records,kind));
+        for(int kind:new int[]{SyncRecord.HEART,SyncRecord.OXYGEN,SyncRecord.STRESS})isolated(kind==SyncRecord.HEART?"心率":kind==SyncRecord.OXYGEN?"血氧":"压力",()->{if(kind==SyncRecord.HEART&&records.stream().anyMatch(r->r.kind()==SyncRecord.HEART))retireLegacyRestingHeartRate(batch.from(),batch.until());writeKind(records,kind);});
         isolated("睡眠",()->{nights.addAll(SleepTimeline.normalize(records));if(!nights.isEmpty())sleep(nights,batch.from(),batch.until());sleepVitals(records,nights);});
         isolated("HRV",()->{hrv(records);hrvDays(records,nights);});
         for(var r:records)if(r.kind()==SyncRecord.WRIST||r.kind()==SyncRecord.WRIST_NIGHT)isolated("腕温",()->{if(r.kind()==SyncRecord.WRIST)wrist(r);else wristNight(r);});
@@ -98,8 +99,58 @@ public final class OHealthWriter {
     }
     private void writeKind(List<SyncRecord> records,int kind)throws Exception {
         List<Object> pending=new ArrayList<>();List<SyncRecord> expected=new ArrayList<>();
-        for(var r:records)if(r.kind()==kind){guard();if(matches(r)){unchanged++;continue;}pending.add(model(r));expected.add(r);if(pending.size()==256){flush(table(kind),pending,expected);pending.clear();expected.clear();}}
+        for(var r:records)if(r.kind()==kind){guard();boolean retired=kind==SyncRecord.HEART&&r.mode()==4&&retireSupersededHeartSummary(r);if(matches(r)&&!retired){unchanged++;continue;}pending.add(model(r));expected.add(r);if(pending.size()==256){flush(table(kind),pending,expected);pending.clear();expected.clear();}}
         if(!pending.isEmpty())flush(table(kind),pending,expected);
+    }
+    /** One evolving estimate per source/day: native stats average visible type 4/5 rows.
+     * Keeping an earlier provisional estimate would produce an average of averages. */
+    private boolean retireSupersededHeartSummary(SyncRecord current)throws Exception {
+        ZoneId zone=ZoneId.systemDefault();LocalDate day=Instant.ofEpochMilli(current.start()).atZone(zone).toLocalDate();
+        long from=day.atStartOfDay(zone).toInstant().toEpochMilli(),until=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        String where="ssoid=? AND device_unique_id=? AND heart_rate_type=? AND display=1 AND sync_status!=2 AND data_created_timestamp>=? AND data_created_timestamp<? AND data_created_timestamp<>?";
+        List<SyncRecord> old=new ArrayList<>();
+        try(Cursor c=db.query("SELECT data_created_timestamp,heart_rate_value FROM DBHeartRate WHERE "+where+" LIMIT 30001",account,device,Integer.toString(current.mode()),Long.toString(from),Long.toString(until),Long.toString(current.start()))) {
+            while(c.moveToNext()){if(old.size()>=30000)throw new IllegalStateException("SOURCE_WINDOW_TOO_LARGE");old.add(new SyncRecord(SyncRecord.HEART,c.getLong(0),c.getLong(0)+1,c.getLong(1),0,0,current.mode(),zone.getId()));}
+        }
+        if(old.isEmpty())return false;
+        if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true))CloudPolicyRuntime.protect(app,account,new SyncBatch(device.substring("WatchLink:".length()),from,until,old));
+        inRoomTransaction(()->db.execute("UPDATE DBHeartRate SET display=0,sync_status=0,updated=1 WHERE "+where,account,device,current.mode(),from,until,current.start()));
+        inserted+=old.size();return true;
+    }
+    /** Retire only this bridge's pre-fix REST rows, never a native device's warning. */
+    private void retireLegacyRestingHeartRate(long from,long until)throws Exception {
+        guard();List<SyncRecord> legacy=new ArrayList<>();Set<LocalDate> days=new TreeSet<>();ZoneId zone=ZoneId.systemDefault();
+        String where="ssoid=? AND device_unique_id=? AND heart_rate_type=6 AND display=1 AND sync_status!=2 AND data_created_timestamp>=? AND data_created_timestamp<?";
+        try(Cursor c=db.query("SELECT data_created_timestamp,heart_rate_value FROM DBHeartRate WHERE "+where+" LIMIT 30001",account,device,Long.toString(from),Long.toString(until))) {
+            while(c.moveToNext()) {if(legacy.size()>=30000)throw new IllegalStateException("SOURCE_WINDOW_TOO_LARGE");long at=c.getLong(0);
+                legacy.add(new SyncRecord(SyncRecord.HEART,at,at+1,c.getLong(1),0,0,6,zone.getId()));days.add(Instant.ofEpochMilli(at).atZone(zone).toLocalDate());}
+        }
+        if(legacy.isEmpty())return;
+        // Publish protection BEFORE marking any old row or merged day pending again. The
+        // old timestamp/date can differ from the corrected source batch's current samples.
+        if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true))
+            CloudPolicyRuntime.protect(app,account,new SyncBatch(device.substring("WatchLink:".length()),from,until,legacy));
+        final int[] retired={0};
+        inRoomTransaction(()->{
+            retired[0]=db.execute("UPDATE DBHeartRate SET display=0,sync_status=0,updated=1 WHERE "+where,account,device,from,until);
+            for(LocalDate day:days) {
+                long start=day.atStartOfDay(zone).toInstant().toEpochMilli(),end=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+                // Also retain warnings if a partial window still has visible rows from this
+                // source. The last affected window will remove the metadata safely.
+                try(Cursor c=db.query("SELECT 1 FROM DBHeartRate WHERE ssoid=? AND heart_rate_type=6 AND display=1 AND data_created_timestamp>=? AND data_created_timestamp<? LIMIT 1",account,Long.toString(start),Long.toString(end))) {if(c.moveToFirst())continue;}
+                int date=day.getYear()*10000+day.getMonthValue()*100+day.getDayOfMonth();
+                Map<Long,String> metadata=new LinkedHashMap<>();
+                try(Cursor c=db.query("SELECT _id,metadata FROM DBHeartRateDataStatTable WHERE ssoid=? AND date=? AND sync_status!=2",account,Integer.toString(date))) {
+                    while(c.moveToNext())if(!c.isNull(1)&&!c.getString(1).isBlank()) {
+                        org.json.JSONObject json=new org.json.JSONObject(c.getString(1));
+                        if(!json.has("lowHRWarnMax")&&!json.has("lowHRWarnMin"))continue;
+                        json.remove("lowHRWarnMax");json.remove("lowHRWarnMin");metadata.put(c.getLong(0),json.toString());
+                    }
+                }
+                for(var entry:metadata.entrySet())db.execute("UPDATE DBHeartRateDataStatTable SET metadata=?,sync_status=0,updated=1 WHERE ssoid=? AND _id=? AND date=? AND sync_status!=2",entry.getValue(),account,entry.getKey(),date);
+            }
+        });
+        inserted+=retired[0];ProbeLog.info("HEALTH_SYNC_REST_LEGACY_RETIRED rows="+retired[0]+" days="+days.size());
     }
     private Map<Long,long[]> readActivityMinutes(long from,long until)throws Exception {
         Map<Long,long[]> result=new HashMap<>();
@@ -169,6 +220,19 @@ public final class OHealthWriter {
         values.put("distance",((Number)HostDatabase.call(row,"getTotalDistance")).doubleValue()/1000);
         values.put("calorie",((Number)HostDatabase.call(row,"getTotalCalories")).doubleValue()/1000);
         guard();if(app.getContentResolver().update(android.net.Uri.parse("content://com.heytap.health.sporthealthprovider/self/sport"),values,null,null)>0)ProbeLog.info("HEALTH_SYNC_HOME_CACHE_REFRESHED");
+    }
+    /** Invalidate native provider consumers; do not start the module or replace adapters. */
+    public void notifyWidgetProviders(boolean activityChanged,boolean heartChanged)throws Exception {
+        guard();
+        if(activityChanged)try {refreshActivityCache();}
+        catch(Exception error){ProbeLog.info("HEALTH_SYNC_HOME_CACHE_FAILED error="+error.getClass().getSimpleName());}
+        List<String> paths=new ArrayList<>();
+        if(activityChanged)paths.addAll(List.of("assistantScreen/sport","open/sportData","brenno/sport"));
+        if(heartChanged)paths.addAll(List.of("open/heartRate","open/heartRateStat"));
+        for(String path:paths)try {
+            app.getContentResolver().notifyChange(android.net.Uri.parse("content://com.heytap.health.sporthealthprovider/"+path),null);
+        }catch(Exception error){ProbeLog.info("HEALTH_SYNC_WIDGET_NOTIFY_FAILED path="+path+" error="+error.getClass().getSimpleName());}
+        ProbeLog.info("HEALTH_SYNC_WIDGET_NOTIFIED activity="+activityChanged+" heart="+heartChanged);
     }
     private void ecg(EcgRecord r)throws Exception {
         guard();
@@ -445,6 +509,7 @@ public final class OHealthWriter {
             set(row, "setDataCreatedTimestamp", r.start()); set(row, "setDisplay", 1);
             String prefix = switch(r.kind()) { case SyncRecord.HEART -> "HeartRate"; case SyncRecord.OXYGEN -> "BloodOxygenSaturation"; default -> "Stress"; };
             set(row, "set" + prefix + "Type", r.mode()); set(row, "set" + prefix + "Value", (int)r.value());
+            if (r.kind() == SyncRecord.HEART) setBoxed(row, "setReliability", Integer.class, 1);
             if (r.kind() == SyncRecord.STRESS) set(row, "setDeviceName", "Huawei via WatchLink");
         }
         return row;
@@ -658,7 +723,13 @@ public final class OHealthWriter {
         for(var night:nights)mainNights.merge(night.dateKey(),night,(a,b)->a.sleepMinutes()>=b.sleepMinutes()?a:b);
         for(var night:mainNights.values()) {
             var vital=byEnd.get(night.end());if(vital==null)continue;
-            var hr=vital.get(SyncRecord.SLEEP_HEART);if(hr!=null)sleepHeartDay(night.dateKey(),hr);
+            var hr=vital.get(SyncRecord.SLEEP_HEART);
+            if(hr!=null&&hr.value()>=40&&hr.value()<=220) {
+                var baseline=new SyncRecord(SyncRecord.HEART,night.end(),night.end()+1,hr.value(),0,0,5,hr.zone());
+                boolean retired=retireSupersededHeartSummary(baseline);
+                if(matches(baseline)&&!retired)unchanged++;else flush(1008,List.of(model(baseline)),List.of(baseline));
+            }
+            if(hr!=null)sleepHeartDay(night.dateKey(),hr);
 
         }
         if(!byEnd.isEmpty())ProbeLog.info("HEALTH_SYNC_SLEEP_VITALS_VERIFIED sessions="+byEnd.size()+" days="+mainNights.size());

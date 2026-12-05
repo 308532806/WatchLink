@@ -52,16 +52,24 @@ public final class CloudPolicy {
         for(var r:batch.records()){
             String[] tables=switch(r.kind()){
                 case SyncRecord.ACTIVITY,SyncRecord.ACTIVITY_MINUTE -> new String[]{"DBSportDataDetail","DBSportDataStat"};
-                case SyncRecord.HEART -> new String[]{"DBHeartRate","DBHeartRateDataStatTable"};
+                // HeartRateStat also writes resting HR into native PhysicalMentalStat (1074).
+                case SyncRecord.HEART -> new String[]{"DBHeartRate","DBHeartRateDataStatTable","DBPhysicalMentalStat"};
                 case SyncRecord.OXYGEN -> new String[]{"DBBloodOxygenSaturation","DBBloodOxygenSaturationDataStat"};
                 case SyncRecord.STRESS -> new String[]{"DBStressTable","DBStressDataStatTable"};
-                case SyncRecord.SLEEP,SyncRecord.SLEEP_WINDOW,SyncRecord.BREATH,SyncRecord.SLEEP_HEART,SyncRecord.SLEEP_OXYGEN,SyncRecord.SLEEP_HRV -> new String[]{"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat"};
+                case SyncRecord.SLEEP_HEART -> new String[]{"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat","DBHeartRate","DBHeartRateDataStatTable"};
+                case SyncRecord.SLEEP,SyncRecord.SLEEP_WINDOW,SyncRecord.BREATH,SyncRecord.SLEEP_OXYGEN,SyncRecord.SLEEP_HRV -> new String[]{"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat"};
                 case SyncRecord.HRV -> new String[]{"DBPhysicalMentalStatus","DBPhysicalMentalStat"};
                 case SyncRecord.WRIST,SyncRecord.WRIST_NIGHT -> new String[]{"DBWristTemperature","DBWristTemperatureStat"};
                 default -> new String[0];};
             // Sleep daily aggregates belong to the waking date; activity and other points to start.
             boolean sleep=r.kind()==SyncRecord.SLEEP||r.kind()==SyncRecord.SLEEP_WINDOW||r.kind()==SyncRecord.BREATH||r.kind()>=SyncRecord.SLEEP_HEART&&r.kind()<=SyncRecord.SLEEP_HRV;
-            add(affected,tables,r.start(),r.end(),sleep?r.end():r.start(),ZoneId.of(r.zone()));
+            for(String table:tables) {
+                boolean nativeHeart=r.kind()==SyncRecord.HEART||r.kind()==SyncRecord.SLEEP_HEART&&(table.equals("DBHeartRate")||table.equals("DBHeartRateDataStatTable"));
+                // Native HeartRateStat derives dates in the phone zone; HeartRate has no
+                // source-zone field. Protect that real date even for samples from travel.
+                add(affected,new String[]{table},r.start(),r.end(),sleep?r.end():r.start(),nativeHeart?ZoneId.systemDefault():ZoneId.of(r.zone()));
+            }
+            if(r.kind()==SyncRecord.SLEEP_HEART)add(affected,new String[]{"DBPhysicalMentalStat"},r.end(),r.end(),r.end(),ZoneId.systemDefault());
         }
         for(var r:batch.workouts())add(affected,new String[]{"DBOneTimeSport","DBOneTimeSportStat"},r.start(),r.end(),r.start(),ZoneId.of(r.zone()));
         for(var r:batch.scales())add(affected,new String[]{"DBWeightBodyFatTable"},r.time(),r.time(),r.time(),ZoneId.systemDefault());

@@ -26,3 +26,6 @@
     public boolean onHotReloading(...);
     public void onHotReloaded(...);
 }
+
+# Resolve lifecycle owner type in the host loader, not the module AndroidX copy.
+-keepnames class androidx.fragment.app.FragmentActivity

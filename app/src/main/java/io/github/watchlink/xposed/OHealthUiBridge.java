@@ -37,6 +37,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private OHealthWristPage wristPage;
     private OHealthEcgBridge ecgPage;
     private OHealthMetricCards metricCards;
+    private OHealthHomeRefreshBridge homeRefresh;
     private OHealthDeviceBridge devicePage;
     private OHealthFeatureAccess featureAccess;
     private volatile boolean installing;
@@ -137,6 +138,8 @@ final class OHealthUiBridge implements AutoCloseable {
             try{ecg.install();ecgPage=ecg;}catch(Exception e){ecg.close();ProbeLog.info("HEALTH_SYNC_ECG_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
             metricCards=new OHealthMetricCards(module,loader,app,settings,this);
             try{metricCards.install(symbols);}catch(Exception e){metricCards.close();ProbeLog.info("HEALTH_SYNC_METRIC_CARDS_UNAVAILABLE error="+e.getClass().getSimpleName());}
+            homeRefresh=new OHealthHomeRefreshBridge(module,loader,app,metricCards);
+            try{homeRefresh.install(symbols);}catch(Exception e){homeRefresh.close();ProbeLog.info("HEALTH_SYNC_HOME_REFRESH_UNAVAILABLE error="+e.getClass().getSimpleName());}
             devicePage=new OHealthDeviceBridge(module,loader,app,settings,this);
             try{devicePage.install(symbols);}catch(Exception e){devicePage.close();ProbeLog.info("HEALTH_SYNC_DEVICE_PAGE_UNAVAILABLE error="+e.getClass().getSimpleName());}
             featureAccess=new OHealthFeatureAccess(module,loader,app,settings,this);
@@ -360,7 +363,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private static long number(Object row,String method) throws Exception { return ((Number)HostDatabase.call(row,method)).longValue(); }
     private static String time(long time) { return DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())); }
     @Override public void close() {
-        closed=true;if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
+        closed=true;if(homeRefresh!=null)homeRefresh.close();if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
         main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); bindings.clear(); for(View note:new ArrayList<>(activityNotes.keySet()))if(note.getParent() instanceof android.view.ViewGroup group)group.removeView(note);activityNotes.clear(); });
     }
 }

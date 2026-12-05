@@ -14,7 +14,7 @@ public final class OHealthSymbolResolver {
     static Map<String,String> cached(android.content.Context app){
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         var cache=new ApkSymbolCache(app,"ohealth_ui");
-        for(int version=17;version>=10;version--){
+        for(int version=18;version>=10;version--){
             var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v"+version,sources.toArray(new String[0])));
             if(!result.isEmpty())return available(result);
         }
@@ -25,11 +25,12 @@ public final class OHealthSymbolResolver {
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v17",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v18",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
         if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t)&&(t.equals("DeviceInfoItem")||cached.containsKey("DeviceIcon:"+t)))) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
         Map<String,Set<String>> icons=new HashMap<>();
+        Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> homeClasses=new HashMap<>();
         for(String tag:REQUIRED) candidates.put(tag,new HashSet<>());
         for(String tag:DEVICE_TAGS)candidates.put("DeviceMenu:"+tag,new HashSet<>());
         candidates.put("HrvRepository",new HashSet<>());
@@ -40,6 +41,9 @@ public final class OHealthSymbolResolver {
                 var e=entries.nextElement(); if(!e.getName().matches("classes(?:[0-9]+)?\\.dex")) continue;
                 try(var in=new BufferedInputStream(zip.getInputStream(e))) {
                     for(var cls:DexBackedDexFile.fromInputStream(null,in).getClasses()) {
+                        boolean home=cls.getType().startsWith("Lcom/heytap/health/main/card/");
+                        for(var method:cls.getMethods())if(method.getReturnType().equals("V")&&method.getParameterTypes().equals(HOME_BIND_ARGS))home=true;
+                        if(home)homeClasses.put(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'),cls);
                         for(var m:cls.getMethods())if(m.getParameterTypes().equals(List.of("Ljava/lang/Object;"))&&m.getReturnType().equals("V")&&m.getImplementation()!=null)for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference f&&f.getDefiningClass().equals("Lcom/heytap/health/device_settings/impl/R$drawable;"))icons.computeIfAbsent(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'),k->new HashSet<>()).add(f.getName());
                         List<String> callbacks=new ArrayList<>(); Set<String> tags=new HashSet<>();List<MethodReference> calls=new ArrayList<>();
                         for(var m:cls.getMethods()) if(m.getImplementation()!=null && m.getParameterTypes().isEmpty() && (m.getAccessFlags()&8)!=0) {
@@ -156,15 +160,35 @@ public final class OHealthSymbolResolver {
                 }
             }
         }
+        if(candidates.get("WristTemperatureCard").size()==1&&candidates.get("HRVCard").size()==1) {
+            var wrist=homeClasses.get(candidates.get("WristTemperatureCard").iterator().next());
+            var hrv=homeClasses.get(candidates.get("HRVCard").iterator().next());
+            if(wrist!=null&&hrv!=null&&Objects.equals(wrist.getSuperclass(),hrv.getSuperclass())
+                    &&wrist.getSuperclass()!=null&&!wrist.getSuperclass().equals("Ljava/lang/Object;")) {
+                String baseName=wrist.getSuperclass().substring(1,wrist.getSuperclass().length()-1).replace('/','.');
+                var base=homeClasses.get(baseName);
+                if(base!=null) {
+                    candidates.get("HomeBaseCard").add(baseName);
+                    for(var m:base.getMethods())if(m.getReturnType().equals("V")) {
+                        if(m.getParameterTypes().equals(HOME_BIND_ARGS))candidates.get("HomeBaseCardBind").add(m.getName());
+                        if(m.getParameterTypes().isEmpty()&&(m.getAccessFlags()&(1|8|1024))==(1|1024))candidates.get("HomeBaseCardRefresh").add(m.getName());
+                    }
+                    for(var c:homeClasses.values())if(c.getType().startsWith("Lcom/heytap/health/main/card/")&&!c.getType().contains("$")
+                            &&(c.getAccessFlags()&1024)==0&&base.getType().equals(c.getSuperclass()))
+                        candidates.get("HomeCardClasses").add(c.getType().substring(1,c.getType().length()-1).replace('/','.'));
+                }
+            }
+        }
         Map<String,String> result=new HashMap<>();
-        for(var e:candidates.entrySet()) result.put(e.getKey(),(e.getKey().equals("SqlPrepare")||e.getKey().equals("DeviceItems"))&&!e.getValue().isEmpty()?String.join(";",new TreeSet<>(e.getValue())):e.getValue().size()==1?e.getValue().iterator().next():"!unavailable");
+        for(var e:candidates.entrySet()) result.put(e.getKey(),(e.getKey().equals("SqlPrepare")||e.getKey().equals("DeviceItems")||e.getKey().equals("HomeCardClasses"))&&!e.getValue().isEmpty()?String.join(";",new TreeSet<>(e.getValue())):e.getValue().size()==1?e.getValue().iterator().next():"!unavailable");
         Set<String> deviceClasses=new TreeSet<>();
         for(String tag:DEVICE_TAGS){String name=result.get("DeviceMenu:"+tag);if(name!=null&&!name.startsWith("!"))deviceClasses.add(name);}
         result.put("DeviceItems",String.join(";",deviceClasses));
         for(String tag:DEVICE_TAGS){Set<String> values=icons.get(result.get("DeviceMenu:"+tag));if(values!=null&&values.size()==1)result.put("DeviceIcon:"+tag,values.iterator().next());}
         if(cache!=null)cache.write(fp,result); return available(result);
     }
-    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","DeviceItemMetadata","DeviceBatteryContent","DeviceBatteryAttach","DeviceBatteryRenderer","WristStatMapper","WristLastMapper");
+    private static final List<String> HOME_BIND_ARGS=List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;");
+    static final Set<String> REQUIRED=Set.of("HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses","SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","DeviceItemMetadata","DeviceBatteryContent","DeviceBatteryAttach","DeviceBatteryRenderer","WristStatMapper","WristLastMapper");
     private static Map<String,String> available(Map<String,String> cached) {
         Map<String,String> result=new HashMap<>(cached);result.values().removeIf(v->v.startsWith("!"));return result;
     }

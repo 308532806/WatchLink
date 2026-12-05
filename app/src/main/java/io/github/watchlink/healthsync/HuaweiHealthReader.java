@@ -44,7 +44,8 @@ public final class HuaweiHealthReader {
         List<SyncRecord> sleepReports=new ArrayList<>();
         if ((mask & (1 << SyncRecord.HEART)) != 0) {
             points(rows, scoped, from, until, 2002, SyncRecord.HEART, 0);
-            points(rows, scoped, from, until, 2105, SyncRecord.HEART, 6);
+            points(rows, scoped, from, until, 2105, SyncRecord.HEART, 1);
+            if (until - from >= 60 * 60_000L) walkingHeart(rows, scoped, from, until);
         }
         if ((mask & (1 << SyncRecord.HRV))!=0) {
             Class<?> dictionary=Class.forName("com.huawei.hihealth.dictionary.utils.DicDataTypeUtil$DataType",false,loader);
@@ -299,6 +300,34 @@ public final class HuaweiHealthReader {
                 if (value <= 0 || end <= start) continue;
                 add(rows, new SyncRecord(kind, start, end, value, 0, 0, mode, zone(c.getString(3))));
             }
+        }
+    }
+    private void walkingHeart(List<SyncRecord> rows,String scoped,long from,long until)throws Exception {
+        // Source time zones define calendar days, including DST and travel. A split window
+        // still derives from the whole day, rather than averaging several partial averages.
+        record Day(LocalDate date,String zone) {}
+        Set<Day> days=new LinkedHashSet<>();
+        for(var r:rows)if(r.kind()==SyncRecord.HEART&&r.mode()==0)
+            days.add(new Day(Instant.ofEpochMilli(r.start()).atZone(ZoneId.of(r.zone())).toLocalDate(),r.zone()));
+        for(var day:days) {
+            ZoneId z=ZoneId.of(day.zone());long start=day.date().atStartOfDay(z).toInstant().toEpochMilli();
+            long end=Math.min(System.currentTimeMillis(),day.date().plusDays(1).atStartOfDay(z).toInstant().toEpochMilli());
+            List<ActivityMinutes.Sample> minutes=new ArrayList<>();
+            try(Cursor c=db.query("SELECT client_id,start_time,end_time,value,unit_id,timeZone FROM sample_point WHERE"+scoped
+                    +" AND type_id=2 AND sync_status!=2 AND start_time>=? AND start_time<? ORDER BY modified_time LIMIT 50001",Long.toString(start),Long.toString(end))) {
+                while(c.moveToNext()) {if(minutes.size()>=50000)throw new IllegalStateException("ACTIVITY_MINUTE_LIMIT");
+                    minutes.add(new ActivityMinutes.Sample(c.getLong(0),2,c.getLong(1),c.getLong(2),integer(c,3),c.getInt(4),zone(c.getString(5))));}
+            }
+            List<WalkingHeartRate.Workout> workouts=new ArrayList<>();
+            try(Cursor c=db.query("SELECT start_time,end_time FROM sample_sequence WHERE"+scoped
+                    +" AND type_id IN (30001,30003) AND sync_status!=2 AND start_time<? AND end_time>? LIMIT 129",Long.toString(end),Long.toString(start))) {
+                while(c.moveToNext()){if(workouts.size()>=128)throw new IllegalStateException("WORKOUT_WINDOW_TOO_LARGE");workouts.add(new WalkingHeartRate.Workout(c.getLong(0),c.getLong(1)));}
+            }
+            List<SyncRecord> observed=new ArrayList<>();points(observed,scoped,start,end,2002,SyncRecord.HEART,0);
+            var beats=observed.stream().filter(r->r.zone().equals(day.zone())).map(r->new WalkingHeartRate.Beat(r.start(),(int)r.value())).toList();
+            var steps=ActivityMinutes.normalize(minutes).stream().filter(r->r.zone().equals(day.zone())).map(r->new WalkingHeartRate.Minute(r.start(),(int)r.value())).toList();
+            var result=WalkingHeartRate.compute(steps,beats,workouts);
+            if(result!=null)add(rows,new SyncRecord(SyncRecord.HEART,result.timestampMs(),result.timestampMs()+1,result.averageBpm(),0,0,4,day.zone()));
         }
     }
     private void daily(List<SyncRecord> rows, long user, long from, long until) throws Exception {

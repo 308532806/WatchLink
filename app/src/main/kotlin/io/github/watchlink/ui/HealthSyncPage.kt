@@ -27,7 +27,7 @@ private data class SyncOptionSpec(
 
 private val dailySyncOptions = listOf(
     SyncOptionSpec(HealthSyncConfig.ACTIVITY, "每日活动", "步数、热量与活动时长"),
-    SyncOptionSpec(HealthSyncConfig.HEART, "心率", "连续心率与静息心率"),
+    SyncOptionSpec(HealthSyncConfig.HEART, "心率", "连续、静息、睡眠与步行平均心率"),
     SyncOptionSpec(HealthSyncConfig.OXYGEN, "血氧", "单次与连续血氧饱和度"),
     SyncOptionSpec(HealthSyncConfig.STRESS, "压力", "全天压力评估记录"),
     SyncOptionSpec(HealthSyncConfig.SLEEP, "睡眠", "睡眠分期与夜间呼吸率"),

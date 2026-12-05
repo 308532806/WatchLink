@@ -7,6 +7,27 @@ import org.junit.After;
 import static org.junit.Assert.*;
 
 public class CloudPolicyTest {
+    @Test public void sleepOnlyImportProtectsHeartAndWakingDayWithoutAdjacentDates(){
+        long start=java.time.Instant.parse("2026-12-31T22:00:00Z").toEpochMilli(),end=java.time.Instant.parse("2027-01-01T06:00:00Z").toEpochMilli();
+        var hr=new SyncRecord(SyncRecord.SLEEP_HEART,start,end,60,50,80,0,"UTC");
+        var ranges=CloudPolicy.imported("owner",new SyncBatch("a".repeat(64),start,end,List.of(hr)));
+        var raw=ranges.stream().filter(r->r.table().equals("DBHeartRate")).findFirst().orElseThrow();
+        assertTrue(raw.from()<=end&&raw.until()>=end);
+        var day=ranges.stream().filter(r->r.table().equals("DBHeartRateDataStatTable")).findFirst().orElseThrow();
+        var local=java.time.Instant.ofEpochMilli(end).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        int nativeDay=local.getYear()*10000+local.getMonthValue()*100+local.getDayOfMonth();
+        assertEquals(nativeDay,day.first());assertEquals(day.first(),day.last());
+        CloudPolicy.replace(ranges);
+        assertTrue(CloudPolicy.adaptSql("SELECT * FROM DBHeartRate WHERE sync_status=0").contains("GLOB 'WatchLink:*'"));
+        assertTrue(CloudPolicy.adaptSql("SELECT * FROM DBHeartRateDataStatTable WHERE sync_status=0").contains("BETWEEN "+nativeDay+" AND "+nativeDay));
+    }
+    @Test public void restingHeartProtectsNativePhysicalMentalDerivedStat(){
+        long at=1_800_000_000_000L;var heart=new SyncRecord(SyncRecord.HEART,at,at+1,70,0,0,1,"Pacific/Honolulu");
+        var ranges=CloudPolicy.imported("owner",new SyncBatch("a".repeat(64),at,at+1,List.of(heart)));
+        assertTrue(ranges.stream().anyMatch(r->r.table().equals("DBPhysicalMentalStat")));
+        var day=java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        assertTrue(ranges.stream().allMatch(r->r.first()==day.getYear()*10000+day.getMonthValue()*100+day.getDayOfMonth()));
+    }
     private CloudPolicy.Range day(String account,int first,int last){return new CloudPolicy.Range(account,"DBSportDataStat",1,2,first,last);}
     @After public void reset(){CloudPolicy.reset();}
     @Test public void joinsCalendarBoundariesAndOverlapButNeverGaps(){
