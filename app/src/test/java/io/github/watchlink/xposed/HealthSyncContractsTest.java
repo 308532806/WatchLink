@@ -36,7 +36,22 @@ public class HealthSyncContractsTest {
   var preview=classes.get("L"+symbols.get("EcgPreview").replace('.','/')+";");long times=0;
   for(var c=preview;c!=null;c=classes.get(c.getSuperclass()))for(var f:c.getFields())if(f.getType().equals("J")&&(f.getAccessFlags()&8)==0)times++;
   assertEquals("ECG list timestamp contract",1,times);
+  var ecg=classes.get("Lcom/heytap/health/core/widget/charts/EcgLineChart;");assertNotNull(ecg);
+  assertTrue(hasField(ecg,symbols.get("EcgPreviewBorder"),"Z"));
+  for(String method:List.of("setStyle","setGridLineColor","setAxisLineColor","setMiddleLineColor","setXAxisMinimum","setXAxisMaximum","setYAxisMinimum","setYAxisMaximum"))assertMethod(classes,ecg,method);
+  var wrist=classes.get("Lcom/heytap/health/wrist_temperature/view/WristTemperatureChart;");
+  for(String method:List.of("getRendererRightYAxis","setRendererRightYAxis","isDrawMarkersEnabled","isHighlightPerDragEnabled","isHighlightPerTapEnabled","getIfIntercept","getMarker","setMarker","getHighlighted","highlightValues","getExtraTopOffset","setExtraTopOffset","getOnTouchListener","setOnTouchListener","getOnChartGestureListener","setOnChartGestureListener","getTransformer","setOnChartValueSelectedListener","fitScreen"))assertMethod(classes,wrist,method);
+  var animator=classes.get("Lcom/heytap/health/core/widget/charts/animator/CustomChartAnimator;");for(String method:List.of("getPhaseX","setPhaseX","getPhaseY","setPhaseY","makeChartVisible"))assertMethod(classes,animator,method);
+  var axis=classes.get("Lcom/github/mikephil/charting/components/YAxis;");for(String method:List.of("getGranularity","isGranularityEnabled","getLabelCount","isForceLabelsEnabled","setLabelCount"))assertMethod(classes,axis,method);
+  var viewport=classes.get("Lcom/github/mikephil/charting/utils/ViewPortHandler;");for(String method:List.of("getContentRect","getMatrixTouch","refresh"))assertMethod(classes,viewport,method);
+  var layout=classes.get("Landroidx/constraintlayout/widget/ConstraintLayout$LayoutParams;");assertNotNull(layout);
+  for(String field:List.of("startToStart","endToEnd","topToTop","topToBottom"))assertTrue(field,hasField(layout,field,"I"));
+  assertEquals(1,shape(layout,"V",List.of(layout.getType())).stream().filter(m->m.getName().equals("<init>")).count());
+  var touch=classes.get("Lcom/github/mikephil/charting/listener/BarLineChartTouchListener;");assertEquals(1,shape(touch,"V",List.of("Lcom/github/mikephil/charting/charts/BarLineChartBase;","Landroid/graphics/Matrix;","F")).stream().filter(m->m.getName().equals("<init>")).count());
+
  }
+ private static boolean hasField(com.android.tools.smali.dexlib2.iface.ClassDef c,String name,String type){for(var f:c.getFields())if(f.getName().equals(name)&&f.getType().equals(type))return true;return false;}
+ private static void assertMethod(Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes,com.android.tools.smali.dexlib2.iface.ClassDef c,String name){String owner=c.getType();for(var v=c;v!=null;v=classes.get(v.getSuperclass()))for(var m:v.getMethods())if(m.getName().equals(name))return;fail(owner+" missing method "+name);}
  private static List<com.android.tools.smali.dexlib2.iface.Method> shape(com.android.tools.smali.dexlib2.iface.ClassDef c,String result,List<String> args){var out=new ArrayList<com.android.tools.smali.dexlib2.iface.Method>();for(var m:c.getMethods())if((m.getAccessFlags()&8)==0&&m.getReturnType().equals(result)&&m.getParameterTypes().equals(args))out.add(m);return out;}
  @Test public void huaweiReaderAndCodecAnchorsAreUnambiguous()throws Exception {
   String apk=System.getenv("WATCHLINK_HUAWEI_APK");Assume.assumeTrue(apk!=null);
@@ -73,6 +88,10 @@ public class HealthSyncContractsTest {
   for(String table:List.of("DBPhysicalMentalStatus","DBPhysicalMentalStat","DBSportDataStat")){
    String sql=CloudPolicy.adaptSql("SELECT * FROM "+table+" WHERE ssoid=? AND sync_status=0");lines.add("fixture\t"+Base64.getEncoder().encodeToString(sql.getBytes(StandardCharsets.UTF_8)));
   }
-  Files.write(Path.of(out),lines,StandardCharsets.UTF_8);
+  // Compile the real sparse-history predicate in SQLite as well as checking tree depth in JVM.
+  List<CloudPolicy.Range> sparse=new ArrayList<>();for(int i=0;i<4000;i++)sparse.add(new CloudPolicy.Range("account-a","DBHeartRate",i*3L,i*3L,20261205,20261205));
+  CloudPolicy.replace(sparse);String stress=CloudPolicy.adaptSql("SELECT * FROM DBHeartRate WHERE ssoid=? AND sync_status=0");
+  lines.add("query\t"+Base64.getEncoder().encodeToString(stress.getBytes(StandardCharsets.UTF_8)));
+  Files.write(Path.of(out),lines,StandardCharsets.UTF_8);CloudPolicy.reset();
  }
 }
