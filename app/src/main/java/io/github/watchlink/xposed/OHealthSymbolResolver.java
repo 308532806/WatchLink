@@ -20,7 +20,7 @@ public final class OHealthSymbolResolver {
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v15",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v16",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
         if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t)&&(t.equals("DeviceInfoItem")||cached.containsKey("DeviceIcon:"+t)))) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
@@ -47,6 +47,7 @@ public final class OHealthSymbolResolver {
                             if(method.getImplementation()!=null)for(var ins:method.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof StringReference str) {
                                 if(str.getString().equals("Self")&&method.getName().equals("toString"))for(var f:cls.getFields())if(f.getName().equals("INSTANCE")&&f.getType().equals(cls.getType()))candidates.get("DeviceSelfEvent").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'));
                                 if(method.getName().equals("<init>")&&cls.getType().startsWith("Lcom/heytap/health/device/tab/itemview/")&&Set.of("DeviceInfoItem","MenuNotificationItem","MenuSportHealthView","MenuMoreView").contains(str.getString()))candidates.get("DeviceItems").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'));
+                                if(str.getString().equals("FlexItemMetadata(group=")&&method.getName().equals("toString"))candidates.get("DeviceItemMetadata").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'));
                                 String declaring=cls.getType().substring(1,cls.getType().length()-1).replace('/','.');
                                 if(str.getString().equals("refreshView by ")&&cls.getType().equals("Lcom/heytap/health/device/tab/controller/DeviceTabAdapterController;")&&method.getReturnType().equals("V")&&method.getParameterTypes().size()==1)candidates.get("DeviceRefresh").add(declaring+"#"+method.getName());
                                 if(str.getString().equals("null cannot be cast to non-null type com.heytap.health.device.tab.bean.WearableDevice")&&method.getParameterTypes().isEmpty()&&method.getReturnType().startsWith("L"))candidates.get("DeviceWrapper").add(method.getReturnType().substring(1,method.getReturnType().length()-1).replace('/','.'));
@@ -149,7 +150,7 @@ public final class OHealthSymbolResolver {
         for(String tag:DEVICE_TAGS){Set<String> values=icons.get(result.get("DeviceMenu:"+tag));if(values!=null&&values.size()==1)result.put("DeviceIcon:"+tag,values.iterator().next());}
         if(cache!=null)cache.write(fp,result); return available(result);
     }
-    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","WristStatMapper","WristLastMapper");
+    static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","DeviceResumeWork","DeviceItemMetadata","WristStatMapper","WristLastMapper");
     private static Map<String,String> available(Map<String,String> cached) {
         Map<String,String> result=new HashMap<>(cached);result.values().removeIf(v->v.startsWith("!"));return result;
     }

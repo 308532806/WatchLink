@@ -7,6 +7,12 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class HealthWatchImageResolverTest {
+    @Test public void skuTokensDoNotMatchAnotherColorWithSamePrefix() {
+        assertFalse(HealthWatchImageResolver.matchesSkuToken("home_02E4-011.webp","02E4-01"));
+        assertTrue(HealthWatchImageResolver.matchesSkuToken("home_02E4-01.webp","02E4-01"));
+        assertEquals("home_02E4-01",HealthWatchImageResolver.matchSkuImage(java.util.List.of("home_02E4-011","home_02E4-01"),"02E4","01",""));
+    }
+
     @Test public void readsUtf8AcrossBufferBoundaryAndHandlesMissingFile() throws Exception {
         var file = Files.createTempFile("wl_plugin_utf8", ".json");
         try {

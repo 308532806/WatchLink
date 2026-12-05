@@ -73,6 +73,9 @@ final class HealthWatchImageResolver {
     /** Resolves (and caches) the connected watch's HD same-colorway icon on a background worker thread. */
     synchronized WatchIcon resolveForWatch(int productType, String hiLinkId, String deviceModel,
                                            String deviceSubModelId, String watchName) {
+        // A disconnected/unknown appearance must not replace the confirmed colorway
+        // with a generic image picked by filename or file size.
+        if (safe(hiLinkId).isEmpty() && safe(deviceModel).isEmpty()) return null;
         String lookupKey = productType + "|" + safe(hiLinkId) + "|" + safe(deviceModel)
                 + "|" + safe(deviceSubModelId) + "|" + safe(watchName);
         if (lookupKey.equals(lastLookupKey)) {
@@ -151,7 +154,13 @@ final class HealthWatchImageResolver {
             int score = matchScore(json, productType, hiLinkId, deviceModel, watchName);
             if (score > bestScore[0]) {
                 List<String> candidates = selectOrderedImageNames(json, hiLinkId, deviceSubModelId, deviceModel);
-                File img = resolveImageInPluginDir(dir, candidates);
+                boolean strict = !safe(hiLinkId).isEmpty() && !safe(deviceSubModelId).isEmpty()
+                        && java.util.Arrays.stream(SKU_ARRAY_KEYS).anyMatch(k -> !extractStringArray(json,k).isEmpty());
+                if(strict){
+                    String token=(hiLinkId+"-"+deviceSubModelId).toLowerCase(Locale.ROOT);
+                    candidates.removeIf(n -> !matchesSkuToken(n.toLowerCase(Locale.ROOT),token));
+                }
+                File img = resolveImageInPluginDir(dir, candidates, !strict);
                 if (img != null) {
                     bestScore[0] = score;
                     bestFile[0] = img;
@@ -270,10 +279,10 @@ final class HealthWatchImageResolver {
         if (!hi.isEmpty() && !sub.isEmpty()) {
             String exactKey = hi + "-" + sub;
             for (String item : skuItems) {
-                if (item.contains(exactKey)) return item;
+                if (matchesSkuToken(item, exactKey)) return item;
             }
             for (String item : skuItems) {
-                if (containsIgnoreCase(item, exactKey)) return item;
+                if (matchesSkuToken(item.toLowerCase(Locale.ROOT), exactKey.toLowerCase(Locale.ROOT))) return item;
             }
         }
         // Pass 2: deviceModel match (exact case first, then ignore-case).
@@ -297,6 +306,11 @@ final class HealthWatchImageResolver {
         return null;
     }
 
+    static boolean matchesSkuToken(String item,String token) {
+        int at=item.indexOf(token);if(at<0)return false;int end=at+token.length();
+        return end==item.length()||!Character.isLetterOrDigit(item.charAt(end));
+    }
+
     static List<String> extractStringArray(String json, String key) {
         if (json == null || json.isEmpty() || key == null || key.isEmpty()) {
             return Collections.emptyList();
@@ -318,6 +332,9 @@ final class HealthWatchImageResolver {
     }
 
     static File resolveImageInPluginDir(File pluginDir, List<String> candidates) {
+        return resolveImageInPluginDir(pluginDir,candidates,true);
+    }
+    static File resolveImageInPluginDir(File pluginDir, List<String> candidates,boolean allowFallback) {
         if (pluginDir == null || !pluginDir.isDirectory()) return null;
         File imgDir = new File(pluginDir, "img");
         // EzPluginManager.b / DeviceDisplayViewModel$5 check <uuid>/<uuid>/img/ inside extracted plugin folders.
@@ -348,7 +365,7 @@ final class HealthWatchImageResolver {
                 }
             }
         }
-        return pickBestFallbackImage(searchDirs);
+        return allowFallback ? pickBestFallbackImage(searchDirs) : null;
     }
 
     private static File pickBestFallbackImage(List<File> dirs) {

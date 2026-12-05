@@ -29,7 +29,8 @@ class MainActivity : ComponentActivity() {
             SettingsPageRoute.accept(it)?.let(WatchLinkPage::valueOf)
         } ?: consumeDirectRoute(intent) ?: WatchLinkPage.HOME
         if (Build.VERSION.SDK_INT >= 34) {
-            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, android.R.anim.fade_in, android.R.anim.fade_out)
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.watchlink_enter, R.anim.watchlink_behind)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.watchlink_reveal, R.anim.watchlink_exit)
         }
         intent.removeExtra(SettingsPageRoute.EXTRA)
         setContent {

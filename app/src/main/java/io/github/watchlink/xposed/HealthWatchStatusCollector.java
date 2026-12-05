@@ -80,6 +80,7 @@ final class HealthWatchStatusCollector {
     private Field chargeMapField;
     private volatile boolean installed;
     private volatile String lastKnownName = "";
+    private volatile HealthCooperativeReadiness.WatchDeviceInfo appearance = HealthCooperativeReadiness.WatchDeviceInfo.DISCONNECTED;
     private volatile String lastKnownMac = "";
     private volatile int cachedBattery = -1;
     private volatile boolean cachedCharging;
@@ -180,11 +181,17 @@ final class HealthWatchStatusCollector {
     /** Refreshes watch status (call on worker thread). */
     WatchStatusSnapshot snapshot(boolean allowActiveQuery, boolean forceQuery) {
         HealthCooperativeReadiness.WatchDeviceInfo info = readiness != null
-                ? readiness.readWatchDeviceInfo()
+                ? readiness.readWatchDeviceInfo(true, lastKnownMac)
                 : HealthCooperativeReadiness.WatchDeviceInfo.DISCONNECTED;
+        if (!info.rawMac().isBlank()) {
+            appearance = info;
+            if (!info.rawMac().equalsIgnoreCase(lastKnownMac)) { cachedBattery=-1;cachedCharging=false;lastUpdatedAtMs=0; }
+            lastKnownMac=info.rawMac();lastKnownName=info.deviceName();
+        }
         if (!info.connected()) {
+            var a=appearance;
             return new WatchStatusSnapshot(false, lastKnownName, lastKnownMac, cachedBattery, false, lastUpdatedAtMs,
-                    -1, "", "", "");
+                    a.productType(), a.hiLinkDeviceId(), a.deviceModel(), a.deviceSubModelId());
         }
         String mac = info.rawMac();
         String name = info.deviceName();

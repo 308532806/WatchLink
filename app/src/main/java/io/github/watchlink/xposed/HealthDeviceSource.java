@@ -18,7 +18,7 @@ final class HealthDeviceSource implements AutoCloseable {
         try{if(getSentFromUid()!=app.getPackageManager().getApplicationInfo(HealthSyncConfig.OHEALTH,0).uid)return;}catch(Exception unavailable){return;}
         Bundle extras=intent.getExtras();if(extras==null)return;IBinder reply=extras.getBinder("reply");String nonce=extras.getString("nonce");if(reply==null||nonce==null||nonce.length()!=36)return;
         try{worker.execute(()->{if(closed||!settings.isHealthDeviceEnabled())return;var s=collector.snapshot();if(s.watchName().isBlank())return;Bundle value=new Bundle();
-            try{value.putString("identity",HuaweiHealthReader.hash("device:"+s.rawMac()+":"+s.deviceModel()));}catch(Exception unavailable){return;}
+            try{value.putString("identity",HuaweiHealthReader.hash("device:"+s.rawMac()));}catch(Exception unavailable){return;}
             value.putString("name",s.watchName().substring(0,Math.min(100,s.watchName().length())));value.putString("model",s.deviceModel());value.putBoolean("connected",s.connected());value.putInt("battery",s.batteryPercent());value.putBoolean("charging",s.charging());value.putLong("updated",s.updatedAtMs());
             var icon=images.resolveForWatch(s.productType(),s.hiLinkDeviceId(),s.deviceModel(),s.deviceSubModelId(),s.watchName());if(icon!=null&&icon.valid())value.putByteArray("image",icon.pngBytes());
             if(!closed&&settings.isHealthDeviceEnabled())HealthDeviceWire.reply(reply,nonce,value);

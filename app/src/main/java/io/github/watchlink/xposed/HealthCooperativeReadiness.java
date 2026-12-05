@@ -53,6 +53,7 @@ final class HealthCooperativeReadiness {
     private final Method manager, connected, identify, expand, deviceNameMethod,
             productTypeMethod, hiLinkIdMethod, deviceModelMethod, deviceSubModelIdMethod;
     private final Object mainDevices;
+    private Object boundDevices;
 
     @RequiresApi(34)
     HealthCooperativeReadiness(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols)
@@ -66,6 +67,7 @@ final class HealthCooperativeReadiness {
         Class<?> device = installer.target("com.huawei.health.devicemgr.business.entity.DeviceInfo");
         Class<?> mode = installer.target("com.huawei.health.devicemgr.api.constant.HwGetDevicesMode");
         mainDevices = mode.getField("CONNECTED_MAIN_DEVICES").get(null);
+        try { boundDevices = mode.getField("ACTIVE_MAIN_DEVICES").get(null); } catch (ReflectiveOperationException ignored) {}
         connected = installer.method(api, "getDeviceList", List.class, false, mode,
                 installer.target("com.huawei.health.devicemgr.business.entity.HwGetDevicesParameter"), String.class);
         identify = installer.method(device, "getDeviceIdentify", String.class, false);
@@ -171,9 +173,23 @@ final class HealthCooperativeReadiness {
     }
 
     /** Returns primary wearable connection state, raw MAC, and display name for status & device-card sync. */
-    WatchDeviceInfo readWatchDeviceInfo() {
+    WatchDeviceInfo readWatchDeviceInfo() { return readWatchDeviceInfo(false, ""); }
+
+    /** Bound-device metadata is for presentation only, never evidence of connection. */
+    WatchDeviceInfo readWatchDeviceInfo(boolean includeBound, String expectedKey) {
         try {
             List<?> devices = connectedDevices(mainDevices);
+            boolean isConnected = devices != null && !devices.isEmpty();
+            if (!isConnected && includeBound && boundDevices != null) {
+                devices = connectedDevices(boundDevices);
+                if (devices == null) return WatchDeviceInfo.DISCONNECTED;
+                if (expectedKey != null && !expectedKey.isBlank()) {
+                    java.util.ArrayList<Object> matching = new java.util.ArrayList<>();
+                    for(Object candidate:devices)if(candidate!=null&&expectedKey.equalsIgnoreCase((String)identify.invoke(candidate)))matching.add(candidate);
+                    devices=matching;
+                }
+                if (devices.size() != 1) return WatchDeviceInfo.DISCONNECTED;
+            }
             if (devices == null || devices.isEmpty()) return WatchDeviceInfo.DISCONNECTED;
             for (Object device : devices) {
                 if (device == null) continue;
@@ -204,7 +220,7 @@ final class HealthCooperativeReadiness {
                     Object rawSub = deviceSubModelIdMethod.invoke(device);
                     if (rawSub instanceof String s) deviceSubModelId = s.trim();
                 }
-                return new WatchDeviceInfo(true, key, name, productType, hiLinkId, deviceModel, deviceSubModelId);
+                return new WatchDeviceInfo(isConnected, key, name, productType, hiLinkId, deviceModel, deviceSubModelId);
             }
             return WatchDeviceInfo.DISCONNECTED;
         } catch (Exception unavailable) {
