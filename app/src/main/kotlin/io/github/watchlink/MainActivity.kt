@@ -1,5 +1,7 @@
 package io.github.watchlink
 
+import android.content.Intent
+import io.github.watchlink.setup.SettingsPageRoute
 import android.os.Build
 import android.os.Bundle
 import android.window.OnBackInvokedCallback
@@ -24,6 +26,22 @@ class MainActivity : ComponentActivity() {
                 page = WatchLinkPage.HOME,
             )
         }
+        if (savedInstanceState == null) consumeRoute(intent)
+        else intent.removeExtra(SettingsPageRoute.EXTRA)
+    }
+
+    private fun consumeRoute(incoming: Intent) {
+        val target = runCatching { incoming.getStringExtra(SettingsPageRoute.EXTRA) }.getOrNull()
+        incoming.removeExtra(SettingsPageRoute.EXTRA)
+        SettingsPageRoute.accept(target)?.let {
+            startActivity(SubPageActivity.intent(this, WatchLinkPage.valueOf(it)))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeRoute(intent)
     }
 
     override fun onResume() {

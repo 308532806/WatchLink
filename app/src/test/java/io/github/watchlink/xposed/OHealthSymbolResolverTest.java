@@ -7,6 +7,7 @@ public class OHealthSymbolResolverTest {
         String apk=System.getenv("WATCHLINK_OHEALTH_APK"); Assume.assumeTrue(apk!=null);
         var symbols=OHealthSymbolResolver.resolve(null,apk);
         assertTrue("Missing anchors: "+symbols.keySet(),symbols.keySet().containsAll(OHealthSymbolResolver.REQUIRED));
+        for(String tag:OHealthSymbolResolver.DEVICE_TAGS){assertNotNull(tag,symbols.get("DeviceMenu:"+tag));System.out.println(tag+"="+symbols.get("DeviceMenu:"+tag));}
         assertTrue(symbols.containsKey("WristTemperatureCard"));
         assertTrue(symbols.containsKey("HrvRepository"));
     }

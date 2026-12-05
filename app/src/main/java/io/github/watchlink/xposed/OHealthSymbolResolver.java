@@ -10,20 +10,23 @@ import java.util.zip.ZipFile;
 
 /** 6.11.11: SleepSignsCard and SleepDayViewPageCard tags plus the exact bean callback shape. */
 public final class OHealthSymbolResolver {
+    public static final Set<String> DEVICE_TAGS=Set.of("DeviceInfoItem","MenuKeepAliveView","MenuWechatSettingView","MenuNotificationItem","MenuSportHealthView","MenuIWatchFluidItem","MenuClockView","MenuCalendarView","MenuSleepItem","MenuAboutItem","MenuMoreView");
     static Map<String,String> cached(android.content.Context app){
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
-        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v13",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
+        var cache=new ApkSymbolCache(app,"ohealth_ui");var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v14",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v13",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v12",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v11",sources.toArray(new String[0])));if(result.isEmpty())result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v10",sources.toArray(new String[0])));return available(result);
     }
     public static Map<String,String> resolve(android.content.Context app)throws Exception {
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v13",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v14",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
-        if(cached.keySet().containsAll(REQUIRED)) return available(cached);
+        if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t))) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();
+        Map<String,Set<String>> icons=new HashMap<>();
         for(String tag:REQUIRED) candidates.put(tag,new HashSet<>());
+        for(String tag:DEVICE_TAGS)candidates.put("DeviceMenu:"+tag,new HashSet<>());
         candidates.put("HrvRepository",new HashSet<>());
         candidates.put("WristTemperatureCard",new HashSet<>());
         for(String source:sources) try(ZipFile zip=new ZipFile(source)) {
@@ -32,6 +35,7 @@ public final class OHealthSymbolResolver {
                 var e=entries.nextElement(); if(!e.getName().matches("classes(?:[0-9]+)?\\.dex")) continue;
                 try(var in=new BufferedInputStream(zip.getInputStream(e))) {
                     for(var cls:DexBackedDexFile.fromInputStream(null,in).getClasses()) {
+                        for(var m:cls.getMethods())if(m.getParameterTypes().equals(List.of("Ljava/lang/Object;"))&&m.getReturnType().equals("V")&&m.getImplementation()!=null)for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference f&&f.getDefiningClass().equals("Lcom/heytap/health/device_settings/impl/R$drawable;"))icons.computeIfAbsent(cls.getType().substring(1,cls.getType().length()-1).replace('/','.'),k->new HashSet<>()).add(f.getName());
                         List<String> callbacks=new ArrayList<>(); Set<String> tags=new HashSet<>();List<MethodReference> calls=new ArrayList<>();
                         for(var m:cls.getMethods()) if(m.getImplementation()!=null && m.getParameterTypes().isEmpty() && (m.getAccessFlags()&8)!=0) {
                             for(var i:m.getImplementation().getInstructions()) if(i instanceof ReferenceInstruction ref && ref.getReference() instanceof MethodReference call
@@ -68,10 +72,27 @@ public final class OHealthSymbolResolver {
                                     if(ref.getReference() instanceof MethodReference call)calls.add(call);
                                 }
                         }
-                        if(cls.getType().equals("Lcom/heytap/health/device/tab/NewDeviceFragment;"))for(var m:cls.getMethods())if(m.getImplementation()!=null){boolean projected=false;for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r){
-                            if(r.getReference() instanceof StringReference str&&Set.of("MenuNotificationItem","MenuSportHealthView").contains(str.getString()))projected=true;
-                            if(projected&&r.getReference() instanceof MethodReference call&&call.getName().equals("<init>")&&call.getDefiningClass().startsWith("Lcom/heytap/health/device/tab/itemview/")){candidates.get("DeviceItems").add(call.getDefiningClass().substring(1,call.getDefiningClass().length()-1).replace('/','.'));projected=false;}
-                        }}
+                        // R8 inlines many constructors into NewDeviceFragment. Track register
+                        // identity through NEW_INSTANCE and constructor calls, not instruction proximity.
+                        for(var m:cls.getMethods())if(m.getImplementation()!=null){
+                            Map<Integer,String> allocated=new HashMap<>(),strings=new HashMap<>();
+                            for(var ins:m.getImplementation().getInstructions()){
+                                if(ins instanceof ReferenceInstruction r&&ins instanceof com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction reg){
+                                    if(ins.getOpcode()==com.android.tools.smali.dexlib2.Opcode.NEW_INSTANCE&&r.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.TypeReference t)allocated.put(reg.getRegisterA(),t.getType());
+                                    if(r.getReference() instanceof StringReference t)strings.put(reg.getRegisterA(),t.getString());
+                                }
+                                if(ins instanceof ReferenceInstruction r&&r.getReference() instanceof MethodReference call&&call.getName().equals("<init>")&&call.getParameterTypes().equals(List.of("Ljava/lang/String;","Lcom/heytap/health/device/tab/controller/DeviceTabAdapterController;"))&&ins instanceof com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction regs){
+                                    String tag=strings.get(regs.getRegisterD());
+                                    String type=allocated.get(regs.getRegisterC());
+                                    if(type==null&&m.getName().equals("<init>")){
+                                        type=cls.getType();
+                                    }
+                                    if(type!=null&&tag!=null&&DEVICE_TAGS.contains(tag)){
+                                        candidates.get("DeviceMenu:"+tag).add(type.substring(1,type.length()-1).replace('/','.'));
+                                    }
+                                }
+                            }
+                        }
                         boolean itemBase=false;for(var m:cls.getMethods())if(m.getName().equals("<init>")&&m.getImplementation()!=null)for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof StringReference text&&text.getString().equals("tab_"))itemBase=true;
                         if(itemBase)for(var m:cls.getMethods())if(m.getReturnType().equals("V")&&m.getParameterTypes().isEmpty()&&m.getImplementation()!=null){
                             Map<Integer,Integer> constants=new HashMap<>();for(var i:m.getImplementation().getInstructions()){
@@ -121,6 +142,10 @@ public final class OHealthSymbolResolver {
         }
         Map<String,String> result=new HashMap<>();
         for(var e:candidates.entrySet()) result.put(e.getKey(),(e.getKey().equals("SqlPrepare")||e.getKey().equals("DeviceItems"))&&!e.getValue().isEmpty()?String.join(";",new TreeSet<>(e.getValue())):e.getValue().size()==1?e.getValue().iterator().next():"!unavailable");
+        Set<String> deviceClasses=new TreeSet<>();
+        for(String tag:DEVICE_TAGS){String name=result.get("DeviceMenu:"+tag);if(name!=null&&!name.startsWith("!"))deviceClasses.add(name);}
+        result.put("DeviceItems",String.join(";",deviceClasses));
+        for(String tag:DEVICE_TAGS){Set<String> values=icons.get(result.get("DeviceMenu:"+tag));if(values!=null&&values.size()==1)result.put("DeviceIcon:"+tag,values.iterator().next());}
         if(cache!=null)cache.write(fp,result); return available(result);
     }
     static final Set<String> REQUIRED=Set.of("SleepSignsCard","SleepDayViewPageCard","UiAccount","WristTemperatureCard","HrvRepository","HRVCard","HrvDetailRepository","DevicesAbility","SqlPrepare","EcgPoints","EcgHorizontalOffset","EcgPreview","EcgPreviewBorder","EcgPreviewStyle","SportFileWrite","SportFileRead","SportGpsRead","DeviceRefresh","DeviceWrapper","DeviceItems","DeviceItemShow","DeviceItemHide","DeviceSelfEvent","WristStatMapper","WristLastMapper");

@@ -32,7 +32,21 @@ public class HealthSyncContractsTest {
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
   for(String name:symbols.get("DeviceItems").split(";")){var item=classes.get("L"+name.replace('.','/')+";");if((item.getAccessFlags()&1024)!=0)continue;
    for(String arg:List.of("Ljava/lang/Object;","Landroid/view/View;")){Set<String> names=new HashSet<>();for(var c=item;c!=null;c=classes.get(c.getSuperclass()))for(var m:shape(c,"V",List.of(arg)))if((m.getAccessFlags()&1024)!=0)names.add(m.getName());assertEquals(name+" "+arg,1,names.size());}items++;
-  }assertTrue("Only the projected native item classes: "+symbols.get("DeviceItems"),items>=3&&items<=4);
+  }assertTrue("Only the projected native item classes: "+symbols.get("DeviceItems"),items==OHealthSymbolResolver.DEVICE_TAGS.size());
+  for(String tag:OHealthSymbolResolver.DEVICE_TAGS){
+   var item=classes.get("L"+symbols.get("DeviceMenu:"+tag).replace('.','/')+";");assertNotNull(tag,item);
+   if(tag.equals("DeviceInfoItem"))continue;
+   assertNotNull("Native icon for "+tag,symbols.get("DeviceIcon:"+tag));
+   boolean layout=false;Set<String> click=new HashSet<>();Set<String> ids=new HashSet<>();
+   for(var c=item;c!=null;c=classes.get(c.getSuperclass()))for(var m:c.getMethods()){
+    if((m.getAccessFlags()&1024)!=0&&m.getReturnType().equals("V")&&m.getParameterTypes().isEmpty())click.add(m.getName());
+    if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())if(ins instanceof com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference field){
+     layout|=field.getName().equals("settings_viewholder_prominent");ids.add(field.getName());
+    }
+   }
+   assertTrue(tag+" native layout",layout);assertEquals(tag+" click callback",1,click.size());
+   assertTrue(tag+" native controls",ids.containsAll(Set.of("tv_prominent_vaule","iv_prominent_icon","tv_device_more_right","iv_device_more_point")));
+  }
   var preview=classes.get("L"+symbols.get("EcgPreview").replace('.','/')+";");long times=0;
   for(var c=preview;c!=null;c=classes.get(c.getSuperclass()))for(var f:c.getFields())if(f.getType().equals("J")&&(f.getAccessFlags()&8)==0)times++;
   assertEquals("ECG list timestamp contract",1,times);
