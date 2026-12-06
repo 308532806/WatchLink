@@ -9,6 +9,7 @@ public class OHealthSymbolResolverTest {
         assertTrue("Missing anchors: "+symbols.keySet(),symbols.keySet().containsAll(OHealthSymbolResolver.REQUIRED));
         for(String tag:OHealthSymbolResolver.DEVICE_TAGS){assertNotNull(tag,symbols.get("DeviceMenu:"+tag));System.out.println(tag+"="+symbols.get("DeviceMenu:"+tag));}
         for(String key:new java.util.TreeSet<>(OHealthPanelSymbols.KEYS)){assertNotNull(key,symbols.get(key));System.out.println(key+"="+symbols.get(key));}
+        for(String key:new java.util.TreeSet<>(OHealthEcgSymbols.KEYS)){assertNotNull(key,symbols.get(key));System.out.println(key+"="+symbols.get(key));}
         assertTrue(symbols.containsKey("WristTemperatureCard"));
         assertTrue(symbols.containsKey("HrvRepository"));
         for(String key:java.util.List.of("HrvPreviewMode","HrvPreviewData","HomePullRefresh","HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses"))assertNotNull(key,symbols.get(key));

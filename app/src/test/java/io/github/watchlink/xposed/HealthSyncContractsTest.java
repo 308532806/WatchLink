@@ -65,6 +65,7 @@ public class HealthSyncContractsTest {
   long mutableStrings=0,sets=0;for(var f:controller.getFields()){if(f.getType().equals("Ljava/lang/String;")&&(f.getAccessFlags()&(8|16))==0)mutableStrings++;if(f.getType().equals("Lcom/heytap/health/devicemanager/lock/LockSortTreeSet;"))sets++;}assertEquals(1,mutableStrings);assertEquals(1,sets);
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
   nativePanelContracts(classes,symbols);
+  nativeEcgPresentationContracts(classes,symbols);
   var base=classes.get("L"+symbols.get("HomeBaseCard").replace('.','/')+";");assertNotNull(base);
   var bind=shape(base,"V",List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;"));
   assertEquals(1,bind.size());assertEquals(symbols.get("HomeBaseCardBind"),bind.get(0).getName());
@@ -285,6 +286,39 @@ public class HealthSyncContractsTest {
   assertEquals(List.of(target+"#"+symbols.placeholderIconMethod()),matches);assertTrue(typeName);assertTrue("Native click parameter copy ABI",clickParam);assertTrue("Native boolean parameter format",booleanFormat);
   assertTrue("Hidden card editor shares the helper",callers.contains("Lcom/oplus/mydevices/deviceui/edit/HiddenCardsEditFragment;"));
   assertTrue("Home card image loader also calls the helper",callers.size()>=2);
+ }
+ private static void nativeEcgPresentationContracts(Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes,Map<String,String> symbols){
+  String record="Lcom/heytap/databaseengine/model/ECGRecord;";
+  var row=classes.get("L"+symbols.get("EcgRecordRow").replace('.','/')+";");assertNotNull(row);
+  long times=0;for(var f:row.getFields())if((f.getAccessFlags()&8)==0&&f.getType().equals("J"))times++;assertEquals(1,times);
+  var home=classes.get("L"+symbols.get("EcgHomeCard").replace('.','/')+";");assertNotNull(home);
+  long models=0;for(var f:home.getFields())if((f.getAccessFlags()&8)==0&&f.getType().equals(record))models++;assertEquals(1,models);
+  assertTrue(strings(home).contains("ECGCard"));
+  assertEquals(1,shape(home,"V",List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;")).stream().filter(m->m.getName().equals(symbols.get("HomeBaseCardBind"))).count());
+  List<String> args=List.of("Lcom/heytap/sporthealth/blib/adapter/holder/JViewHolder;","I","Ljava/util/List;","Lcom/heytap/sporthealth/blib/adapter/face/OnViewClickListener;");
+  for(var e:Map.of("EcgRecordRow","item_ecg_record_simp_msg","EcgRecordsHeader","item_ecg_records_head","EcgExpertHeader","item_ecg_expert_head_layout").entrySet()){
+   var c=classes.get("L"+symbols.get(e.getKey()).replace('.','/')+";");assertNotNull(c);
+   assertEquals(1,shape(c,"V",args).stream().filter(m->m.getName().equals("onBindViewHolder")).count());
+   Set<String> layouts=new HashSet<>();for(var m:c.getMethods())if(m.getName().equals("bindLayout")&&m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference f&&f.getDefiningClass().endsWith("/R$layout;"))layouts.add(f.getName());
+   assertEquals(Set.of(e.getValue()),layouts);
+  }
+  String[] service=symbols.get("EcgServiceBind").split("#");var layout=classes.get("L"+service[0].replace('.','/')+";");assertNotNull(layout);
+  assertEquals(1,shape(layout,"V",List.of(record)).size());assertEquals(service[1],shape(layout,"V",List.of(record)).get(0).getName());
+  assertTrue(strings(layout).contains("EcgServiceLayout > bindEcgRecord"));
+  var footer=classes.get("Lcom/heytap/health/operation/ecg/weiget/BottomTipDecoration;");assertNotNull(footer);
+  assertEquals(1,shape(footer,"V",List.of("Landroid/graphics/Canvas;","Landroidx/recyclerview/widget/RecyclerView;","Landroidx/recyclerview/widget/RecyclerView$State;")).stream().filter(m->m.getName().equals("onDrawOver")).count());
+  assertTrue(hasField(classes.get("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;"),"itemView","Landroid/view/View;"));
+  // Resource names and native ownership/accessors used by the UI hooks, without changing models.
+  var resource=classes.get("Lcom/heytap/health/operation/R$id;");
+  for(String id:List.of("ecg_expert_layout","ecg_persion_state_layout","ecg_service_sffx","group_state","bt_ecg_add","fit_tv_edit","fit_tv_title","item_ecg_record_expert_state"))assertTrue(id,hasField(resource,id,"I"));
+  assertTrue(hasField(classes.get("Lcom/heytap/health/healthecg/R$id;"),"tv_ecg_detail_note","I"));
+  assertTrue(hasField(classes.get("Lcom/heytap/health/health/impl/R$id;"),"tv_content","I"));
+  var common=classes.get("Lcom/heytap/health/main/card/common/HealthCommonCardView;");assertNotNull(common);
+  assertEquals(1,shape(common,"V",List.of("Ljava/lang/String;")).stream().filter(m->m.getName().equals("setDataModel")).count());
+  assertEquals(1,shape(common,"V",List.of("J")).stream().filter(m->m.getName().equals("setDataNoticeToTime")).count());
+  assertEquals(1,shape(common,"Ljava/lang/String;",List.of()).stream().filter(m->m.getName().equals("getTitle")).count());
+  assertTrue(hasField(classes.get("Lcom/heytap/health/health/R$string;"),"health_ecg_title","I"));
+  for(String method:List.of("getDeviceUniqueId","getSsoid","getStartTimestamp","getClientDataId","getData"))assertMethod(classes,classes.get(record),method);
  }
  private static Set<String> strings(com.android.tools.smali.dexlib2.iface.ClassDef c){
   Set<String> out=new HashSet<>();for(var m:c.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())

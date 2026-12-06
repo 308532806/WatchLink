@@ -59,6 +59,9 @@ final class OHealthUiBridge implements AutoCloseable {
         nativePanel = new OHealthNativePanelBridge(module,loader,app,settings);
         try { nativePanel.installEarly(); }
         catch (Throwable e) { nativePanel.unavailable(); ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
+        ecgPage=new OHealthEcgBridge(module,loader,app,settings,this);
+        try { ecgPage.installEarly(); }
+        catch(Exception e) { ecgPage.close();ecgPage=null;ProbeLog.info("HEALTH_SYNC_ECG_EARLY_UNAVAILABLE error="+e.getClass().getSimpleName()); }
         metricCards=new OHealthMetricCards(module,loader,app,settings,this);
         try { metricCards.installEarly(); }
         catch(Exception e) { metricCards.close();metricCards=null;ProbeLog.info("HEALTH_SYNC_CARD_EARLY_UNAVAILABLE error="+e.getClass().getSimpleName()); }
@@ -155,7 +158,7 @@ final class OHealthUiBridge implements AutoCloseable {
             }catch(Exception e){ProbeLog.info("HEALTH_SYNC_SLEEP_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
             OHealthWristPage page=new OHealthWristPage(module,loader,app,settings,this);
             try {page.install(symbols);wristPage=page;}catch(Exception e){page.close();ProbeLog.info("HEALTH_SYNC_WRIST_PAGE_UNAVAILABLE error="+e.getClass().getSimpleName());}
-            OHealthEcgBridge ecg=new OHealthEcgBridge(module,loader,app,settings,this);
+            OHealthEcgBridge ecg=ecgPage!=null?ecgPage:new OHealthEcgBridge(module,loader,app,settings,this);
             try{ecg.install();ecgPage=ecg;}catch(Exception e){ecg.close();ProbeLog.info("HEALTH_SYNC_ECG_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
             if(metricCards==null)metricCards=new OHealthMetricCards(module,loader,app,settings,this);
             try{metricCards.install(symbols);}catch(Exception e){metricCards.close();ProbeLog.info("HEALTH_SYNC_METRIC_CARDS_UNAVAILABLE error="+e.getClass().getSimpleName());}
