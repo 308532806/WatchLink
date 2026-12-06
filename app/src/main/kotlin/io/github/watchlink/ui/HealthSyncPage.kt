@@ -60,9 +60,8 @@ private fun HealthSyncContent(
     val context = LocalContext.current
     val scope = state.scope
     val settings = scope?.settings()
-    val ohealthInstalled = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(HealthSyncConfig.OHEALTH, 0); true }
-            .getOrDefault(false)
+    val ohealthInstalled = state.checks?.ohealthInstalled ?: remember(context) {
+        HealthSyncConfig.installed(context)
     }
     val remoteReady = scope?.remotePrefsSupported() == true
     val ohealthGranted = scope?.ohealthGranted() == true
@@ -106,7 +105,7 @@ private fun HealthSyncContent(
     }
 
     fun saveToggle(key: String, value: Boolean) {
-        if (saving) return
+        if (!ohealthInstalled || saving) return
         saving = true
         saveNotice = null
         ModuleScope.writeHealthSyncSwitch(key, value) { ok ->
@@ -121,7 +120,7 @@ private fun HealthSyncContent(
     }
 
     fun enableAllMetrics() {
-        if (saving) return
+        if (!ohealthInstalled || saving) return
         saving = true
         saveNotice = null
         ModuleScope.writeHealthSyncSwitches(allHealthSyncMetricKeys, true) { ok ->
@@ -136,7 +135,7 @@ private fun HealthSyncContent(
     }
 
     fun triggerSyncNow() {
-        if (syncing || saving) return
+        if (!ohealthInstalled || syncing || saving) return
         syncing = true
         saveNotice = null
         HealthSyncControl.request(context, HealthSyncConfig.OHEALTH, "sync") { reply ->
@@ -145,7 +144,7 @@ private fun HealthSyncContent(
         }
     }
 
-    val canEdit = remoteReady && !saving && !syncing
+    val canEdit = ohealthInstalled && remoteReady && !saving && !syncing
     val canToggleMaster = ohealthInstalled && remoteReady && !saving && (!syncing || masterEnabled)
 
     val masterSummary = when {
@@ -314,8 +313,8 @@ private fun HealthSyncContent(
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
                 title = "接口检查与作用域",
-                summary = "同步异常时检查两端应用接口或刷新状态",
-                onClick = { showDiagnostics = !showDiagnostics },
+                summary = if (ohealthInstalled) "同步异常时检查两端应用接口或刷新状态" else "未检测到 OPPO 健康",
+                onClick = if (ohealthInstalled) ({ showDiagnostics = !showDiagnostics }) else null,
                 endActions = {
                     Text(
                         text = if (showDiagnostics) "收起" else "展开",
@@ -324,7 +323,7 @@ private fun HealthSyncContent(
                     )
                 },
             )
-            ExpandableSection(visible = showDiagnostics) {
+            ExpandableSection(visible = ohealthInstalled && showDiagnostics) {
                 HorizontalDivider()
                 BasicComponent(
                     title = "检查华为运动健康接口",
@@ -332,7 +331,7 @@ private fun HealthSyncContent(
                     endActions = {
                         TextButton(
                             text = if (probingHuawei) "检查中…" else "检查",
-                            enabled = !probingHuawei && !syncing,
+                            enabled = ohealthInstalled && !probingHuawei && !syncing,
                             onClick = {
                                 probingHuawei = true
                                 huaweiProbeText = "正在检查…"

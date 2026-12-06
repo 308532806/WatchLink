@@ -33,6 +33,8 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
 
     private final Map<Activity, Boolean> nightAvailable = new WeakHashMap<>();
     private final Map<Activity, View> selectors = new WeakHashMap<>();
+    private final Map<Activity, TemperatureModeTransition> transitions = new WeakHashMap<>();
+    private final Map<Activity, List<Integer>> selectorModes = new WeakHashMap<>();
     private final Map<View, CharSequence> titles = new WeakHashMap<>();
     private final XposedInterface module;
     private final ClassLoader loader;
@@ -61,6 +63,24 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         List<TemperatureSeries.Day> days = List.of();
         boolean body;
         int color;
+
+    }
+
+    /** Copy the host XML typography before its empty-state logic reduces the number size. */
+    private record TextStyle(Typeface face, float size, float spacing, float scale,
+                             boolean fakeBold, String features, String variation) {
+        static TextStyle of(TextView v) {
+            return new TextStyle(v.getTypeface(), v.getTextSize(), v.getLetterSpacing(),
+                    v.getTextScaleX(), v.getPaint().isFakeBoldText(),
+                    v.getFontFeatureSettings(), v.getFontVariationSettings());
+        }
+        void apply(TextView v) {
+            v.setTypeface(face);
+            v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size);
+            v.setLetterSpacing(spacing); v.setTextScaleX(scale);
+            v.setFontFeatureSettings(features); v.setFontVariationSettings(variation);
+            v.getPaint().setFakeBoldText(fakeBold);
+        }
     }
 
     @FunctionalInterface
@@ -87,6 +107,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         LinearLayout header, legend, cards;
         TextView captionView, numberView, unitView, metaView, badgeView;
         Typeface mediumFace, regularFace;
+        TextStyle numberStyle, unitStyle, labelStyle, detailStyle;
         final Map<View, ViewState> views = new LinkedHashMap<>();
         final List<View> injected = new ArrayList<>();
 
@@ -370,7 +391,6 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                                 mode = preferred;
                             }
                             switchMode(a, mode);
-                            installSelector(a);
                         } catch (Exception e) {
                             failure("LOAD", e);
                         }
@@ -422,62 +442,81 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         installSelector(a);
     }
 
-    private void installSelector(Activity a) {
-        View old = selectors.remove(a);
-        if (old != null && old.getParent() instanceof ViewGroup p) p.removeView(old);
+    private void selectMode(Activity a, int mode) {
+        int previous = a.getIntent().getIntExtra(MODE_EXTRA, 1);
+        if (!enabled() || previous == mode) return;
+        TemperatureModeTransition transition = transitions.computeIfAbsent(a, ignored -> new TemperatureModeTransition());
+        try {
+            long token = transition.capture(find(a, "vp_health_wrist_temperature_history"));
+            switchMode(a, mode);
+            // Rendering is queued first; the pager retains its native period and scroll state.
+            main.post(() -> { if (!closed) transition.play(token, mode > previous ? 1 : -1); else transition.close(); });
+        } catch (Exception e) { transition.close(); failure("MODE", e); }
+    }
+
+    private void installSelector(Activity a) throws Exception {
         var data = available.get(a);
         if (data == null) return;
         List<Integer> modes = new ArrayList<>();
         if (Boolean.TRUE.equals(nightAvailable.get(a))) modes.add(0);
         if (!data.points().isEmpty()) modes.add(1);
         if (!data.body().isEmpty()) modes.add(2);
+        View shell = selectors.get(a);
+        if (!modes.equals(selectorModes.get(a))) {
+            if (shell != null && shell.getParent() instanceof ViewGroup p) p.removeView(shell);
+            selectors.remove(a); selectorModes.remove(a); shell = null;
+        }
         if (modes.size() < 2) return;
+        int position = modes.indexOf(a.getIntent().getIntExtra(MODE_EXTRA, 1));
+        if (shell != null) {
+            call(((ViewGroup) shell).getChildAt(0), "selectSegmentAt", new Class<?>[]{int.class}, Math.max(0, position));
+            return;
+        }
         View tab = find(a, "segment_wrist_temperature_history");
         if (tab == null || !(tab.getParent() instanceof ViewGroup parent)) return;
         View duplicate = parent.findViewWithTag(TAG + "selector");
         if (duplicate != null) parent.removeView(duplicate);
-
-        // Full-width segmented pill bar below the native 周/月/年 bar with a subtle trough
-        // and coral active pill, matching OPPO Health's clean rounded geometry.
-        LinearLayout shell = new LinearLayout(a);
-        shell.setTag(TAG + "selector");
-        shell.setPadding(dp(a, 16), dp(a, 4), dp(a, 16), dp(a, 8));
-        LinearLayout bar = new LinearLayout(a);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(dp(a, 3), dp(a, 3), dp(a, 3), dp(a, 3));
-        bar.setBackground(round(a, dark(a) ? Color.rgb(36, 36, 40) : Color.rgb(242, 243, 245), 21));
-        shell.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-
-        int selected = a.getIntent().getIntExtra(MODE_EXTRA, 1);
-        Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-        Typeface regular = Typeface.create("sans-serif", Typeface.NORMAL);
-        int coral = accent(a);
-        int activeBg = tint(coral, dark(a) ? 50 : 30);
-
-        for (int mode : modes) {
-            boolean active = mode == selected;
-            TextView tabItem = new TextView(a);
-            tabItem.setText(mode == 0 ? "夜间腕温" : mode == 1 ? "皮肤温度" : "体温");
-            tabItem.setTextSize(14);
-            tabItem.setTypeface(active ? medium : regular);
-            tabItem.setIncludeFontPadding(false);
-            tabItem.setGravity(Gravity.CENTER);
-            tabItem.setMinHeight(dp(a, 36));
-            tabItem.setTextColor(active ? coral : secondary(a));
-            tabItem.setBackground(round(a, active ? activeBg : Color.TRANSPARENT, 18));
-            tabItem.setSelected(active);
-            bar.addView(tabItem, new LinearLayout.LayoutParams(0, -2, 1));
-            tabItem.setOnClickListener(v -> {
-                if (!enabled() || mode == a.getIntent().getIntExtra(MODE_EXTRA, 1)) return;
-                try {
-                    switchMode(a, mode);
-                } catch (Exception e) {
-                    failure("MODE", e);
+        LinearLayout container = new LinearLayout(a);
+        container.setTag(TAG + "selector");
+        container.setPadding(dp(a, 16), dp(a, 4), dp(a, 16), dp(a, 8));
+        // Use exactly the host's period selector, including its moving pill and text animation.
+        View bar = (View) Class.forName("com.heytap.health.base.ui.widget.HealthSegmentButtonLayout", false, loader)
+                .getConstructor(Context.class).newInstance(a);
+        call(bar, "setSegmentButtons", new Class<?>[]{String[].class}, (Object) modes.stream()
+                .map(mode -> mode == 0 ? "夜间腕温" : mode == 1 ? "皮肤温度" : "体温").toArray(String[]::new));
+        call(bar, "setMaterialEffectEnabled", new Class<?>[]{boolean.class}, false);
+        call(bar, "setSegmentHeight", new Class<?>[]{float.class}, 36f);
+        call(bar, "selectSegmentAt", new Class<?>[]{int.class}, Math.max(0, position));
+        Class<?> listener = Class.forName("com.coui.appcompat.segmentbutton.COUISegmentButtonLayout$OnSegmentSelectedListener", false, loader);
+        Object callback = Proxy.newProxyInstance(loader, new Class<?>[]{listener}, (proxy, method, args) -> {
+            if (method.getDeclaringClass() == Object.class) return switch (method.getName()) {
+                case "hashCode" -> System.identityHashCode(proxy); case "equals" -> proxy == args[0]; default -> "WatchLinkTemperatureSelector";
+            };
+            if (args != null && args.length == 1 && args[0] instanceof Integer index && index >= 0 && index < modes.size()) selectMode(a, modes.get(index));
+            return null;
+        });
+        call(bar, "setOnSegmentSelectedListener", new Class<?>[]{listener}, callback);
+        // Horizontal gestures on the mode strip change mode; native chart/period gestures remain native.
+        for (int i = 0; i < modes.size(); i++) {
+            View segment = (View) call(bar, "getSegmentAt", new Class<?>[]{int.class}, i);
+            segment.setOnTouchListener(new View.OnTouchListener() {
+                float x, y; boolean swipe;
+                @Override public boolean onTouch(View v, MotionEvent event) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) { x=event.getX(); y=event.getY(); swipe=false; }
+                    float dx=event.getX()-x, dy=event.getY()-y;
+                    if (event.getActionMasked()==MotionEvent.ACTION_MOVE && Math.abs(dx)>dp(a,24) && Math.abs(dx)>Math.abs(dy)*1.5f) { swipe=true; v.getParent().requestDisallowInterceptTouchEvent(true); }
+                    if (event.getActionMasked()==MotionEvent.ACTION_UP && swipe) {
+                        int next=modes.indexOf(a.getIntent().getIntExtra(MODE_EXTRA,1))+(dx<0?1:-1);
+                        if(next>=0&&next<modes.size())selectMode(a,modes.get(next));
+                        v.setPressed(false); return true;
+                    }
+                    return swipe;
                 }
             });
         }
-        parent.addView(shell, parent.indexOfChild(tab) + 1, new ViewGroup.LayoutParams(-1, -2));
-        selectors.put(a, shell);
+        container.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(container, parent.indexOfChild(tab) + 1, new ViewGroup.LayoutParams(-1, -2));
+        selectors.put(a, container); selectorModes.put(a, List.copyOf(modes));
     }
 
     private View find(Activity a, String id) {
@@ -566,9 +605,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                 ? "--"
                 : f.day
                 ? degrees(stats.latest().value())
-                : (stats.min() == stats.max()
-                ? degrees(stats.min())
-                : degrees(stats.min()) + "-" + degrees(stats.max()));
+                : degreesRange(stats.min(), stats.max());
         String defaultMeta = stats.count() == 0
                 ? "当前周期暂无记录"
                 : f.day
@@ -578,6 +615,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                 : "共 " + stats.count() + " 次测量 · " + days.size() + " 天");
 
         f.captionView = text(f.activity, defaultCaption, 14, secondary(f.activity), f.regularFace);
+        f.labelStyle.apply(f.captionView);
         f.header.addView(f.captionView, new LinearLayout.LayoutParams(-2, -2));
 
         LinearLayout heroRow = new LinearLayout(f.activity);
@@ -587,10 +625,12 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         heroLp.topMargin = dp(f.activity, 2);
 
         f.numberView = text(f.activity, defaultNumber, 34, primary(f.activity), f.mediumFace);
+        f.numberStyle.apply(f.numberView);
         f.numberView.setIncludeFontPadding(false);
         heroRow.addView(f.numberView, new LinearLayout.LayoutParams(-2, -2));
 
         f.unitView = text(f.activity, "℃", 14, primary(f.activity), f.mediumFace);
+        f.unitStyle.apply(f.unitView);
         f.unitView.setIncludeFontPadding(false);
         f.unitView.setVisibility(stats.count() > 0 ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams unitLp = new LinearLayout.LayoutParams(-2, -2);
@@ -610,7 +650,8 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
 
         f.header.addView(heroRow, heroLp);
 
-        f.metaView = text(f.activity, defaultMeta, 12, secondary(f.activity), f.regularFace);
+        f.metaView = text(f.activity, defaultMeta, 14, secondary(f.activity), f.regularFace);
+        f.labelStyle.apply(f.metaView);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-2, -2);
         metaLp.topMargin = dp(f.activity, 4);
         f.header.addView(f.metaView, metaLp);
@@ -643,14 +684,14 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                 col.addView(title, tlp);
 
                 TextView val = new TextView(f.activity);
-                val.setTypeface(f.mediumFace);
+                f.detailStyle.apply(val);
                 val.setIncludeFontPadding(false);
                 if (stats.count() == 0) {
                     val.setText("--");
-                    val.setTextSize(20);
+
                     val.setTextColor(secondary(f.activity));
                 } else {
-                    val.setText(tempSpan(f.activity, degrees(values[i]), 20, 12, primary(f.activity), secondary(f.activity)));
+                    val.setText(tempSpan(f.activity, degrees(values[i]), f.detailStyle.size(), f.unitStyle.size(), primary(f.activity), secondary(f.activity)));
                 }
                 col.addView(val, new LinearLayout.LayoutParams(-2, -2));
                 columns.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
@@ -689,12 +730,13 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                 row.setPadding(dp(f.activity, 16), dp(f.activity, 14), dp(f.activity, 16), dp(f.activity, 14));
 
                 TextView stamp = text(f.activity, formatStamp(p.time(), f.day), 14, primary(f.activity), f.regularFace);
+                f.labelStyle.apply(stamp);
                 row.addView(stamp, new LinearLayout.LayoutParams(0, -2, 1));
 
                 TextView reading = new TextView(f.activity);
-                reading.setTypeface(f.mediumFace);
+                f.labelStyle.apply(reading);
                 reading.setIncludeFontPadding(false);
-                reading.setText(tempSpan(f.activity, degrees(p.value()), 16, 12, primary(f.activity), secondary(f.activity)));
+                reading.setText(tempSpan(f.activity, degrees(p.value()), f.labelStyle.size(), f.unitStyle.size(), primary(f.activity), secondary(f.activity)));
                 row.addView(reading, new LinearLayout.LayoutParams(-2, -2));
 
                 TextView pill = new TextView(f.activity);
@@ -803,15 +845,13 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         View chart = find(f.root, f.day ? "health_wrist_day_chart" : "health_wrist_base_chart");
         if (range == null || chart == null || content == null) throw new IllegalStateException("WRIST_LAYOUT_CONTRACT");
 
-        // Capture OPPO Health's exact native typefaces from the original layout views.
-        View nativeRange = find(f.root, "tv_health_wrist_t_range");
-        View nativeCaption = find(f.root, "health_wrist_t_range_text");
-        f.mediumFace = nativeRange instanceof TextView tv && tv.getTypeface() != null
-                ? tv.getTypeface()
-                : Typeface.create("sans-serif-medium", Typeface.NORMAL);
-        f.regularFace = nativeCaption instanceof TextView tv && tv.getTypeface() != null
-                ? tv.getTypeface()
-                : Typeface.create("sans-serif", Typeface.NORMAL);
+        Map<String, TextStyle> styles = nativeTypography(f.activity);
+        f.numberStyle = styles.get("tv_health_wrist_t_range");
+        f.unitStyle = styles.get("tv_health_wrist_unit");
+        f.labelStyle = styles.get("health_wrist_t_range_text");
+        f.detailStyle = styles.get("no_data_detail_title");
+        f.mediumFace = f.numberStyle.face();
+        f.regularFace = f.labelStyle.face();
 
         View orphan = content.findViewWithTag(TAG + "cards");
         if (orphan != null) content.removeView(orphan);
@@ -865,6 +905,30 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         range.addView(f.legend, (ViewGroup.LayoutParams) legendParams);
     }
 
+    private Map<String, TextStyle> nativeTypography(Activity activity) throws Exception {
+        var resources = activity.getResources();
+        String pkg = app.getPackageName();
+        int layout = resources.getIdentifier("health_wrist_temperature_fragment_base", "layout", pkg);
+        Map<Integer, String> wanted = new HashMap<>();
+        for (String name : List.of("tv_health_wrist_t_range", "tv_health_wrist_unit",
+                "health_wrist_t_range_text", "no_data_detail_title")) {
+            int id = resources.getIdentifier(name, "id", pkg);
+            if (id == 0) throw new IllegalStateException("WRIST_TYPOGRAPHY_CONTRACT");
+            wanted.put(id, name);
+        }
+        Map<String, TextStyle> styles = new HashMap<>();
+        try (var parser = resources.getLayout(layout)) {
+            while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (parser.getEventType() != org.xmlpull.v1.XmlPullParser.START_TAG) continue;
+                String name = wanted.get(parser.getAttributeResourceValue(
+                        "http://schemas.android.com/apk/res/android", "id", 0));
+                if (name != null) styles.put(name, TextStyle.of(new TextView(activity, android.util.Xml.asAttributeSet(parser))));
+            }
+        }
+        if (styles.size() != wanted.size()) throw new IllegalStateException("WRIST_TYPOGRAPHY_CONTRACT");
+        return styles;
+    }
+
     private LinearLayout card(Fragment f, int padH, int padV) {
         LinearLayout card = new LinearLayout(f.activity);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -891,12 +955,12 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         return v;
     }
 
-    private SpannableString tempSpan(Context c, String num, int numSp, int unitSp, int numColor, int unitColor) {
+    private SpannableString tempSpan(Context c, String num, float numberPx, float unitPx, int numColor, int unitColor) {
         String full = num + " ℃";
         SpannableString span = new SpannableString(full);
-        span.setSpan(new AbsoluteSizeSpan(numSp, true), 0, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new AbsoluteSizeSpan(Math.round(numberPx)), 0, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         span.setSpan(new ForegroundColorSpan(numColor), 0, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        span.setSpan(new AbsoluteSizeSpan(unitSp, true), num.length(), full.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new AbsoluteSizeSpan(Math.round(unitPx)), num.length(), full.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         span.setSpan(new ForegroundColorSpan(unitColor), num.length(), full.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return span;
     }
@@ -971,7 +1035,12 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
     }
 
     private static String degrees(double value) {
-        return String.format(Locale.getDefault(), "%.2f", value / 100);
+        return String.format(Locale.getDefault(), "%.1f", value / 100);
+    }
+
+    private static String degreesRange(double low, double high) {
+        String a = degrees(low), b = degrees(high);
+        return a.equals(b) ? a : a + "–" + b;
     }
 
     private static String time(long stamp, String pattern) {
@@ -1169,7 +1238,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                             if (f.day) {
                                 float yVal = ((Number) call(entry, "getY")).floatValue();
                                 f.captionView.setText(formatStamp(stamp, true) + (state.body ? " · 体温" : " · 皮肤温度"));
-                                f.numberView.setText(String.format(Locale.getDefault(), "%.2f", yVal));
+                                f.numberView.setText(String.format(Locale.getDefault(), "%.1f", yVal));
                                 f.unitView.setVisibility(View.VISIBLE);
                                 applyBodyBadge(f.activity, f.badgeView, state.body ? Math.round(yVal * 100) : -1);
                                 f.metaView.setText(defaultMeta);
@@ -1178,9 +1247,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                                     if (d.time() == stamp) {
                                         var ds = d.stats();
                                         f.captionView.setText(time(stamp, "M月d日") + (state.body ? " 体温" : " 皮肤温度"));
-                                        f.numberView.setText(ds.min() == ds.max()
-                                                ? degrees(ds.min())
-                                                : degrees(ds.min()) + "-" + degrees(ds.max()));
+                                        f.numberView.setText(degreesRange(ds.min(), ds.max()));
                                         f.unitView.setVisibility(View.VISIBLE);
                                         applyBodyBadge(f.activity, f.badgeView, state.body ? ds.max() : -1);
                                         f.metaView.setText("平均 " + degrees(ds.mean()) + " ℃ · 共 " + ds.count() + " 次测量");
@@ -1274,7 +1341,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
             paint.setPathEffect(null);
             paint.setTextSize(10f * c.getResources().getDisplayMetrics().scaledDensity);
             paint.setColor(tint(state.color, 185));
-            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             float textY = positions[i + 1] - dp(c, 4);
             if (textY < bounds.top + dp(c, 12)) textY = positions[i + 1] + dp(c, 12);
             canvas.drawText("37.3℃", bounds.left + dp(c, 4), textY, paint);
@@ -1339,6 +1406,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
     }
 
     private void revert(Activity a) {
+        TemperatureModeTransition transition = transitions.remove(a); if (transition != null) transition.close();
         pages.remove(a);
         for (Fragment f : fragments.values()) {
             if (f.activity == a) {
@@ -1390,7 +1458,8 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         pages.remove(a);
         available.remove(a);
         nightAvailable.remove(a);
-        selectors.remove(a);
+        selectors.remove(a); selectorModes.remove(a);
+        TemperatureModeTransition transition = transitions.remove(a); if (transition != null) transition.close();
         titles.keySet().removeIf(v -> activity(v.getContext()) == a);
         fragments.values().removeIf(f -> f.activity == a);
         models.values().removeIf(f -> !fragments.containsKey(f));
@@ -1405,7 +1474,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
             var previous = available.get(a);
             if (!enabled() || previous != null && !Objects.equals(previous.account(), owner.account())) {
                 revert(a);
-                View selector = selectors.remove(a);
+                View selector = selectors.remove(a); selectorModes.remove(a);
                 if (selector != null && selector.getParent() instanceof ViewGroup parent) parent.removeView(selector);
                 available.remove(a);
                 nightAvailable.remove(a);
@@ -1438,7 +1507,8 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
             try {
                 for (Fragment f : fragments.values()) restoreFragment(f);
                 for (View v : selectors.values()) if (v.getParent() instanceof ViewGroup p) p.removeView(v);
-                selectors.clear();
+                selectors.clear(); selectorModes.clear();
+                transitions.values().forEach(TemperatureModeTransition::close); transitions.clear();
                 for (var entry : titles.entrySet()) {
                     try { call(entry.getKey(), "setTitle", new Class<?>[]{CharSequence.class}, entry.getValue()); } catch (Exception e) { failure("TITLE_RESTORE", e); }
                 }

@@ -7,6 +7,7 @@ import io.github.watchlink.BuildConfig;
 @RequiresApi(34)
 public final class HealthSyncWake {
  public static final String ACTION=BuildConfig.APPLICATION_ID+".healthsync.DATA_CHANGED_V1";
- public static void send(Context app){app.sendBroadcast(new Intent(ACTION).setPackage(HealthSyncConfig.OHEALTH).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY|Intent.FLAG_RECEIVER_FOREGROUND),null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());}
+ public static void send(Context app){send(app, false);}
+ public static void send(Context app, boolean userRefresh){if(!HealthSyncConfig.installed(app))return;app.sendBroadcast(new Intent(ACTION).putExtra("userRefresh", userRefresh).setPackage(HealthSyncConfig.OHEALTH).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY|Intent.FLAG_RECEIVER_FOREGROUND),null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());}
  private HealthSyncWake(){}
 }

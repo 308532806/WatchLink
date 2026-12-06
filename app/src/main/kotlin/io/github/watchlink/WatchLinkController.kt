@@ -433,6 +433,7 @@ internal object WatchLinkController {
                     wirelessTrusted = SenderVerifier.trustedReminderTarget(appContext, TargetProfile.WIRELESS_SETTINGS),
                     umsVersion = umsVersion,
                     umsTrusted = SenderVerifier.trustedReminderTarget(appContext, TargetProfile.UMS),
+                    ohealthInstalled = io.github.watchlink.healthsync.HealthSyncConfig.installed(appContext),
                     myDevicesVersion = myDevicesVersion,
                     myDevicesTrusted = SenderVerifier.trustedReminderTarget(appContext, TargetProfile.MY_DEVICES),
                 )

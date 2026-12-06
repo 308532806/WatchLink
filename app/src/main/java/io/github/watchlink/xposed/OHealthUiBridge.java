@@ -59,6 +59,9 @@ final class OHealthUiBridge implements AutoCloseable {
         nativePanel = new OHealthNativePanelBridge(module,loader,app,settings);
         try { nativePanel.installEarly(); }
         catch (Throwable e) { nativePanel.unavailable(); ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
+        metricCards=new OHealthMetricCards(module,loader,app,settings,this);
+        try { metricCards.installEarly(); }
+        catch(Exception e) { metricCards.close();metricCards=null;ProbeLog.info("HEALTH_SYNC_CARD_EARLY_UNAVAILABLE error="+e.getClass().getSimpleName()); }
     }
     void install() {
         installing=true;
@@ -66,10 +69,18 @@ final class OHealthUiBridge implements AutoCloseable {
             if(closed)return;
             installEarly();
             Class<?> home=Class.forName("com.heytap.health.main.MainActivity",false,loader);
-            handles.add(HealthSyncHooks.hook(module,home.getDeclaredMethod("onResume"),"healthsync.foreground").intercept(chain->{Object result=chain.proceed();if(!closed&&HealthSyncConfig.mask(settings)!=0)worker.execute(()->io.github.watchlink.healthsync.HealthSyncWake.send(app));return result;}));
+            handles.add(HealthSyncHooks.hook(module,home.getDeclaredMethod("onResume"),"healthsync.foreground").intercept(chain->{Object result=chain.proceed();if(!closed&&HealthSyncConfig.mask(settings)!=0)main.post(()->{if(!closed&&HealthSyncConfig.mask(settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app,true);});return result;}));
             var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
             if(info.splitSourceDirs!=null) sources.addAll(List.of(info.splitSourceDirs));
             var symbols=OHealthSymbolResolver.resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(String[]::new));
+            try {
+                String[] pull = Objects.requireNonNull(symbols.get("HomePullRefresh")).split("#");
+                handles.add(HealthSyncHooks.hook(module,Class.forName(pull[0],false,loader).getDeclaredMethod(pull[1]),"healthsync.home.pull").intercept(chain->{
+                    Object result=chain.proceed();
+                    if(!closed&&HealthSyncConfig.mask(settings)!=0)main.post(()->{if(!closed&&HealthSyncConfig.mask(settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app,true);});
+                    return result;
+                }));
+            } catch(Exception e) { ProbeLog.info("HEALTH_SYNC_PULL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
             try { nativePanel.install(symbols); }
             catch (Throwable e) { nativePanel.unavailable(); ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
             String gps=symbols.get("SportGpsRead");if(gps!=null){String[] target=gps.split("#");
@@ -146,9 +157,9 @@ final class OHealthUiBridge implements AutoCloseable {
             try {page.install(symbols);wristPage=page;}catch(Exception e){page.close();ProbeLog.info("HEALTH_SYNC_WRIST_PAGE_UNAVAILABLE error="+e.getClass().getSimpleName());}
             OHealthEcgBridge ecg=new OHealthEcgBridge(module,loader,app,settings,this);
             try{ecg.install();ecgPage=ecg;}catch(Exception e){ecg.close();ProbeLog.info("HEALTH_SYNC_ECG_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
-            metricCards=new OHealthMetricCards(module,loader,app,settings,this);
+            if(metricCards==null)metricCards=new OHealthMetricCards(module,loader,app,settings,this);
             try{metricCards.install(symbols);}catch(Exception e){metricCards.close();ProbeLog.info("HEALTH_SYNC_METRIC_CARDS_UNAVAILABLE error="+e.getClass().getSimpleName());}
-            homeRefresh=new OHealthHomeRefreshBridge(module,loader,app,metricCards);
+            homeRefresh=new OHealthHomeRefreshBridge(module,loader,app,metricCards,()->{if(featureAccess!=null)featureAccess.invalidate();});
             try{homeRefresh.install(symbols);}catch(Exception e){homeRefresh.close();ProbeLog.info("HEALTH_SYNC_HOME_REFRESH_UNAVAILABLE error="+e.getClass().getSimpleName());}
             devicePage=new OHealthDeviceBridge(module,loader,app,settings,this);
             try{devicePage.install(symbols);}catch(Exception e){devicePage.close();ProbeLog.info("HEALTH_SYNC_DEVICE_PAGE_UNAVAILABLE error="+e.getClass().getSimpleName());}
@@ -243,7 +254,9 @@ final class OHealthUiBridge implements AutoCloseable {
     private List<?> read(int table,long start,long end,String account,boolean sleepSources) throws Exception {
         return read(table,start,end,account,sleepSources,null);
     }
-    private List<?> read(int table,long start,long end,String account,boolean sleepSources,String recordId) throws Exception {
+    List<?> readLatest(int table,String account)throws Exception { return read(table,0,System.currentTimeMillis(),account,false,null,true); }
+    private List<?> read(int table,long start,long end,String account,boolean sleepSources,String recordId) throws Exception {return read(table,start,end,account,sleepSources,recordId,false);}
+    private List<?> read(int table,long start,long end,String account,boolean sleepSources,String recordId,boolean latest) throws Exception {
         Class<?> option=Class.forName("com.heytap.databaseengine.option.DataReadOption",false,loader);
         Object request=option.getConstructor().newInstance();
         HostDatabase.call(request,"setSsoid",new Class<?>[]{String.class},account);
@@ -251,6 +264,11 @@ final class OHealthUiBridge implements AutoCloseable {
         HostDatabase.call(request,"setEndTime",new Class<?>[]{long.class},end);
         HostDatabase.call(request,"setDataTable",new Class<?>[]{int.class},table);
         HostDatabase.call(request,"setGroupUnitType",new Class<?>[]{int.class},0);
+        if(latest){
+            HostDatabase.call(request,"setCount",new Class<?>[]{int.class},1);
+            HostDatabase.call(request,"setSortOrder",new Class<?>[]{int.class},1);
+            HostDatabase.call(request,"setDataReadType",new Class<?>[]{String.class},"one_day_or_one_data");
+        }
         if(recordId!=null)HostDatabase.call(request,"setDataId",new Class<?>[]{String.class},recordId);
         if(table==1074){
             // The raw DAO excludes records without a stress state. Use the native daily

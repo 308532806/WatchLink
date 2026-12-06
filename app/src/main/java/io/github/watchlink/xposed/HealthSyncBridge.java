@@ -41,7 +41,8 @@ final class HealthSyncBridge implements AutoCloseable {
     private final AtomicBoolean working = new AtomicBoolean();
     private volatile boolean closed;
     private BroadcastReceiver receiver,sourceRefresh;
-    private final AtomicBoolean wakePending=new AtomicBoolean();
+    private java.util.concurrent.ScheduledFuture<?> pendingWake;
+    private long pendingWakeAt;
     private volatile long lastAttempt,lastSourceSignal;
 
     HealthSyncBridge(XposedModule module, Context app, ClassLoader loader, SharedPreferences settings) {
@@ -57,7 +58,7 @@ final class HealthSyncBridge implements AutoCloseable {
             @Override public void onReceive(Context context, Intent intent) {
                 if (closed) return;
                 if(!huawei&&io.github.watchlink.healthsync.HealthSyncWake.ACTION.equals(intent.getAction())) {
-                    if(trustedPackage(getSentFromUid(),getSentFromPackage(),HealthSyncConfig.HUAWEI)||trustedPackage(getSentFromUid(),getSentFromPackage(),HealthSyncConfig.OHEALTH))requestSoon();return;
+                    if(trustedPackage(getSentFromUid(),getSentFromPackage(),HealthSyncConfig.HUAWEI)||trustedPackage(getSentFromUid(),getSentFromPackage(),HealthSyncConfig.OHEALTH))requestSoon(intent.getBooleanExtra("userRefresh",false));return;
                 }
                 if(huawei&&HealthSyncSession.OPEN.equals(intent.getAction())) {
                     if(!trustedPackage(getSentFromUid(),getSentFromPackage(),HealthSyncConfig.OHEALTH))return;
@@ -65,7 +66,7 @@ final class HealthSyncBridge implements AutoCloseable {
                     if(callback==null||nonce==null||nonce.length()!=36)return;
                     if(!working.compareAndSet(false,true)){HealthSyncTransport.fail(callback,nonce,"SOURCE_BUSY");return;}
                     io.github.watchlink.healthsync.SessionWork.submit(worker,working,()->{try{String mac=primaryMac();HuaweiHealthReader reader=new HuaweiHealthReader(app,loader);
-                        HealthSyncSession.serve(callback,nonce,uid,worker,(mask,from,until)->reader.read(mac,mask,from,until),()->closed?0:HealthSyncConfig.mask(settings),()->working.set(false));
+                        HealthSyncSession.serve(callback,nonce,uid,worker,(mask,from,until)->reader.read(mac,mask,from,until),()->closed?0:HealthSyncConfig.mask(app,settings),()->working.set(false));
                     }catch(Throwable e){working.set(false);HealthSyncTransport.fail(callback,nonce,code(e));}},e->HealthSyncTransport.fail(callback,nonce,code(e)));return;
                 }
                 boolean pull = huawei && HealthSyncTransport.PULL.equals(intent.getAction());
@@ -78,10 +79,10 @@ final class HealthSyncBridge implements AutoCloseable {
                     String status;
                     try {
                         if (pull) {
-                            int mask=HealthSyncConfig.mask(settings)&intent.getIntExtra("mask",0);
+                            int mask=HealthSyncConfig.mask(app,settings)&intent.getIntExtra("mask",0);
                             if(mask==0) throw new IllegalStateException("SYNC_DISABLED");
                             SyncBatch batch=new HuaweiHealthReader(app,loader).read(primaryMac(),mask,intent.getLongExtra("from",0),intent.getLongExtra("until",0));
-                            if((HealthSyncConfig.mask(settings)&mask)!=mask) throw new IllegalStateException("SYNC_DISABLED");
+                            if((HealthSyncConfig.mask(app,settings)&mask)!=mask) throw new IllegalStateException("SYNC_DISABLED");
                             if(batch.contentHash().equals(intent.getStringExtra("known")))HealthSyncTransport.unchanged(reply,intent.getStringExtra("nonce"));
                             else HealthSyncTransport.send(reply,intent.getStringExtra("nonce"),batch);
                             return;
@@ -112,23 +113,36 @@ final class HealthSyncBridge implements AutoCloseable {
         if(huawei){filter.addAction(HealthSyncTransport.PULL);filter.addAction(HealthSyncSession.OPEN);}else filter.addAction(io.github.watchlink.healthsync.HealthSyncWake.ACTION);
         app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
         if(huawei){sourceRefresh=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
-            long now=android.os.SystemClock.elapsedRealtime();if(closed||HealthSyncConfig.mask(settings)==0||now-lastSourceSignal<3000)return;lastSourceSignal=now;
-            worker.schedule(()->{if(!closed&&HealthSyncConfig.mask(settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app);},1500,TimeUnit.MILLISECONDS);
+            long now=android.os.SystemClock.elapsedRealtime();if(closed||HealthSyncConfig.mask(app,settings)==0||now-lastSourceSignal<3000)return;lastSourceSignal=now;
+            worker.schedule(()->{if(!closed&&HealthSyncConfig.mask(app,settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app);},1500,TimeUnit.MILLISECONDS);
         }};app.registerReceiver(sourceRefresh,new IntentFilter("com.huawei.hihealth.action_data_refresh"),Context.RECEIVER_NOT_EXPORTED);}
         if(!huawei) worker.scheduleWithFixedDelay(()-> {
-            if(closed||HealthSyncConfig.mask(settings)==0||!working.compareAndSet(false,true)) return;
+            if(closed||HealthSyncConfig.mask(app,settings)==0||!working.compareAndSet(false,true)) return;
             try { sync(false); } catch(Exception e) { saveStatus(failure(e)); } finally { working.set(false); }
-        },60,15*60,TimeUnit.SECONDS);
+        },2,15*60,TimeUnit.SECONDS);
         ProbeLog.info("HEALTH_SYNC_READY source=" + (huawei ? "HUAWEI" : "OHEALTH"));
     }
 
-    private void requestSoon(){if(closed||HealthSyncConfig.mask(settings)==0||!wakePending.compareAndSet(false,true))return;
-        long delay=Math.max(500,30000-(android.os.SystemClock.elapsedRealtime()-lastAttempt));
-        worker.schedule(()->{wakePending.set(false);if(closed||!working.compareAndSet(false,true))return;try{sync(false);}catch(Exception e){saveStatus(failure(e));}finally{working.set(false);}},delay,TimeUnit.MILLISECONDS);
+    private synchronized void requestSoon(boolean userRefresh) {
+        if(closed||HealthSyncConfig.mask(app,settings)==0)return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        long delay=Math.max(300,(userRefresh?2000:30000)-(now-lastAttempt));
+        if(pendingWake!=null&&!pendingWake.isDone()) {
+            if(pendingWakeAt<=now+delay)return;
+            pendingWake.cancel(false);
+        }
+        pendingWakeAt=now+delay;
+        try { pendingWake=worker.schedule(()->{
+            synchronized(this){pendingWake=null;}
+            if(closed)return;
+            if(!working.compareAndSet(false,true)){requestSoon(userRefresh);return;}
+            ProbeLog.info("HEALTH_SYNC_TRIGGER reason="+(userRefresh?"foreground_or_pull":"source_refresh"));
+            try{sync(false);}catch(Exception e){saveStatus(failure(e));}finally{working.set(false);}
+        },delay,TimeUnit.MILLISECONDS); }catch(java.util.concurrent.RejectedExecutionException ignored){}
     }
     private String sync(boolean single) throws Exception {
         lastAttempt=android.os.SystemClock.elapsedRealtime();
-        int mask=HealthSyncConfig.mask(settings);
+        int mask=HealthSyncConfig.mask(app,settings);
         if(single) mask&=1<<io.github.watchlink.healthsync.SyncRecord.HEART;
         if(mask==0) throw new IllegalStateException("SYNC_DISABLED");
         io.github.watchlink.healthsync.CloudPolicyRuntime.requestLoad();
@@ -143,7 +157,7 @@ final class HealthSyncBridge implements AutoCloseable {
             if(++windows>2048)throw new IllegalStateException("WINDOW_PLAN_LIMIT");
             var window=queue.removeFirst();
             if(closed||Thread.currentThread().isInterrupted())throw new IllegalStateException("SYNC_DISABLED");
-            final int requested=window.mask();if((HealthSyncConfig.mask(settings)&requested)!=requested)continue;
+            final int requested=window.mask();if((HealthSyncConfig.mask(app,settings)&requested)!=requested)continue;
             // A new adapter release must revalidate old native rows even if Huawei is unchanged.
             String key=io.github.watchlink.BuildConfig.VERSION_CODE+":"+account+":"+window.key();
             String known=System.currentTimeMillis()-prefs.getLong(key+":verified",0)<86400000?prefs.getString(key,""):"";
@@ -151,7 +165,7 @@ final class HealthSyncBridge implements AutoCloseable {
             try {
                 var result=session.pull(requested,window.from(),window.until(),known);
                 if(result.unchanged()){unchanged++;continue;}
-                if((HealthSyncConfig.mask(settings)&requested)!=requested)throw new IllegalStateException("SYNC_DISABLED");
+                if((HealthSyncConfig.mask(app,settings)&requested)!=requested)throw new IllegalStateException("SYNC_DISABLED");
                 if(single&&result.batch().records().isEmpty())continue;
                 String detail=writer.write(result.batch(),single);outcomes.add(window.key()+"："+detail);
                 if(writer.changed()||writer.succeeded())changedMask|=requested;

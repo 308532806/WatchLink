@@ -45,6 +45,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private Map<String,String> resolved;
     private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-native-device");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
     private volatile boolean closed,ready;
+    private Snapshot latest;
     private Class<?> controllerType,infoType;
     private OHealthDeviceBattery nativeBattery;
     private Constructor<?> wrapper;
@@ -55,7 +56,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private Object selfEvent;
     private Field devices,selectedId;
     private record Snapshot(String account,Bundle data,byte[] imageBytes,Bitmap image){}
-    private static final class State {Object event,info,wrapper;Snapshot snapshot;long requested;boolean pending;String id,previousSelection;}
+    private static final class State {Object event,info,wrapper;Snapshot snapshot;long requested;boolean pending,attempted;String id,previousSelection;}
     OHealthDeviceBridge(XposedInterface m,ClassLoader l,Context a,SharedPreferences s,OHealthUiBridge o){module=m;loader=l;app=a;settings=s;owner=o;worker.allowCoreThreadTimeOut(true);}
     private boolean enabled(){return ready&&!closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.DEVICE,false);}
     private boolean valid(State state){try{return enabled()&&state!=null&&state.snapshot!=null&&state.snapshot.account.equals(owner.account());}catch(Exception e){return false;}}
@@ -80,7 +81,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
         resolved=symbols;
         // Async promotional callbacks can request display without going through refresh.
         hooks.add(HealthSyncHooks.hook(module,itemShow,"healthsync.device.native.show").intercept(chain->{
-            Object item=chain.getThisObject();if(selectedState(item)!=null&&!VISIBLE.contains(tag(item)))return null;
+            Object item=chain.getThisObject();if((selectedState(item)!=null&&!VISIBLE.contains(tag(item))) || waitingForDevice(item))return null;
             return chain.proceed();
         }));
         hooks.add(HealthSyncHooks.hook(module,uniqueMethod(base,void.class,event),"healthsync.device.native.itemRefresh").intercept(chain->{Object item=chain.getThisObject();State state=selectedState(item);if(state==null){restoreItem(item);return chain.proceed();}
@@ -103,7 +104,8 @@ final class OHealthDeviceBridge implements AutoCloseable {
         selected=uniqueMethod(controllerType,infoType);
         hooks.add(HealthSyncHooks.hook(module,refresh,"healthsync.device.native.refresh").intercept(chain->{
             Object controller=chain.getThisObject();State state=controllers.computeIfAbsent(controller,k->new State());state.event=chain.getArg(0);
-            try{if(valid(state)){project(controller,state);if(selected.invoke(controller)==state.info&&hasAttachedHeader(controller)){repaintAttached(controller,state);return null;}}else{detach(controller,state);if(enabled())request(controller);}}catch(Exception e){failure("PROJECT",e);}
+            if(enabled()&&state.snapshot==null&&latest!=null)try{if(latest.account.equals(owner.account()))state.snapshot=latest;}catch(Exception ignored){}
+            try{if(valid(state)){project(controller,state);if(selected.invoke(controller)==state.info&&hasAttachedHeader(controller)){repaintAttached(controller,state);return null;}}else{detach(controller,state);if(enabled())request(controller);if(state.pending&&!state.attempted&&selected.invoke(controller)==null)return null;}}catch(Exception e){failure("PROJECT",e);}
             return chain.proceed();
         }));
         hooks.add(HealthSyncHooks.hook(module,uniqueMethod(controllerType,boolean.class,infoType),"healthsync.device.native.support").intercept(chain->{State state=controllers.get(chain.getThisObject());return valid(state)&&state.info==chain.getArg(0)?false:chain.proceed();}));
@@ -165,8 +167,8 @@ final class OHealthDeviceBridge implements AutoCloseable {
             byte[] bytes=value.getByteArray("image");Snapshot prior=state.snapshot;
             Bitmap image=bytes==null?(prior!=null&&Objects.equals(prior.data.getString("identity"),value.getString("identity"))?prior.image:null):(prior!=null&&prior.image!=null&&Arrays.equals(prior.imageBytes,bytes)?prior.image:BitmapFactory.decodeByteArray(bytes,0,bytes.length));
             Snapshot snapshot=new Snapshot(account,value,bytes,image);
-            main.post(()->{state.pending=false;try{if(!enabled()||!account.equals(owner.account()))return;boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;project(controller,state);if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
-        }catch(Exception e){main.post(()->state.pending=false);failure("READ",e);}});
+            main.post(()->{state.pending=false;state.attempted=true;try{if(!enabled()||!account.equals(owner.account()))return;boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;latest=snapshot;project(controller,state);if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
+        }catch(Exception e){main.post(()->{state.pending=false;state.attempted=true;if(!closed)try{refresh(controller,state);}catch(Exception retry){failure("FALLBACK",retry);}});failure("READ",e);}});
     }
 
     @SuppressWarnings("unchecked") private void project(Object controller,State state)throws Exception {
@@ -195,8 +197,16 @@ final class OHealthDeviceBridge implements AutoCloseable {
         state.wrapper=null;state.info=null;state.snapshot=null;
     }
     private void refresh(Object controller,State state)throws Exception {refresh.invoke(controller,state.event!=null?state.event:selfEvent);}
+    private boolean waitingForDevice(Object item) {
+        if(!enabled())return false;
+        try {
+            if(!"tab_AddDeviceItem".equals(tag(item)))return false;
+            Object controller=controllerOf(item);State state=controllers.get(controller);
+            return state!=null&&state.pending&&!state.attempted&&state.snapshot==null&&selected.invoke(controller)==null;
+        }catch(Exception ignored){return false;}
+    }
     private State selectedState(Object item){try{
-        Object controller=null;for(Class<?> type=item.getClass();type!=null&&controller==null;type=type.getSuperclass())for(Field f:type.getDeclaredFields())if(!Modifier.isStatic(f.getModifiers())&&f.getType().isAssignableFrom(controllerType)&&f.getType()!=Object.class){f.setAccessible(true);Object candidate=f.get(item);if(controllerType.isInstance(candidate)){controller=candidate;break;}}
+        Object controller=controllerOf(item);
         State state=controllers.get(controller);return valid(state)&&selected.invoke(controller)==state.info?state:null;
     }catch(Exception ignored){return null;}}
     private String tag(Object item)throws Exception {
@@ -293,5 +303,5 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private static Field uniqueField(Class<?> type,java.util.function.Predicate<Field> filter)throws ReflectiveOperationException {List<Field> found=Arrays.stream(type.getDeclaredFields()).filter(filter).toList();if(found.size()!=1)throw new NoSuchFieldException("DEVICE_FIELD_CONTRACT");Field f=found.get(0);f.setAccessible(true);return f;}
     private static Method uniqueMethod(Class<?> type,Class<?> result,Class<?>... args)throws ReflectiveOperationException {Map<String,Method> found=new HashMap<>();for(Class<?> c=type;c!=null;c=c.getSuperclass())for(Method m:c.getDeclaredMethods())if(m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)&&!Modifier.isStatic(m.getModifiers())&&!Modifier.isAbstract(m.getModifiers()))found.putIfAbsent(m.getName(),m);if(found.size()!=1)throw new NoSuchMethodException("DEVICE_METHOD_CONTRACT "+type.getName()+" count="+found.size());Method m=found.values().iterator().next();m.setAccessible(true);return m;}
     private void failure(String step,Exception e){Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_"+step+"_FAILED error="+cause.getClass().getSimpleName());}
-    @Override public void close(){closed=true;worker.shutdownNow();hooks.forEach(XposedInterface.HookHandle::unhook);hooks.clear();main.post(()->{for(Object item:new ArrayList<>(originalGroups.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(Object item:new ArrayList<>(itemRoots.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(var entry:controllers.entrySet())try{detach(entry.getKey(),entry.getValue());refresh(entry.getKey(),entry.getValue());}catch(Exception ignored){}controllers.clear();itemRoots.clear();originals.clear();originalGroups.clear();});}
+    @Override public void close(){closed=true;latest=null;worker.shutdownNow();hooks.forEach(XposedInterface.HookHandle::unhook);hooks.clear();main.post(()->{for(Object item:new ArrayList<>(originalGroups.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(Object item:new ArrayList<>(itemRoots.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(var entry:controllers.entrySet())try{detach(entry.getKey(),entry.getValue());refresh(entry.getKey(),entry.getValue());}catch(Exception ignored){}controllers.clear();itemRoots.clear();originals.clear();originalGroups.clear();});}
 }

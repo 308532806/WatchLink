@@ -15,7 +15,29 @@ public class HealthSyncContractsTest {
   try(var zip=new ZipFile(apk)){var es=zip.entries();while(es.hasMoreElements()){var e=es.nextElement();if(!e.getName().matches("classes(?:[0-9]+)?\\.dex"))continue;
    try(var in=new BufferedInputStream(zip.getInputStream(e))){for(var c:DexBackedDexFile.fromInputStream(null,in).getClasses())classes.put(c.getType(),c);}
   }}
+  var chartComponent=classes.get("Lcom/github/mikephil/charting/components/ComponentBase;");assertNotNull(chartComponent);
+  assertEquals(1,shape(chartComponent,"Landroid/graphics/Typeface;",List.of()).stream().filter(m->m.getName().equals("getTypeface")).count());
+  assertEquals(1,shape(chartComponent,"V",List.of("Landroid/graphics/Typeface;")).stream().filter(m->m.getName().equals("setTypeface")).count());
+  var home=classes.get("Lcom/heytap/health/home/HomeFragment;");assertNotNull(home);
+  var pull=shape(home,"V",List.of()).stream().filter(m->{
+    if(m.getImplementation()==null)return false;
+    for(var i:m.getImplementation().getInstructions())if(i instanceof ReferenceInstruction r&&r.getReference() instanceof StringReference t&&t.getString().equals("Sync all when home tab pull to refresh"))return true;
+    return false;
+  }).toList();assertEquals("Pull refresh entry",1,pull.size());
+  var segment=classes.get("Lcom/coui/appcompat/segmentbutton/COUISegmentButtonLayout;");assertNotNull(segment);
+  assertEquals(1,shape(segment,"V",List.of("[Ljava/lang/String;")).stream().filter(m->m.getName().equals("setSegmentButtons")).count());
+  assertEquals(1,shape(segment,"V",List.of("I")).stream().filter(m->m.getName().equals("selectSegmentAt")).count());
+  assertEquals(1,shape(segment,"V",List.of("F")).stream().filter(m->m.getName().equals("setSegmentHeight")).count());
+  assertEquals(1,shape(segment,"Landroid/widget/TextView;",List.of("I")).stream().filter(m->m.getName().equals("getSegmentAt")).count());
+  var segmentListener="Lcom/coui/appcompat/segmentbutton/COUISegmentButtonLayout$OnSegmentSelectedListener;";
+  assertEquals(1,shape(segment,"V",List.of(segmentListener)).stream().filter(m->m.getName().equals("setOnSegmentSelectedListener")).count());
+  assertEquals(1,shape(classes.get(segmentListener),"V",List.of("I")).size());
+  var healthSegment=classes.get("Lcom/heytap/health/base/ui/widget/HealthSegmentButtonLayout;");assertNotNull(healthSegment);
+  assertEquals(segment.getType(),healthSegment.getSuperclass());
+  assertEquals(1,shape(healthSegment,"V",List.of("Landroid/content/Context;")).stream().filter(m->m.getName().equals("<init>")).count());
+  assertEquals(1,classes.values().stream().filter(c->c.getType().startsWith("Lcom/heytap/health/device/tab/itemview/")&&strings(c).contains("AddDeviceItem")).count());
   var provider=classes.get("Lcom/heytap/health/core/provider/SportHealthProvider;");assertNotNull(provider);
+  assertEquals(1,shape(provider,"Landroid/database/Cursor;",List.of("Landroid/net/Uri;","[Ljava/lang/String;","Ljava/lang/String;","[Ljava/lang/String;","Ljava/lang/String;")).stream().filter(m->m.getName().equals("query")).count());
   assertTrue("Native open data paths",strings(provider).containsAll(Set.of("self/sport","assistantScreen/sport",
     "open/sportData","brenno/sport","open/weeklySteps","open/stepDetail","open/stepCheckin",
     "open/heartRate","open/heartRateStat","open/sleepData","open/sleepGrad",
@@ -53,6 +75,15 @@ public class HealthSyncContractsTest {
   for(String key:List.of("WristTemperatureCard","HRVCard"))assertEquals(base.getType(),classes.get("L"+symbols.get(key).replace('.','/')+";").getSuperclass());
   Set<String> expectedCards=new TreeSet<>();for(var c:classes.values())if(c.getType().startsWith("Lcom/heytap/health/main/card/")&&!c.getType().contains("$")&&(c.getAccessFlags()&1024)==0&&base.getType().equals(c.getSuperclass()))expectedCards.add(c.getType().substring(1,c.getType().length()-1).replace('/','.'));
   assertTrue(expectedCards.size()>=10);assertEquals(String.join(";",expectedCards),symbols.get("HomeCardClasses"));
+  var option=classes.get("Lcom/heytap/databaseengine/option/DataReadOption;");
+  for(String method:List.of("setCount","setSortOrder"))assertEquals(1,shape(option,"V",List.of("I")).stream().filter(m->m.getName().equals(method)).count());
+  assertEquals(1,shape(option,"V",List.of("Ljava/lang/String;")).stream().filter(m->m.getName().equals("setDataReadType")).count());
+  for(var entry:Map.of("HeartRate","getHeartRateValue","bloodoxygensaturation/BloodOxygenSaturation","getBloodOxygenSaturationValue","stress/Stress","getStressValue","Sleep","getEndTimestamp").entrySet()){
+    var model=classes.get("Lcom/heytap/databaseengine/model/"+entry.getKey()+";");assertNotNull(entry.getKey(),model);
+    assertMethod(classes,model,entry.getValue());assertMethod(classes,model,"getDeviceUniqueId");assertMethod(classes,model,"getSsoid");
+  }
+  var index=classes.get("Lcom/heytap/databaseengine/model/SleepIndex;");assertNotNull(index);
+  for(String getter:List.of("getBasalBreathe","getSleepHeartRateRangeHigh","getAvgSleepHeartRate"))assertMethod(classes,index,getter);
   var heart=classes.get("Lcom/heytap/databaseengine/model/HeartRate;");assertNotNull(heart);
   assertEquals(1,shape(heart,"V",List.of("Ljava/lang/Integer;")).stream().filter(m->m.getName().equals("setReliability")).count());
   Map<String,List<String>> heartColumns=Map.of("DBHeartRate",List.of("ssoid","device_unique_id","data_created_timestamp","heart_rate_type","heart_rate_value","reliability","display","sync_status","updated"),
@@ -101,6 +132,56 @@ public class HealthSyncContractsTest {
   assertTrue(hasField(ecg,symbols.get("EcgPreviewBorder"),"Z"));
   for(String method:List.of("setStyle","setIsFullBackgroundEnabled","setEcgGain","getViewPortHandler","setGridLineColor","setAxisLineColor","setMiddleLineColor","setXAxisMinimum","setXAxisMaximum","setYAxisMinimum","setYAxisMaximum"))assertMethod(classes,ecg,method);
   var wrist=classes.get("Lcom/heytap/health/wrist_temperature/view/WristTemperatureChart;");
+  var glu=classes.get("Lcom/heytap/health/core/widget/charts/GluCombineChart;");assertNotNull(glu);
+  var previewMethods=shape(glu,"V",List.of("Ljava/util/List;","Ljava/util/List;"));
+  assertEquals(1,previewMethods.size());
+  assertEquals("com.heytap.health.core.widget.charts.GluCombineChart#"+previewMethods.get(0).getName(),symbols.get("HrvPreviewData"));
+  var previewModes=shape(glu,"V",List.of("Z","Z"));assertEquals(1,previewModes.size());
+  assertEquals("com.heytap.health.core.widget.charts.GluCombineChart#"+previewModes.get(0).getName(),symbols.get("HrvPreviewMode"));
+  var hrvChart=classes.get("Lcom/heytap/health/hrv/hrv/view/HrvChart;");assertNotNull(hrvChart);
+  assertEquals(glu.getType(),hrvChart.getSuperclass());
+  assertEquals(1,shape(hrvChart,"V",List.of("Landroid/content/Context;")).stream().filter(m->m.getName().equals("<init>")).count());
+  for(String method:List.of("setSectionDraw","setMaskColor","setXCutInterval","setTimeXAxisMinimum","setTimeXAxisMaximum","setXAxisTimeUnit","setYAxisRightValues","setLineStrokeWidth","getLineColor","getLineData","setViewPortOffsets","setTouchEnabled","setNoDataText","setDrawMarkers","setDrawBorders","setDrawGridBackground","getAnimator"))assertMethod(classes,hrvChart,method);
+  var hrvPager=classes.get("Lcom/heytap/health/hrv/hrv/view/HrvDayViewPager$ChartPageAdapter;");assertNotNull(hrvPager);
+  boolean nativeGap=false;
+  for(var method:hrvPager.getMethods())if(method.getImplementation()!=null){
+   boolean gapCall=false,gapValue=false,sectionCall=false;
+   for(var ins:method.getImplementation().getInstructions()){
+    if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.MethodReference call){
+     if(call.getName().equals("setXCutInterval"))gapCall=true;
+     if(call.getName().equals("setSectionDraw"))sectionCall=true;
+    }
+    if(ins instanceof com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction literal&&literal.getNarrowLiteral()==Float.floatToIntBits(io.github.watchlink.healthsync.HrvCardData.GAP_MINUTES))gapValue=true;
+   }
+   nativeGap|=gapCall&&gapValue&&sectionCall;
+  }
+  assertTrue("HRV detail initializes its gap and section rendering",nativeGap);
+  var stamped=classes.get("Lcom/heytap/health/core/widget/charts/data/TimeStampedData;");assertNotNull(stamped);
+  assertEquals(1,shape(stamped,"V",List.of("J","F")).stream().filter(m->m.getName().equals("<init>")).count());
+  var line=classes.get("Lcom/github/mikephil/charting/data/LineDataSet;");
+  for(String method:List.of("setDrawCircles","setCircleRadius","setCircleColor"))assertMethod(classes,line,method);
+  var commonCard=classes.get("Lcom/heytap/health/main/card/common/HealthCommonCardView;");assertNotNull(commonCard);
+  assertEquals(1,shape(commonCard,"V",List.of("J")).stream().filter(m->m.getName().equals("setDataNoticeToTime")).count());
+  assertEquals(1,shape(commonCard,"Landroid/widget/FrameLayout;",List.of()).stream().filter(m->m.getName().equals("getFrameLayout")).count());
+  var nativeHrv=classes.get("L"+symbols.get("HRVCard").replace('.','/')+";");Set<String> hrvResources=new HashSet<>();
+  for(var m:nativeHrv.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())
+   if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference field)hrvResources.add(field.getName());
+  assertTrue(hrvResources.containsAll(Set.of("health_hrv_common_card","hrv_card_chart","tv_target_value")));
+
+  assertEquals(1,shape(commonCard,"Ljava/lang/String;",List.of()).stream().filter(m->m.getName().equals("getTitle")).count());
+  assertEquals(1,shape(commonCard,"V",List.of("Ljava/lang/String;","Ljava/lang/String;","Ljava/lang/String;")).size());
+  for(String method:List.of("setDataModel","setDataContent","setDataNotice"))assertMethod(classes,commonCard,method);
+  Set<String> nativeCardIds=new HashSet<>();
+  for(var m:commonCard.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions())
+   if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference field)nativeCardIds.add(field.getName());
+  assertTrue(nativeCardIds.containsAll(Set.of("tv_title","tv_content","tv_notice","tv_tip2","iv_icon")));
+  var wristCard=classes.get("L"+symbols.get("WristTemperatureCard").replace('.','/')+";");
+  boolean nativeWristSize=false,nativeWristTitle=false;
+  for(var m:wristCard.getMethods())if(m.getImplementation()!=null)for(var ins:m.getImplementation().getInstructions()){
+   if(ins instanceof com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction n&&n.getNarrowLiteral()==Float.floatToIntBits(22f))nativeWristSize=true;
+   if(ins instanceof ReferenceInstruction ref&&ref.getReference() instanceof com.android.tools.smali.dexlib2.iface.reference.FieldReference field&&field.getName().equals("health_wrist_temperature"))nativeWristTitle=true;
+  }
+  assertTrue("Native wrist populated value uses 22sp",nativeWristSize);assertTrue(nativeWristTitle);
   for(String method:List.of("getRendererRightYAxis","setRendererRightYAxis","isDrawMarkersEnabled","isHighlightPerDragEnabled","isHighlightPerTapEnabled","getIfIntercept","getMarker","setMarker","getHighlighted","highlightValues","getExtraLeftOffset","getExtraTopOffset","getExtraRightOffset","getExtraBottomOffset","setExtraOffsets","getOnTouchListener","setOnTouchListener","getOnChartGestureListener","setOnChartGestureListener","getTransformer","setOnChartValueSelectedListener","fitScreen"))assertMethod(classes,wrist,method);
   var xAxis=classes.get("Lcom/github/mikephil/charting/components/XAxis;");for(String method:List.of("isAvoidFirstLastClippingEnabled","setAvoidFirstLastClipping"))assertMethod(classes,xAxis,method);
   var animator=classes.get("Lcom/heytap/health/core/widget/charts/animator/CustomChartAnimator;");for(String method:List.of("getPhaseX","setPhaseX","getPhaseY","setPhaseY","makeChartVisible"))assertMethod(classes,animator,method);

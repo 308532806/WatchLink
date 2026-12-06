@@ -16,6 +16,7 @@ final class OHealthHomeRefreshBridge implements AutoCloseable {
     private final ClassLoader loader;
     private final Context app;
     private final OHealthMetricCards metrics;
+    private final Runnable capabilitiesChanged;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Map<Object,Boolean> cards=new WeakHashMap<>();
     private final List<XposedInterface.HookHandle> handles=new ArrayList<>();
@@ -25,8 +26,8 @@ final class OHealthHomeRefreshBridge implements AutoCloseable {
     private volatile boolean closed;
     private final Runnable refreshTask=this::refreshCards;
 
-    OHealthHomeRefreshBridge(XposedInterface module,ClassLoader loader,Context app,OHealthMetricCards metrics) {
-        this.module=module;this.loader=loader;this.app=app;this.metrics=metrics;
+    OHealthHomeRefreshBridge(XposedInterface module,ClassLoader loader,Context app,OHealthMetricCards metrics,Runnable capabilitiesChanged) {
+        this.module=module;this.loader=loader;this.app=app;this.metrics=metrics;this.capabilitiesChanged=capabilitiesChanged;
     }
     void install(Map<String,String> symbols)throws Exception {
         for(String key:List.of("HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses"))
@@ -51,7 +52,7 @@ final class OHealthHomeRefreshBridge implements AutoCloseable {
         receiver=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
             if(closed||!HealthSyncBridge.ACTION_SYNC_COMPLETED.equals(intent.getAction())
                     ||getSentFromUid()!=android.os.Process.myUid()||intent.getIntExtra("changedMask",0)==0)return;
-            main.removeCallbacks(refreshTask);main.postDelayed(refreshTask,300);
+            capabilitiesChanged.run();main.removeCallbacks(refreshTask);main.postDelayed(refreshTask,300);
         }};
         app.registerReceiver(receiver,new IntentFilter(HealthSyncBridge.ACTION_SYNC_COMPLETED),Context.RECEIVER_NOT_EXPORTED);
         ProbeLog.info("HEALTH_SYNC_HOME_REFRESH_READY hooks="+handles.size());

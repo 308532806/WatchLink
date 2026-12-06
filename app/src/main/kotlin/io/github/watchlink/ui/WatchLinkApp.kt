@@ -679,12 +679,14 @@ private fun LazyListScope.homePage(
             WatchLinkPage.NOTIFICATIONS to "静默推送、防轰炸、同步清理与断连补发",
         ),
         "场景与系统" to listOf(
-            WatchLinkPage.HEALTH_SYNC to "华为运动健康数据同步至 OPPO 健康",
             WatchLinkPage.SLEEP to "入睡免打扰、暂停媒体与停止短视频",
             WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
             WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
         ),
+        "健康数据" to (if (state.checks?.ohealthInstalled == true) listOf(
+            WatchLinkPage.HEALTH_SYNC to "华为运动健康数据同步至 OPPO 健康",
+        ) else emptyList()),
         "应用与诊断" to listOf(
             WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
             WatchLinkPage.GUIDE to "快速配置、作用域说明与常见问题",
@@ -694,7 +696,7 @@ private fun LazyListScope.homePage(
                 ?: "v${BuildConfig.VERSION_NAME} · 检查更新与项目主页"),
         ),
     )
-    groups.forEach { (title, entries) ->
+    groups.filter { it.second.isNotEmpty() }.forEach { (title, entries) ->
         item("home-title-$title") { SectionTitle(title) }
         item("home-group-$title") {
             Card(Modifier.fillMaxWidth()) {

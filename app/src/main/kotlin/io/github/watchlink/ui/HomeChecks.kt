@@ -45,6 +45,7 @@ internal data class HomeChecks(
     val umsTrusted: Boolean = false,
     val myDevicesVersion: String? = null,
     val myDevicesTrusted: Boolean = false,
+    val ohealthInstalled: Boolean = false,
 ) {
     fun issues(scope: ModuleScope.View?): List<SetupIssue> = buildList {
         val stale = scope?.hasStaleTarget() == true

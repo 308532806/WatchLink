@@ -25,6 +25,13 @@ public final class HealthSyncConfig {
     public static final int SCALE_BIT = 10;
     public static final int WORKOUT_BIT = 9;
     public static final List<String> KEYS = List.of(ENABLED, ACTIVITY, HEART, OXYGEN, STRESS, SLEEP, WORKOUT, HRV, SCALE, WRIST, ECG, DEVICE, CLOUD, NATIVE_PANEL);
+    public static boolean installed(android.content.Context context) {
+        try { return context.getPackageManager().getApplicationInfo(OHEALTH, 0).enabled; }
+        catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) { return false; }
+    }
+    public static int mask(android.content.Context context, android.content.SharedPreferences prefs) {
+        return installed(context) ? mask(prefs) : 0;
+    }
     public static int mask(android.content.SharedPreferences prefs) {
         if (prefs == null || !prefs.getBoolean(ENABLED, false)) return 0;
         int mask=0;

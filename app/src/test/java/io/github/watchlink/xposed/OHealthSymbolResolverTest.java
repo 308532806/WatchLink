@@ -11,7 +11,7 @@ public class OHealthSymbolResolverTest {
         for(String key:new java.util.TreeSet<>(OHealthPanelSymbols.KEYS)){assertNotNull(key,symbols.get(key));System.out.println(key+"="+symbols.get(key));}
         assertTrue(symbols.containsKey("WristTemperatureCard"));
         assertTrue(symbols.containsKey("HrvRepository"));
-        for(String key:java.util.List.of("HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses"))assertNotNull(key,symbols.get(key));
+        for(String key:java.util.List.of("HrvPreviewMode","HrvPreviewData","HomePullRefresh","HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses"))assertNotNull(key,symbols.get(key));
         assertTrue(symbols.get("HomeCardClasses").split(";").length>=10);
     }
 }
