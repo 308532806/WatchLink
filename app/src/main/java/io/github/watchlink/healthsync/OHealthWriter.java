@@ -18,6 +18,7 @@ public final class OHealthWriter {
     private final ClassLoader loader;
     private final Context app;
     private OHealthWorkoutFiles workoutFiles;
+    private OHealthSleepScore sleepScore;
     private final HostDatabase db;
     private final Object api;
     private final BooleanSupplier enabled;
@@ -40,10 +41,6 @@ public final class OHealthWriter {
         progress=app.getSharedPreferences("watchlink_health_sync_fingerprints_v1",Context.MODE_PRIVATE);
         db = HostDatabase.ohealth(loader, app);
         account = currentAccount();
-        String oldest=LocalDate.now().minusDays(14).format(DateTimeFormatter.BASIC_ISO_DATE);
-        var expiry=progress.edit(); boolean expired=false;
-        for(String key:progress.getAll().keySet())if(key.matches("[0-9a-f]{64}:[0-9]{8}")&&key.substring(65).compareTo(oldest)<0) { expiry.remove(key); expired=true; }
-        if(expired)expiry.apply();
         api = type("com.heytap.databaseengine.api.SportHealthDataAPI").getMethod("getInstance").invoke(null);
     }
     public String accountToken() throws Exception { return HuaweiHealthReader.hash(account); }
@@ -598,7 +595,7 @@ public final class OHealthWriter {
         });
     }
     private void writeSleepDay(int date, List<SleepTimeline.Night> sessions) throws Exception {
-        StringBuilder plan=new StringBuilder("mapping-v3|");
+        StringBuilder plan=new StringBuilder("mapping-v4-oppo-score|");
         for(var n:sessions) {
             plan.append(n.start()).append(':').append(n.end()).append(':').append(n.zone());
             for(var r:n.stages()) plan.append('|').append(r.start()).append(':').append(r.end()).append(':').append(r.value());
@@ -627,30 +624,41 @@ public final class OHealthWriter {
                 fragments.add(fragment);
             }
         }
+        int score=0;
+        if(planSame)try(Cursor c=db.query("SELECT sleep_score FROM DBSleepDataStatTable WHERE ssoid=? AND device_unique_id=? AND date=?",account,device,Integer.toString(date))) {
+            if(c.moveToFirst()&&!c.isNull(0))score=c.getInt(0);
+        }
+        if(score<=0) {
+            if(sleepScore==null)sleepScore=new OHealthSleepScore(loader,api,account,io.github.watchlink.xposed.OHealthSymbolResolver.resolve(app));
+            score=sleepScore.calculate(sessions,date,db,account,device);
+            guard();
+            ProbeLog.info("HEALTH_SYNC_SLEEP_SCORE_COMPUTED available="+(score>0));
+        }
         Object day=type(MODEL+"sleepdaystat.SleepDayStat").getConstructor(String.class,String.class,int.class,long.class,long.class,
                 int.class,int.class,int.class,int.class,int.class,int.class,boolean.class,int.class,type(MODEL+"sleepdaystat.SleepMainData"),
                 List.class,int.class,int.class,int.class,long.class,long.class)
-                .newInstance(account,device,date,first,last,(int)total,(int)deep,(int)light,(int)rem,(int)awake,wakes,false,0,mainModel,fragments,0,1,0,first,last);
+                .newInstance(account,device,date,first,last,(int)total,(int)deep,(int)light,(int)rem,(int)awake,wakes,false,score,mainModel,fragments,0,1,0,first,last);
         // A timeline fingerprint catches stage corrections that leave the total durations unchanged.
         boolean same=false;
-        try (Cursor c=db.query("SELECT sleep_in_timestamp,sleep_out_timestamp,total_sleep_time,total_deep_sleep_time,total_lightly_sleep_time,total_rem_time,total_wake_up_time FROM DBSleepDayStat WHERE ssoid=? AND device_unique_id=? AND date=?",
+        try (Cursor c=db.query("SELECT sleep_in_timestamp,sleep_out_timestamp,total_sleep_time,total_deep_sleep_time,total_lightly_sleep_time,total_rem_time,total_wake_up_time,sleep_score FROM DBSleepDayStat WHERE ssoid=? AND device_unique_id=? AND date=?",
                 account,device,Integer.toString(date))) {
-            if(c.moveToFirst()) same=c.getLong(0)==first&&c.getLong(1)==last&&c.getLong(2)==total&&c.getLong(3)==deep&&c.getLong(4)==light&&c.getLong(5)==rem&&c.getLong(6)==awake;
+            if(c.moveToFirst()) same=c.getLong(0)==first&&c.getLong(1)==last&&c.getLong(2)==total&&c.getLong(3)==deep&&c.getLong(4)==light&&c.getLong(5)==rem&&c.getLong(6)==awake&&c.getInt(7)==score;
         }
         if (!same || !planSame) { insert(1052,List.of(day)); inserted++; } else unchanged++;
         Object old=type("com.heytap.databaseengineservice.db.table.DBSleepDataStat").getConstructor().newInstance(); identity(old); set(old,"setDate",date); set(old,"setTimezone",offset(first,zone));
         set(old,"setFallAsleep",SleepTimeline.minuteOffset(first,ZoneId.of(zone))); set(old,"setSleepOut",SleepTimeline.minuteOffset(last,ZoneId.of(zone)));
         set(old,"setTotalSleepTime",total); set(old,"setTotalDeepSleepTime",deep); set(old,"setTotalLightlySleepTime",light);
+        setBoxed(old,"setSleepScore",Integer.class,score>0?score:null);
         set(old,"setTotalRemTime",rem); set(old,"setTotalWakeUpTime",awake); set(old,"setSyncStatus",0);
         boolean oldSame=false;
-        try(Cursor c=db.query("SELECT total_sleep_time,total_deep_sleep_time,total_lightly_sleep_time,total_rem_time,total_wake_up_time FROM DBSleepDataStatTable WHERE ssoid=? AND device_unique_id=? AND date=?",account,device,Integer.toString(date))) {
-            if(c.moveToFirst()) oldSame=c.getLong(0)==total&&c.getLong(1)==deep&&c.getLong(2)==light&&c.getLong(3)==rem&&c.getLong(4)==awake;
+        try(Cursor c=db.query("SELECT total_sleep_time,total_deep_sleep_time,total_lightly_sleep_time,total_rem_time,total_wake_up_time,sleep_score FROM DBSleepDataStatTable WHERE ssoid=? AND device_unique_id=? AND date=?",account,device,Integer.toString(date))) {
+            if(c.moveToFirst()) oldSame=c.getLong(0)==total&&c.getLong(1)==deep&&c.getLong(2)==light&&c.getLong(3)==rem&&c.getLong(4)==awake&&c.getInt(5)==score;
         }
         if(!oldSame || !planSame) { writeNativeSleepStat(old,date); inserted++; } else unchanged++;
         for(String table:List.of("DBSleepDayStat","DBSleepDataStatTable")) {
-            try(Cursor c=db.query("SELECT total_sleep_time,total_deep_sleep_time,total_lightly_sleep_time,total_rem_time,total_wake_up_time FROM "+table
+            try(Cursor c=db.query("SELECT total_sleep_time,total_deep_sleep_time,total_lightly_sleep_time,total_rem_time,total_wake_up_time,sleep_score FROM "+table
                     +" WHERE ssoid=? AND device_unique_id=? AND date=?",account,device,Integer.toString(date))) {
-                if(!c.moveToFirst()||c.getLong(0)!=total||c.getLong(1)!=deep||c.getLong(2)!=light||c.getLong(3)!=rem||c.getLong(4)!=awake)
+                if(!c.moveToFirst()||c.getLong(0)!=total||c.getLong(1)!=deep||c.getLong(2)!=light||c.getLong(3)!=rem||c.getLong(4)!=awake||c.getInt(5)!=score)
                     throw new IllegalStateException("SLEEP_STAT_READBACK_MISMATCH");
             }
         }
@@ -710,7 +718,7 @@ public final class OHealthWriter {
             String[] names={"FallAsleep","SleepOut","TotalSleepTime","TotalDeepSleepTime","TotalLightlySleepTime","TotalRemTime","TotalWakeUpTime"};
             String[] columns={"fall_asleep","sleep_out","total_sleep_time","total_deep_sleep_time","total_lightly_sleep_time","total_rem_time","total_wake_up_time"};
             Map<String,Object> values=new LinkedHashMap<>();for(int i=0;i<names.length;i++)values.put(columns[i],HostDatabase.call(desired,"get"+names[i]));
-            values.put("timezone",HostDatabase.call(desired,"getTimezone"));values.put("sleep_score",null);values.put("checked_sleep_score",null);values.put("sync_status",0);values.put("updated",1);
+            values.put("timezone",HostDatabase.call(desired,"getTimezone"));values.put("sleep_score",HostDatabase.call(desired,"getSleepScore"));values.put("checked_sleep_score",null);values.put("sync_status",0);values.put("updated",1);
             if(db.update("DBSleepDataStatTable",values,"ssoid=? AND device_unique_id=? AND date=?",account,device,date)!=1)throw new IllegalStateException("SLEEP_STAT_UPDATE_FAILED");
         });
     }

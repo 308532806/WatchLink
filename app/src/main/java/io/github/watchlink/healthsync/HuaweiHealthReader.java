@@ -30,6 +30,46 @@ public final class HuaweiHealthReader {
         if (id == null || id.isBlank()) throw new IllegalStateException("HUAWEI_LOGIN_REQUIRED");
         return id;
     }
+    /** Only relevant enabled metrics establish history bounds; sparse domains use separate cursors. */
+    public SyncHistory history(String mac,int mask) throws Exception {
+        if (mac == null || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))
+            throw new IllegalStateException("ACTIVE_WATCH_UNAVAILABLE");
+        String uid=account();Identity id=identity(uid,mac);Map<Integer,Long> bounds=new LinkedHashMap<>();
+        for(int bit:SyncHistory.BITS) {
+            if((mask&(1<<bit))==0)continue;
+            String table="sample_point_health",filter;
+            switch(bit) {
+                case SyncRecord.ACTIVITY -> {table="sample_point";filter="type_id IN (2,3,4,7)";}
+                case SyncRecord.HEART -> filter="type_id IN (2002,2105)";
+                case SyncRecord.OXYGEN -> filter="type_id=2103";
+                case SyncRecord.STRESS -> {table="sample_point_health_stress";filter="type_id=2034";}
+                case SyncRecord.SLEEP -> {table="sample_session_core";filter="type_id IN (22101,22102,22103,22104,22105)";}
+                case SyncRecord.HRV -> {
+                    Class<?> dictionary=Class.forName("com.huawei.hihealth.dictionary.utils.DicDataTypeUtil$DataType",false,loader);
+                    filter="type_id="+((Number)HostDatabase.call(dictionary.getField("HEART_RATE_VARIABILITY_RMSSD").get(null),"value")).intValue();
+                }
+                case SyncRecord.WRIST -> filter="type_id IN (400012430,400011975,500048647)";
+                case HealthSyncConfig.WORKOUT_BIT -> {table="sample_sequence";filter="type_id IN (30001,30003)";}
+                case HealthSyncConfig.ECG_BIT -> {table="sample_sequence";filter="type_id=700009";}
+                case HealthSyncConfig.SCALE_BIT -> filter="type_id=2004";
+                default -> throw new IllegalStateException("HISTORY_DOMAIN_INVALID");
+            }
+            String scope=bit==HealthSyncConfig.SCALE_BIT?"client_id IN (SELECT _id FROM hihealth_dataclient WHERE user_id="+id.user()+" AND app_id=1)":id.scoped();
+            long earliest=0;
+            try(Cursor c=db.query("SELECT MIN(start_time) FROM "+table+" WHERE "+scope+" AND "+filter
+                    +" AND sync_status!=2 AND start_time>0 AND start_time<?",Long.toString(System.currentTimeMillis()))) {
+                if(c.moveToFirst()&&!c.isNull(0))earliest=c.getLong(0);
+            }
+            if(bit==SyncRecord.ACTIVITY)try(Cursor c=db.query("SELECT MIN(date) FROM hihealth_stat_day WHERE user_id=? AND hihealth_type=0 AND date>=19700101 AND value>0 AND stat_type IN (40002,40004,40003)",Long.toString(id.user()))) {
+                if(c.moveToFirst()&&!c.isNull(0)) {
+                    long day=LocalDate.parse(c.getString(0),DateTimeFormatter.BASIC_ISO_DATE).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+                    if(day>0&&(earliest==0||day<earliest))earliest=day;
+                }
+            }
+            if(earliest>0)bounds.put(bit,earliest);
+        }
+        return new SyncHistory(hash(uid+"\n"+mac.toUpperCase(Locale.ROOT)),bounds);
+    }
     public SyncBatch read(String mac,int mask)throws Exception {
         long now=System.currentTimeMillis();long from=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().minusDays(7).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();return read(mac,mask,from,now);
     }

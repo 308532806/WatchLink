@@ -14,31 +14,34 @@ import java.util.function.IntSupplier;
  * Data work runs exclusively on the source worker. No health data enters a broadcast. */
 @RequiresApi(34)
 public final class HealthSyncSession implements AutoCloseable {
-    public static final String OPEN=BuildConfig.APPLICATION_ID+".healthsync.SESSION_V2";
+    public static final String OPEN=BuildConfig.APPLICATION_ID+".healthsync.SESSION_V4";
     private static final long LEASE_MS=8*60_000;
     private final IBinder remote; private final String nonce;private final int uid;
     // The source links to this Binder's lifetime, not to any individual pull callback.
     private IBinder lifetimeCallback;
-    private HealthSyncSession(IBinder remote,String nonce,int uid,IBinder callback){this.remote=remote;this.nonce=nonce;this.uid=uid;this.lifetimeCallback=callback;}
+    private final SyncHistory history;
+    public SyncHistory history(){return history;}
+    private HealthSyncSession(IBinder remote,String nonce,int uid,IBinder callback,SyncHistory history){this.history=history;this.remote=remote;this.nonce=nonce;this.uid=uid;this.lifetimeCallback=callback;}
     public static HealthSyncSession open(Context app)throws Exception {
         int uid=app.getPackageManager().getApplicationInfo(HealthSyncConfig.HUAWEI,0).uid;
         String nonce=UUID.randomUUID().toString();long deadline=SystemClock.elapsedRealtime()+30_000;
-        CompletableFuture<IBinder> result=new CompletableFuture<>();
+        record Opened(IBinder binder, SyncHistory history){}
+        CompletableFuture<Opened> result=new CompletableFuture<>();
         Binder callback=new Binder(){@Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags){
             if(getCallingUid()!=uid||SystemClock.elapsedRealtime()>deadline||result.isDone())return false;
             if(!nonce.equals(data.readString()))return false;
-            if(code==1){IBinder binder=data.readStrongBinder();data.enforceNoDataAvail();if(binder==null)return false;result.complete(binder);}
+            if(code==1){IBinder binder=data.readStrongBinder();String source=data.readString();int size=data.readInt();if(size<0||size>SyncHistory.BITS.size())return false;java.util.Map<Integer,Long> bounds=new java.util.HashMap<>();for(int i=0;i<size;i++){int bit=data.readInt();long first=data.readLong();if(bounds.put(bit,first)!=null)return false;}SyncHistory history=new SyncHistory(source,bounds);data.enforceNoDataAvail();if(binder==null)return false;result.complete(new Opened(binder,history));}
             else if(code==3){String error=data.readString();data.enforceNoDataAvail();result.completeExceptionally(new IllegalStateException(error));}else return false;
             return true;
         }};
         Bundle extras=new Bundle();extras.putBinder("reply",callback);extras.putString("nonce",nonce);
         BroadcastOptions options=BroadcastOptions.makeBasic();options.setShareIdentityEnabled(true);
         app.sendBroadcast(new Intent(OPEN).setPackage(HealthSyncConfig.HUAWEI).putExtras(extras).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,options.toBundle());
-        try{return new HealthSyncSession(result.get(30,TimeUnit.SECONDS),nonce,uid,callback);}finally{result.cancel(false);}
+        try{Opened opened=result.get(30,TimeUnit.SECONDS);return new HealthSyncSession(opened.binder(),nonce,uid,callback,opened.history());}finally{result.cancel(false);}
     }
     @FunctionalInterface public interface Reader {SyncBatch read(int mask,long from,long until)throws Exception;}
     /** Called once on the source worker, after sender UID/package validation and identity lookup. */
-    public static void serve(IBinder reply,String nonce,int targetUid,ScheduledExecutorService worker,Reader reader,IntSupplier enabled,Runnable finished)throws Exception {
+    public static void serve(IBinder reply,String nonce,int targetUid,ScheduledExecutorService worker,SyncHistory history,Reader reader,IntSupplier enabled,Runnable finished)throws Exception {
         long deadline=SystemClock.elapsedRealtime()+LEASE_MS;AtomicBoolean closed=new AtomicBoolean(),pending=new AtomicBoolean();
         Runnable close=()->{if(closed.compareAndSet(false,true))finished.run();};
         IBinder.DeathRecipient death=close::run;reply.linkToDeath(death,0);
@@ -59,7 +62,7 @@ public final class HealthSyncSession implements AutoCloseable {
             },e->{Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();String error=cause.getMessage();HealthSyncTransport.fail(callback,nonce,error!=null&&error.matches("[A-Z_]{3,80}")?error:"SOURCE_READ_FAILED");});
             return true;
         }};
-        Parcel p=Parcel.obtain();try{p.writeString(nonce);p.writeStrongBinder(endpoint);if(!reply.transact(1,p,null,IBinder.FLAG_ONEWAY))throw new IllegalStateException("TARGET_SESSION_EXPIRED");}catch(Exception e){close.run();expiry.cancel(false);reply.unlinkToDeath(death,0);throw e;}finally{p.recycle();}
+        Parcel p=Parcel.obtain();try{p.writeString(nonce);p.writeStrongBinder(endpoint);p.writeString(history.source());p.writeInt(history.bounds().size());for(var e:history.bounds().entrySet()){p.writeInt(e.getKey());p.writeLong(e.getValue());}if(!reply.transact(1,p,null,IBinder.FLAG_ONEWAY))throw new IllegalStateException("TARGET_SESSION_EXPIRED");}catch(Exception e){close.run();expiry.cancel(false);reply.unlinkToDeath(death,0);throw e;}finally{p.recycle();}
     }
     public HealthSyncTransport.PullResult pull(int mask,long from,long until,String known)throws Exception {
         if(lifetimeCallback==null)throw new IllegalStateException("SOURCE_SESSION_CLOSED");

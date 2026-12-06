@@ -35,10 +35,10 @@ private val dailySyncOptions = listOf(
 )
 
 private val specialtySyncOptions = listOf(
-    SyncOptionSpec(HealthSyncConfig.WORKOUT, "运动记录", "近 90 天锻炼数据、心率与轨迹"),
-    SyncOptionSpec(HealthSyncConfig.SCALE, "体重与体脂", "近 90 天体重秤与身体成分"),
+    SyncOptionSpec(HealthSyncConfig.WORKOUT, "运动记录", "锻炼数据、心率与轨迹，自动补齐历史"),
+    SyncOptionSpec(HealthSyncConfig.SCALE, "体重与体脂", "体重秤与身体成分，自动补齐历史"),
     SyncOptionSpec(HealthSyncConfig.WRIST, "皮肤温度与体温", "近 1 年腕温趋势与本地体温页面"),
-    SyncOptionSpec(HealthSyncConfig.ECG, "心电图（ECG）", "近 90 天原始波形与华为心律结论"),
+    SyncOptionSpec(HealthSyncConfig.ECG, "心电图（ECG）", "原始波形与华为心律结论，自动补齐历史"),
 )
 
 internal val allHealthSyncMetricKeys: List<String> = (dailySyncOptions + specialtySyncOptions).map { it.key }
@@ -246,7 +246,7 @@ private fun HealthSyncContent(
         }
 
         // 2. Daily health metrics (7-day sync window)
-        SectionTitle("日常健康 · 近 7 天")
+        SectionTitle("日常健康 · 自动补齐历史")
         Card(Modifier.fillMaxWidth()) {
             dailySyncOptions.forEachIndexed { index, option ->
                 if (index > 0) HorizontalDivider()

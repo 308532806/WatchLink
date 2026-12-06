@@ -41,7 +41,7 @@ final class HealthSyncBridge implements AutoCloseable {
     private final AtomicBoolean working = new AtomicBoolean();
     private volatile boolean closed;
     private BroadcastReceiver receiver,sourceRefresh;
-    private java.util.concurrent.ScheduledFuture<?> pendingWake;
+    private java.util.concurrent.ScheduledFuture<?> pendingWake,pendingHistory;
     private long pendingWakeAt;
     private volatile long lastAttempt,lastSourceSignal;
 
@@ -65,8 +65,8 @@ final class HealthSyncBridge implements AutoCloseable {
                     IBinder callback=intent.getExtras()==null?null:intent.getExtras().getBinder("reply");String nonce=intent.getStringExtra("nonce");int uid=getSentFromUid();
                     if(callback==null||nonce==null||nonce.length()!=36)return;
                     if(!working.compareAndSet(false,true)){HealthSyncTransport.fail(callback,nonce,"SOURCE_BUSY");return;}
-                    io.github.watchlink.healthsync.SessionWork.submit(worker,working,()->{try{String mac=primaryMac();HuaweiHealthReader reader=new HuaweiHealthReader(app,loader);
-                        HealthSyncSession.serve(callback,nonce,uid,worker,(mask,from,until)->reader.read(mac,mask,from,until),()->closed?0:HealthSyncConfig.mask(app,settings),()->working.set(false));
+                    io.github.watchlink.healthsync.SessionWork.submit(worker,working,()->{try{if(HealthSyncConfig.mask(app,settings)==0)throw new IllegalStateException("SYNC_DISABLED");String mac=primaryMac();HuaweiHealthReader reader=new HuaweiHealthReader(app,loader);
+                        HealthSyncSession.serve(callback,nonce,uid,worker,reader.history(mac,HealthSyncConfig.mask(app,settings)),(mask,from,until)->reader.read(mac,mask,from,until),()->closed?0:HealthSyncConfig.mask(app,settings),()->working.set(false));
                     }catch(Throwable e){working.set(false);HealthSyncTransport.fail(callback,nonce,code(e));}},e->HealthSyncTransport.fail(callback,nonce,code(e)));return;
                 }
                 boolean pull = huawei && HealthSyncTransport.PULL.equals(intent.getAction());
@@ -140,7 +140,8 @@ final class HealthSyncBridge implements AutoCloseable {
             try{sync(false);}catch(Exception e){saveStatus(failure(e));}finally{working.set(false);}
         },delay,TimeUnit.MILLISECONDS); }catch(java.util.concurrent.RejectedExecutionException ignored){}
     }
-    private String sync(boolean single) throws Exception {
+    private String sync(boolean single) throws Exception { return sync(single,false); }
+    private String sync(boolean single,boolean historyOnly) throws Exception {
         lastAttempt=android.os.SystemClock.elapsedRealtime();
         int mask=HealthSyncConfig.mask(app,settings);
         if(single) mask&=1<<io.github.watchlink.healthsync.SyncRecord.HEART;
@@ -149,36 +150,52 @@ final class HealthSyncBridge implements AutoCloseable {
         var prefs=app.getSharedPreferences("watchlink_health_sync_windows_v2",Context.MODE_PRIVATE);
         OHealthWriter writer=new OHealthWriter(app,loader,()->!closed,settings);
         String account=writer.accountToken();
+        boolean continueHistory=false;
         java.util.List<String> outcomes=new java.util.ArrayList<>();int unchanged=0,failed=0,changed=0,changedMask=0;
         var plan=io.github.watchlink.healthsync.SyncWindowPlan.create(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault());
         if(single){plan=new java.util.ArrayList<>(plan);java.util.Collections.reverse(plan);}
-        var queue=new java.util.ArrayDeque<>(plan);int windows=0;
-        try(HealthSyncSession session=HealthSyncSession.open(app)){while(!queue.isEmpty()) {
+        var queue=new java.util.ArrayDeque<io.github.watchlink.healthsync.SyncWindowPlan.Window>();int windows=0;
+        try(HealthSyncSession session=HealthSyncSession.open(app)){
+        String prefix="history-score-v2:"+BuildConfig.VERSION_CODE+":"+account+":"+session.history().source()+":";
+        if(!historyOnly)queue.addAll(plan);
+        if(!single)queue.addAll(session.history().pending(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault(),
+                w->historyDone(prefs,prefix,w,System.currentTimeMillis())));
+        while(!queue.isEmpty()) {
             if(++windows>2048)throw new IllegalStateException("WINDOW_PLAN_LIMIT");
+            if(!single && android.os.SystemClock.elapsedRealtime()-lastAttempt>120000) { continueHistory=true;break; }
             var window=queue.removeFirst();
+            boolean historical=window.key().startsWith("history:");
             if(closed||Thread.currentThread().isInterrupted())throw new IllegalStateException("SYNC_DISABLED");
             final int requested=window.mask();if((HealthSyncConfig.mask(app,settings)&requested)!=requested)continue;
             // A new adapter release must revalidate old native rows even if Huawei is unchanged.
-            String key=io.github.watchlink.BuildConfig.VERSION_CODE+":"+account+":"+window.key();
+            String key=prefix+window.key();
             String known=System.currentTimeMillis()-prefs.getLong(key+":verified",0)<86400000?prefs.getString(key,""):"";
             if(single)known="";
             try {
                 var result=session.pull(requested,window.from(),window.until(),known);
-                if(result.unchanged()){unchanged++;continue;}
+                if(result.unchanged()){prefs.edit().putLong(key+":verified",System.currentTimeMillis()).apply();unchanged++;continue;}
+                if(!session.history().source().equals(result.batch().source()))throw new IllegalStateException("SOURCE_ACCOUNT_CHANGED");
                 if((HealthSyncConfig.mask(app,settings)&requested)!=requested)throw new IllegalStateException("SYNC_DISABLED");
                 if(single&&result.batch().records().isEmpty())continue;
+                if(result.batch().records().isEmpty()&&result.batch().workouts().isEmpty()&&result.batch().scales().isEmpty()&&result.batch().ecgs().isEmpty()) {
+                    prefs.edit().putString(key,result.digest()).putLong(key+":verified",System.currentTimeMillis()).apply();unchanged++;continue;
+                }
                 String detail=writer.write(result.batch(),single);outcomes.add(window.key()+"："+detail);
-                if(writer.changed()||writer.succeeded())changedMask|=requested;
+                if(writer.changed())changedMask|=requested;
                 if(writer.succeeded()){prefs.edit().putString(key,result.digest()).putLong(key+":verified",System.currentTimeMillis()).apply();changed++;}else failed++;
             }catch(Exception error){
-                String reason=code(error);if(reason.equals("OPPO_ACCOUNT_CHANGED")||reason.equals("SYNC_DISABLED"))throw error;
+                String reason=code(error);if(reason.equals("OPPO_ACCOUNT_CHANGED")||reason.equals("SOURCE_ACCOUNT_CHANGED")||reason.equals("SYNC_DISABLED"))throw error;
                 if(java.util.Set.of("SOURCE_WINDOW_TOO_LARGE","BATCH_TOO_LARGE","WORKOUT_WINDOW_TOO_LARGE","ECG_WINDOW_TOO_LARGE","SCALE_WINDOW_TOO_LARGE","ACTIVITY_MINUTE_LIMIT").contains(reason)) {
-                    var halves=window.split();if(!halves.isEmpty()){queue.addFirst(halves.get(1));queue.addFirst(halves.get(0));continue;}
+                    var halves=window.split();if(!halves.isEmpty()){if(historical)prefs.edit().putBoolean(key+":split",true).apply();queue.addFirst(halves.get(1));queue.addFirst(halves.get(0));continue;}
                 }
                 failed++;outcomes.add(window.key()+"："+failure(error));
             }
+            if(historical)prefs.edit().putLong(key+":attempt",System.currentTimeMillis()).apply();
             if(single)break;
-        }}
+        }
+        if(!single)continueHistory |= !session.history().pending(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault(),
+                w->historyDone(prefs,prefix,w,System.currentTimeMillis())).isEmpty();
+        }
         writer.checkAccount();
         if(changedMask!=0) {
             try{writer.notifyWidgetProviders(changedMask);}catch(Exception error){outcomes.add("组件刷新："+failure(error));}
@@ -186,8 +203,24 @@ final class HealthSyncBridge implements AutoCloseable {
                     .putExtra("changedMask",changedMask).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,
                     android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         }
-        String status="同步窗口：完成 "+changed+"，内容未变 "+unchanged+"，未完成 "+failed+"\n"+String.join("\n",outcomes);
+        if(pendingHistory!=null){pendingHistory.cancel(false);pendingHistory=null;}
+        if(continueHistory && !closed)pendingHistory=worker.schedule(()->{
+            pendingHistory=null;
+            if(closed||HealthSyncConfig.mask(app,settings)==0||!working.compareAndSet(false,true))return;
+            try{sync(false,true);}catch(Exception e){saveStatus(failure(e));}finally{working.set(false);}
+        },5,TimeUnit.SECONDS);
+        String status=(continueHistory?"历史数据正在分批补齐\n":"")+"同步窗口：完成 "+changed+"，内容未变 "+unchanged+"，未完成 "+failed+"\n"+String.join("\n",outcomes);
         if(status.length()>24000)status=status.substring(0,24000)+"\n更多窗口结果见宿主诊断日志";saveStatus(status);ProbeLog.info("HEALTH_SYNC_WINDOWS_RESULT changed="+changed+" unchanged="+unchanged+" failed="+failed+" durationMs="+(android.os.SystemClock.elapsedRealtime()-lastAttempt));return status;
+    }
+    private static boolean historyDone(SharedPreferences prefs,String prefix,io.github.watchlink.healthsync.SyncWindowPlan.Window w,long now) {
+        String key=prefix+w.key();
+        if(io.github.watchlink.healthsync.SyncHistory.fresh(prefs.getLong(key+":verified",0),now))return true;
+        if(prefs.getBoolean(key+":split",false)) {
+            var halves=w.split();if(!halves.isEmpty()&&halves.stream().allMatch(h->historyDone(prefs,prefix,h,now)))return true;
+        }
+        // A bad source day is retried later, without starving every subsequent historical date.
+        long attempt=prefs.getLong(key+":attempt",0);
+        return attempt>0 && attempt<=now && now-attempt<30*60000;
     }
     private static String code(Throwable e){while(e.getCause()!=null)e=e.getCause();String message=e.getMessage();return message!=null&&message.matches("[A-Z_]{3,80}")?message:"SOURCE_READ_FAILED";}
 

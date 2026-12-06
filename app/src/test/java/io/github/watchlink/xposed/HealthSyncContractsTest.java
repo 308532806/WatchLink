@@ -36,6 +36,17 @@ public class HealthSyncContractsTest {
   assertEquals(segment.getType(),healthSegment.getSuperclass());
   assertEquals(1,shape(healthSegment,"V",List.of("Landroid/content/Context;")).stream().filter(m->m.getName().equals("<init>")).count());
   assertEquals(1,classes.values().stream().filter(c->c.getType().startsWith("Lcom/heytap/health/device/tab/itemview/")&&strings(c).contains("AddDeviceItem")).count());
+  // OPPO's shipped JNI is the scoring authority; no Huawei score or replacement formula.
+  var scoreClass=classes.get("Lcom/heytap/health/sleepcheck/jni/SleepAnalysisAlgorithm;");assertNotNull(scoreClass);
+  assertTrue(strings(scoreClass).contains("sleepAnalysis"));
+  var scoreMethods=new ArrayList<com.android.tools.smali.dexlib2.iface.Method>();
+  for(var m:scoreClass.getMethods())if((m.getAccessFlags()&0x108)==0x108&&m.getParameterTypes().equals(List.of("I","J","J","[S","[B","I","Lcom/heytap/health/sleepcheck/para/SnoreUserBean;","Lcom/heytap/health/sleepcheck/para/OsaResult;")))scoreMethods.add(m);
+  assertEquals(1,scoreMethods.size());assertEquals("Lcom/heytap/health/sleepcheck/result/SleepCheckAndSleepScoreResult;",scoreMethods.get(0).getReturnType());
+  assertTrue(hasField(classes.get(scoreMethods.get(0).getReturnType()),"sleepScore","I"));
+  assertTrue(hasField(classes.get("Lcom/heytap/health/sleepcheck/para/SnoreUserBean;"),"age","I"));
+  for(String field:List.of("osaLevel","continueSpo2","snore","stepSpo2"))assertTrue(hasField(classes.get("Lcom/heytap/health/sleepcheck/para/OsaResult;"),field,"I"));
+  assertEquals(1,shape(classes.get("Lcom/heytap/databaseengine/api/SportHealthDataAPI;"),"Lio/reactivex/rxjava3/core/Observable;",List.of("Ljava/lang/String;")).stream().filter(m->m.getName().equals("getUserInfo")).count());
+  for(String table:List.of("DBSleepDataStatTable","DBSleepDayStat"))assertTrue(classes.values().stream().flatMap(c->strings(c).stream()).anyMatch(sql->sql.startsWith("CREATE TABLE")&&sql.contains("`"+table+"`")&&sql.contains("`sleep_score`")));
   var provider=classes.get("Lcom/heytap/health/core/provider/SportHealthProvider;");assertNotNull(provider);
   assertEquals(1,shape(provider,"Landroid/database/Cursor;",List.of("Landroid/net/Uri;","[Ljava/lang/String;","Ljava/lang/String;","[Ljava/lang/String;","Ljava/lang/String;")).stream().filter(m->m.getName().equals("query")).count());
   assertTrue("Native open data paths",strings(provider).containsAll(Set.of("self/sport","assistantScreen/sport",
