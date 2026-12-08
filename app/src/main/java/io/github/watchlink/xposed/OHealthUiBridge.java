@@ -42,6 +42,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private OHealthDeviceBridge devicePage;
     private OHealthFeatureAccess featureAccess;
     private OHealthPhoneBridge phoneSources;
+    private OHealthNapBridge napCards;
     private HostUiStartupGuard startupGuard;
     private volatile boolean installing;
     boolean busy(){return installing;}
@@ -104,6 +105,9 @@ final class OHealthUiBridge implements AutoCloseable {
             }
             String[] accountSymbol=symbols.get("UiAccount").split("#");
             accountGetter=Class.forName(accountSymbol[0],false,loader).getDeclaredMethod(accountSymbol[1]);
+            napCards=new OHealthNapBridge(module,loader,app,settings,this);
+            try {napCards.install(sources.toArray(String[]::new),accountGetter);}
+            catch(Exception e){napCards.close();ProbeLog.info("HEALTH_SYNC_NAP_UI_UNAVAILABLE error="+e.getClass().getSimpleName());}
             // The native day card only opens composition details for rendering categories 2/3.
             // mm.j already infers category 3 for a non-empty modern bodyCompositionDetail.
             // Apply that same presentation rule to our records; the stored/cloud source stays unset.
@@ -243,7 +247,7 @@ final class OHealthUiBridge implements AutoCloseable {
             if(f.getType().getName().equals("com.heytap.health.main.card.common.HealthCommonCardView")) {f.setAccessible(true);return (View)f.get(card);}
         return null;
     }
-    private boolean family(Object card) throws Exception {
+    boolean family(Object card) throws Exception {
         Class<?> fragment=Class.forName("com.heytap.health.sleep.day.SleepHistoryDayFragment",false,loader);
         boolean found=false;
         for(Class<?> c=card.getClass();c!=null;c=c.getSuperclass()) for(Field f:c.getDeclaredFields()) {
@@ -392,7 +396,7 @@ final class OHealthUiBridge implements AutoCloseable {
         restores.computeIfAbsent(card,k->new ArrayList<>()).add(new Restore(text,text.getText(),text.getVisibility(),row,row.getVisibility(),click));
     }
     private void restore(Object card) { var old=restores.remove(card); if(old!=null)for(var r:old)r.restore(); }
-    private View find(Object card,String name) throws Exception {
+    View find(Object card,String name) throws Exception {
         int id=app.getResources().getIdentifier(name,"id",app.getPackageName()); if(id==0)return null;
         for(Class<?> c=card.getClass();c!=null;c=c.getSuperclass()) for(Field f:c.getDeclaredFields()) if(View.class.isAssignableFrom(f.getType())) {
             f.setAccessible(true); View root=(View)f.get(card); if(root!=null) { View v=root.findViewById(id); if(v!=null)return v; }
@@ -405,6 +409,7 @@ final class OHealthUiBridge implements AutoCloseable {
         closed=true;
         if(startupGuard!=null)startupGuard.close();
         if(phoneSources!=null)phoneSources.close();
+        if(napCards!=null)napCards.close();
         closed=true;if(nativePanel!=null)nativePanel.close();if(homeRefresh!=null)homeRefresh.close();if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
         main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); bindings.clear(); for(View note:new ArrayList<>(activityNotes.keySet()))if(note.getParent() instanceof android.view.ViewGroup group)group.removeView(note);activityNotes.clear(); });
     }
