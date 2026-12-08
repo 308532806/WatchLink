@@ -42,6 +42,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private OHealthDeviceBridge devicePage;
     private OHealthFeatureAccess featureAccess;
     private OHealthPhoneBridge phoneSources;
+    private OHealthPhoneCards phoneCards;
     private OHealthNapBridge napCards;
     private HostUiStartupGuard startupGuard;
     private volatile boolean installing;
@@ -59,6 +60,9 @@ final class OHealthUiBridge implements AutoCloseable {
     private boolean feature(String key){return !closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.ENABLED,false)&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,key,false);}
     synchronized void installEarly() {
         if (closed || nativePanel != null) return;
+        phoneCards = new OHealthPhoneCards(module,loader,app,settings);
+        try { phoneCards.installEarly(); }
+        catch (Exception e) { phoneCards.close(); ProbeLog.info("HEALTH_SYNC_PHONE_CARDS_EARLY_UNAVAILABLE error="+e.getClass().getSimpleName()); }
         nativePanel = new OHealthNativePanelBridge(module,loader,app,settings);
         try { nativePanel.installEarly(); }
         catch (Throwable e) { nativePanel.unavailable(); ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_UNAVAILABLE error="+e.getClass().getSimpleName()); }
@@ -81,8 +85,10 @@ final class OHealthUiBridge implements AutoCloseable {
             var info=app.getApplicationInfo(); List<String> sources=new ArrayList<>(); sources.add(info.sourceDir);
             if(info.splitSourceDirs!=null) sources.addAll(List.of(info.splitSourceDirs));
             var symbols=OHealthSymbolResolver.resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(String[]::new));
+            try { phoneCards.install(symbols); }
+            catch(Throwable e) { phoneCards.close(); ProbeLog.info("HEALTH_SYNC_PHONE_CARDS_UNAVAILABLE error="+e.getClass().getSimpleName()); }
             phoneSources=new OHealthPhoneBridge(module,loader,app,settings);
-            try { phoneSources.install(symbols,true); }
+            try { phoneSources.install(symbols); }
             catch(Throwable e) { phoneSources.close(); ProbeLog.info("HEALTH_SYNC_PHONE_UNAVAILABLE error="+e.getClass().getSimpleName()); }
             try {
                 String[] pull = Objects.requireNonNull(symbols.get("HomePullRefresh")).split("#");
@@ -409,6 +415,7 @@ final class OHealthUiBridge implements AutoCloseable {
         closed=true;
         if(startupGuard!=null)startupGuard.close();
         if(phoneSources!=null)phoneSources.close();
+        if(phoneCards!=null)phoneCards.close();
         if(napCards!=null)napCards.close();
         closed=true;if(nativePanel!=null)nativePanel.close();if(homeRefresh!=null)homeRefresh.close();if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
         main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); bindings.clear(); for(View note:new ArrayList<>(activityNotes.keySet()))if(note.getParent() instanceof android.view.ViewGroup group)group.removeView(note);activityNotes.clear(); });

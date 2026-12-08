@@ -90,10 +90,14 @@ public class HealthSyncContractsTest {
   for(String key:OHealthPhoneSymbols.KEYS){
    String[] target=symbols.get(key).split("#");var cls=classes.get("L"+target[0].replace('.','/')+";");assertNotNull(key,cls);
    List<String> args=switch(key){case "PhoneStepEvent" -> List.of("Landroid/hardware/SensorEvent;");
-    case "PhoneStepObserver" -> List.of("Z");case "PhoneStepCardBind" -> OHealthPhoneSymbols.BIND_ARGS;
+    case "PhoneStepObserver", "PhoneSportPermissionRender" -> List.of("Z");case "PhoneStepCardBind" -> OHealthPhoneSymbols.BIND_ARGS;
+    case "PhoneSleepCardBind", "PhoneDailyPermissionBind", "PhoneSportPermissionBind" -> List.of("Landroid/content/Context;","Landroid/view/View;");
     case "PhoneHeartInit" -> List.of("Landroid/view/View;");default -> List.of();};
    int matched=0;for(var m:cls.getMethods())if(m.getName().equals(target[1])&&m.getReturnType().equals("V")&&m.getParameterTypes().equals(args))matched++;assertEquals(key,1,matched);
   }
+  var sportPermission=classes.get("L"+symbols.get("PhoneSportPermissionRender").split("#")[0].replace('.','/')+";");
+  int sportRoots=0;for(var f:sportPermission.getFields())if(f.getType().equals("Landroid/view/View;")&&(f.getAccessFlags()&8)==0)sportRoots++;
+  assertEquals("Shared permission card has one native root",1,sportRoots);
   var phoneService=classes.get("Lcom/heytap/sports/step/stepdaemon/sensor/SportService;");
   String phoneSensor="L"+symbols.get("PhoneStepEvent").split("#")[0].replace('.','/')+";";
   String phoneObserver="L"+symbols.get("PhoneStepObserver").split("#")[0].replace('.','/')+";";

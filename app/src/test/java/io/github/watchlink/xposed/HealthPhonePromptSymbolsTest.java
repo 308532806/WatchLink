@@ -77,4 +77,36 @@ public class HealthPhonePromptSymbolsTest {
                 List.of(string("getHistoryData enter ")))),matches);
         assertTrue(matches.get("PhoneStepHistory").isEmpty());
     }
+    private static Instruction resource(String kind,String value) {
+        return new ImmutableInstruction21c(Opcode.SGET,0,new ImmutableFieldReference("Lcom/heytap/health/R$"+kind+";",value,"I"));
+    }
+    @Test public void phoneCardsRequireLayoutAndBindingAnchorsAfterRenaming() {
+        String type="Lfuture/RenamedCard;";
+        var layout=method(type,"layout","I",1,List.of(),List.of(resource("layout","health_sleep_day_measure_view")));
+        var bind=method(type,"bind","V",1,List.of("Landroid/content/Context;","Landroid/view/View;"),
+                List.of(resource("id","rootView"),resource("id","nb_measure"),resource("id","nb_measure2")));
+        var matches=empty(OHealthPhoneSymbols.KEYS);
+        OHealthPhoneSymbols.collect(cls(type,"Ljava/lang/Object;",layout,bind),matches);
+        assertEquals(Set.of("future.RenamedCard#bind"),matches.get("PhoneSleepCardBind"));
+        matches=empty(OHealthPhoneSymbols.KEYS);
+        OHealthPhoneSymbols.collect(cls(type,"Ljava/lang/Object;",bind),matches);
+        assertTrue(matches.get("PhoneSleepCardBind").isEmpty());
+        OHealthPhoneSymbols.collect(cls(type,"Ljava/lang/Object;",layout),matches);
+        assertTrue(matches.get("PhoneSleepCardBind").isEmpty());
+    }
+    @Test public void sportPermissionCardNeedsStepPermissionBranchNotJustSharedLayout() {
+        String type="Lfuture/Permissions;";
+        var layout=method(type,"layout","I",1,List.of(),List.of(resource("layout","sports_activity_record_details_permission_tips")));
+        var bind=method(type,"bind","V",1,List.of("Landroid/content/Context;","Landroid/view/View;"),
+                List.of(resource("id","tv_title"),resource("id","tv_content"),resource("id","to_set_permission")));
+        var location=method(type,"render","V",1,List.of("Z"),List.of(resource("string","sports_record_detail_permission_card_title_location")));
+        var matches=empty(OHealthPhoneSymbols.KEYS);
+        OHealthPhoneSymbols.collect(cls(type,"Ljava/lang/Object;",layout,bind,location),matches);
+        assertTrue(matches.get("PhoneSportPermissionBind").isEmpty());
+        assertTrue(matches.get("PhoneSportPermissionRender").isEmpty());
+        var step=method(type,"render","V",1,List.of("Z"),List.of(resource("string","sports_record_detail_permission_card_title_step_counter")));
+        OHealthPhoneSymbols.collect(cls(type,"Ljava/lang/Object;",layout,bind,step),matches);
+        assertEquals(Set.of("future.Permissions#bind"),matches.get("PhoneSportPermissionBind"));
+        assertEquals(Set.of("future.Permissions#render"),matches.get("PhoneSportPermissionRender"));
+    }
 }

@@ -14,7 +14,7 @@ public final class OHealthSymbolResolver {
     static Map<String,String> cached(android.content.Context app){
         var info=app.getApplicationInfo();List<String> sources=new ArrayList<>();sources.add(info.sourceDir);if(info.splitSourceDirs!=null)sources.addAll(List.of(info.splitSourceDirs));
         var cache=new ApkSymbolCache(app,"ohealth_ui");
-        for(int version=24;version>=10;version--){
+        for(int version=25;version>=10;version--){
             var result=cache.read(ApkSymbolCache.fingerprint("ohealth-ui-v"+version,sources.toArray(new String[0])));
             if(!result.isEmpty())return available(result);
         }
@@ -25,7 +25,7 @@ public final class OHealthSymbolResolver {
         return resolve(new ApkSymbolCache(app,"ohealth_ui"),sources.toArray(new String[0]));
     }
     public static Map<String,String> resolve(ApkSymbolCache cache,String... sources) throws Exception {
-        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v24",sources);
+        String fp=ApkSymbolCache.fingerprint("ohealth-ui-v25",sources);
         Map<String,String> cached=cache==null?Map.of():cache.read(fp);
         if(cached.keySet().containsAll(REQUIRED)&&DEVICE_TAGS.stream().allMatch(t->cached.containsKey("DeviceMenu:"+t)&&(t.equals("DeviceInfoItem")||cached.containsKey("DeviceIcon:"+t)))) return available(cached);
         Map<String,Set<String>> candidates=new HashMap<>();

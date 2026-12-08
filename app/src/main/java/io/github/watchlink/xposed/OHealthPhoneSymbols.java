@@ -8,9 +8,11 @@ import java.util.*;
 /** OHealth 6.11.11 phone-only collection and promotion UI. No shared data API hooks. */
 final class OHealthPhoneSymbols {
     static final Set<String> KEYS = Set.of("PhoneStepInit", "PhoneStepRegister", "PhoneStepHistory",
-            "PhoneStepRetry", "PhoneStepEvent", "PhoneStepObserver", "PhoneStepCardBind", "PhoneHeartInit");
+            "PhoneStepRetry", "PhoneStepEvent", "PhoneStepObserver", "PhoneStepCardBind", "PhoneHeartInit",
+            "PhoneSleepCardBind", "PhoneDailyPermissionBind", "PhoneSportPermissionBind", "PhoneSportPermissionRender");
     static final List<String> BIND_ARGS = List.of("Lcom/heytap/health/base/view/adapter/MultiLayoutAdapter$GeneralViewHolder;", "I", "Landroid/content/Context;");
     static void collect(ClassDef cls, Map<String,Set<String>> candidates) {
+        collectCards(cls,candidates);
         String type = cls.getType(), name = type.substring(1, type.length()-1).replace('/', '.');
         boolean service = type.equals("Lcom/heytap/sports/step/stepdaemon/sensor/SportService;");
         boolean sensor = cls.getInterfaces().contains("Landroid/hardware/SensorEventListener;");
@@ -46,6 +48,38 @@ final class OHealthPhoneSymbols {
                     && fields.containsAll(Set.of("heart_measure_card", "cardHeartMeasureRecord"))) key = "PhoneHeartInit";
             if (key != null) candidates.get(key).add(name + "#" + m.getName());
         }
+    }
+    /** Card layouts and binding resource IDs survive class/method renaming. */
+    private static void collectCards(ClassDef cls,Map<String,Set<String>> candidates) {
+        Set<String> layouts=new HashSet<>(),strings=new HashSet<>();
+        for(var method:cls.getMethods()) {
+            if(method.getImplementation()==null||(method.getAccessFlags()&8)!=0)continue;
+            if(method.getParameterTypes().isEmpty()&&method.getReturnType().equals("I"))
+                layouts.addAll(fields(method,"/R$layout;"));
+            if(method.getParameterTypes().equals(List.of("Z"))&&method.getReturnType().equals("V"))
+                strings.addAll(fields(method,"/R$string;"));
+        }
+        if(Collections.disjoint(layouts,Set.of("health_sleep_day_measure_view","health_daily_permission_item","sports_activity_record_details_permission_tips")))return;
+        for(var method:cls.getMethods()) {
+            if(layouts.contains("sports_activity_record_details_permission_tips")&&(method.getAccessFlags()&8)==0
+                    &&method.getReturnType().equals("V")&&method.getParameterTypes().equals(List.of("Z"))
+                    &&fields(method,"/R$string;").contains("sports_record_detail_permission_card_title_step_counter"))
+                candidates.get("PhoneSportPermissionRender").add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+method.getName());
+            if((method.getAccessFlags()&8)!=0||!method.getReturnType().equals("V")
+                    ||!method.getParameterTypes().equals(List.of("Landroid/content/Context;","Landroid/view/View;")))continue;
+            Set<String> ids=fields(method,"/R$id;");String key=null;
+            if(layouts.contains("health_sleep_day_measure_view")&&ids.containsAll(Set.of("rootView","nb_measure","nb_measure2")))key="PhoneSleepCardBind";
+            if(layouts.contains("health_daily_permission_item")&&ids.containsAll(Set.of("health_daily_permission_tips","step_perm_tips_title","step_perm_tips_content","step_perm_tips_enable")))key="PhoneDailyPermissionBind";
+            if(layouts.contains("sports_activity_record_details_permission_tips")&&ids.containsAll(Set.of("tv_title","tv_content","to_set_permission"))
+                    &&strings.contains("sports_record_detail_permission_card_title_step_counter"))key="PhoneSportPermissionBind";
+            if(key!=null)candidates.get(key).add(cls.getType().substring(1,cls.getType().length()-1).replace('/','.')+"#"+method.getName());
+        }
+    }
+    private static Set<String> fields(com.android.tools.smali.dexlib2.iface.Method method,String suffix) {
+        Set<String> result=new HashSet<>();
+        if(method.getImplementation()!=null)for(var instruction:method.getImplementation().getInstructions())
+            if(instruction instanceof ReferenceInstruction ref&&ref.getReference() instanceof FieldReference field&&field.getDefiningClass().endsWith(suffix))result.add(field.getName());
+        return result;
     }
     private OHealthPhoneSymbols() {}
 }

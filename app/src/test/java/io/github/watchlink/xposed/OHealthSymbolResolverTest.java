@@ -11,6 +11,10 @@ public class OHealthSymbolResolverTest {
         for(String key:new java.util.TreeSet<>(OHealthPanelSymbols.KEYS)){assertNotNull(key,symbols.get(key));System.out.println(key+"="+symbols.get(key));}
         for(String key:new java.util.TreeSet<>(OHealthEcgSymbols.KEYS)){assertNotNull(key,symbols.get(key));System.out.println(key+"="+symbols.get(key));}
         for(String key:new java.util.TreeSet<>(OHealthPhoneSymbols.KEYS)){assertNotNull(key,symbols.get(key));System.out.println(key+"="+symbols.get(key));}
+        assertEquals("j60.h0#k",symbols.get("PhoneSleepCardBind"));
+        assertEquals("bq.r#i",symbols.get("PhoneDailyPermissionBind"));
+        assertEquals("com.heytap.sports.record.details.cards.m4#i",symbols.get("PhoneSportPermissionBind"));
+        assertEquals("com.heytap.sports.record.details.cards.m4#t",symbols.get("PhoneSportPermissionRender"));
         assertTrue(symbols.containsKey("WristTemperatureCard"));
         assertTrue(symbols.containsKey("HrvRepository"));
         for(String key:java.util.List.of("SleepScoreAlgorithm","HrvPreviewMode","HrvPreviewData","HomePullRefresh","HomeBaseCard","HomeBaseCardBind","HomeBaseCardRefresh","HomeCardClasses"))assertNotNull(key,symbols.get(key));

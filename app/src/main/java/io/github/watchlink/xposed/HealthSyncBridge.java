@@ -59,7 +59,7 @@ final class HealthSyncBridge implements AutoCloseable {
     void install() {
         if(phoneSources!=null) {
             installingPhoneSources=true;
-            worker.execute(()->{try { if(!closed)phoneSources.install(OHealthSymbolResolver.resolve(app),false); }
+            worker.execute(()->{try { if(!closed)phoneSources.install(OHealthSymbolResolver.resolve(app)); }
                 catch(Throwable e){phoneSources.close();ProbeLog.info("HEALTH_SYNC_PHONE_UNAVAILABLE error="+e.getClass().getSimpleName());}
                 finally { installingPhoneSources=false; }});
         }
