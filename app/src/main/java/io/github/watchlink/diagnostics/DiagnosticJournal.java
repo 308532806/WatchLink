@@ -56,6 +56,7 @@ public final class DiagnosticJournal {
     }
 
     static String snapshot() throws IOException {
+        io.github.watchlink.alarm.probe.ProbeLog.flushRepeated();
         DiagnosticJournal store = current;
         if (store == null) throw new IOException("No diagnostic journal");
         return store.flush();

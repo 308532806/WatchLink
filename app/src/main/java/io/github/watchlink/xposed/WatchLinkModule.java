@@ -229,6 +229,7 @@ public final class WatchLinkModule extends XposedModule {
         if (daemon != null) {
             try { daemon.close(); } catch (RuntimeException ignored) {}
         }
+        ProbeLog.flushRepeated();
         // Pass only JDK / Android types so the new module ClassLoader can unpack without ClassCastException.
         param.setSavedInstanceState(new Object[]{
                 activeProfile == null ? null : activeProfile.packageName,

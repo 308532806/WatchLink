@@ -8,7 +8,7 @@ import java.util.Set;
 /** Only fixed event names and enumerated fields can enter a diagnostic export. */
 final class DiagnosticEvents {
     static final int LIMIT = 120;
-    static final int MAX_TEXT = LIMIT * 192;
+    static final int MAX_TEXT = LIMIT * 232;
 
     private static Set<String> words(String values) {
         return new HashSet<>(Arrays.asList(values.split(" ")));
@@ -132,9 +132,10 @@ final class DiagnosticEvents {
         if (!EVENTS.contains(name)) return null;
         StringBuilder safe = new StringBuilder(name);
         if (space >= 0) for (String field : raw.substring(space + 1).split(" ")) {
-            if (SAFE_FIELDS.contains(field)) safe.append(' ').append(field);
+            if (SAFE_FIELDS.contains(field) || field.matches("repeated=[1-9][0-9]{0,5}")
+                    || field.equals("window=120s")) safe.append(' ').append(field);
         }
-        return safe.length() > 170 ? null : safe.toString();
+        return safe.length() > 210 ? null : safe.toString();
     }
 
     static void append(ArrayDeque<String> rows, String line) {
@@ -147,7 +148,7 @@ final class DiagnosticEvents {
         if (input == null || input.length() > MAX_TEXT) return safe;
         for (String line : input.split("\n")) {
             int space = line.indexOf(' ');
-            if (space != 13 || line.length() > 192) continue;
+            if (space != 13 || line.length() > 232) continue;
             String stamp = line.substring(0, space);
             if (!stamp.matches("[0-9]{13}")) continue;
             String event = event(line.substring(space + 1));
