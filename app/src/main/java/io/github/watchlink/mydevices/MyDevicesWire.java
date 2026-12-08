@@ -25,6 +25,7 @@ public final class MyDevicesWire {
     public static final String EXTRA_UPDATED_AT = "updatedAt";
     public static final String EXTRA_ICON_PNG = "iconPng";
     public static final String EXTRA_ICON_HASH = "iconHash";
+    public static final String EXTRA_ICON_CLEAR = "clearIcon";
 
     @RequiresApi(34)
     public static void sendSnapshotToMyDevices(Context healthApp, MyDevicesCardCodec.CardSnapshot snap) {
@@ -34,6 +35,11 @@ public final class MyDevicesWire {
     @RequiresApi(34)
     public static void sendSnapshotToMyDevices(Context healthApp, MyDevicesCardCodec.CardSnapshot snap,
                                                byte[] iconPng, String iconHash) {
+        sendSnapshotToMyDevices(healthApp,snap,iconPng,iconHash,false);
+    }
+    @RequiresApi(34)
+    public static void sendSnapshotToMyDevices(Context healthApp, MyDevicesCardCodec.CardSnapshot snap,
+                                               byte[] iconPng, String iconHash,boolean clearIcon) {
         if (healthApp == null || snap == null || !snap.valid()) return;
         Intent intent = new Intent(ACTION_SYNC)
                 .setPackage(TargetProfile.MY_DEVICES.packageName)
@@ -49,7 +55,7 @@ public final class MyDevicesWire {
                 && iconHash != null && !iconHash.isEmpty()) {
             intent.putExtra(EXTRA_ICON_PNG, iconPng);
             intent.putExtra(EXTRA_ICON_HASH, iconHash);
-        }
+        }else if(clearIcon)intent.putExtra(EXTRA_ICON_CLEAR,true);
         healthApp.sendBroadcast(intent, null,
                 BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }

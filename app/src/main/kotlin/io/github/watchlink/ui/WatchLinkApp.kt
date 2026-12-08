@@ -568,6 +568,10 @@ internal fun WatchLinkScreen(
                             WatchLinkPage.APPEARANCE -> {
                                 item("appearance-title") { SectionTitle("界面风格") }
                                 appearancePage(state.interfaceStyle, onInterfaceStyleChange, state.appearanceMode, onAppearanceModeChange)
+                                item("watch-card-image") {
+                                    WatchImageSettings(state.scope?.remotePrefsSupported() == true,
+                                        state.scope?.settings()?.string(io.github.watchlink.appearance.WatchImageConfig.KEY))
+                                }
                                 item("interaction-title") { SectionTitle("交互") }
                                 item("interaction-card") {
                                     Card(Modifier.fillMaxWidth()) {

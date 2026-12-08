@@ -184,7 +184,10 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         batteryAlert.install(installer);
         batteryAlertBridge = batteryAlert;
 
-        watchImageResolver = new HealthWatchImageResolver(app);
+        watchImageResolver = installer.watchImages(app);
+        watchImageResolver.onChanged(()->{try{worker.execute(()->{
+            if(installed&&watchStatusCollector!=null)pushWatchStatusToMyDevices(watchStatusCollector.snapshot(),true);
+        });}catch(java.util.concurrent.RejectedExecutionException ignored){}});
         HealthWatchStatusCollector watchStatus = new HealthWatchStatusCollector(app, worker, readiness, sender);
         watchStatus.setChangeListener(snap -> {
             pushWatchStatusToMyDevices(snap, false);
@@ -288,8 +291,9 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 snap.updatedAtMs() > 0L ? snap.updatedAtMs() : System.currentTimeMillis());
         byte[] iconPng = null;
         String iconHash = null;
+        boolean clearIcon = false;
         HealthWatchImageResolver resolver = watchImageResolver;
-        if (resolver != null && snap.connected()) {
+        if (resolver != null) {
             HealthWatchImageResolver.WatchIcon icon = resolver.resolveForWatch(
                     snap.productType(), snap.hiLinkDeviceId(), snap.deviceModel(),
                     snap.deviceSubModelId(), snap.watchName());
@@ -300,9 +304,10 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 lastSentIconHash = icon.hash();
                 lastSentIconDeviceId = deviceId;
             }
+            if(icon==null&&resolver.hasImagePreference()){clearIcon=true;lastSentIconHash="";lastSentIconDeviceId="";}
         }
         try {
-            MyDevicesWire.sendSnapshotToMyDevices(app, card, iconPng, iconHash);
+            MyDevicesWire.sendSnapshotToMyDevices(app, card, iconPng, iconHash, clearIcon);
         } catch (RuntimeException ignored) {}
     }
 
@@ -399,6 +404,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             myDevicesPullReceiver = null;
         }
         if(healthDeviceSource!=null){healthDeviceSource.close();healthDeviceSource=null;}
+        if(watchImageResolver!=null){watchImageResolver.close();watchImageResolver=null;}
         if (watchStatusCollector != null) {
             try { watchStatusCollector.close(); } catch (RuntimeException ignored) {}
             watchStatusCollector = null;

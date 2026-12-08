@@ -732,6 +732,9 @@ final class MyDevicesBridge {
                                 String iconHash = intent.getStringExtra(MyDevicesWire.EXTRA_ICON_HASH);
                                 if (iconPng != null && iconHash != null) {
                                     persistCustomIcon(snap.deviceId(), iconPng, iconHash);
+                                } else if(intent.getBooleanExtra(MyDevicesWire.EXTRA_ICON_CLEAR,false)) {
+                                    customIconFile=null;customIconHash="";customIconDeviceId="";
+                                    if(cachePrefs!=null)cachePrefs.edit().remove("iconHash").remove("iconFileName").remove("iconDeviceId").apply();
                                 }
                                 if (snap != null) {
                                     latestSnapshot = snap;

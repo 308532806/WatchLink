@@ -26,6 +26,53 @@ import java.util.function.Consumer;
 
 /** Owner UI only. Manages LSPosed API 102 scope, running-target inspection, hot reload, and RemotePreferences. */
 public final class ModuleScope {
+    /** Publish a complete immutable image before changing its small preference pointer. Null restores defaults. */
+    public static void writeWatchImage(byte[] image,Consumer<Boolean> callback) {
+        byte[] copy=image==null?null:image.clone();
+        worker.execute(()->{
+            listen();boolean written=false;XposedService service=framework;
+            String hash=copy==null?"":io.github.watchlink.appearance.WatchImageConfig.hash(copy);
+            try {
+                if(service!=null&&supportsRemote(service)&&(copy==null||io.github.watchlink.appearance.WatchImageProcessor.valid(copy))) {
+                    var prefs=service.getRemotePreferences(WatchLinkPrefs.GROUP);
+                    boolean stored=false;
+                    if(copy!=null)try(var in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(service.openRemoteFile(io.github.watchlink.appearance.WatchImageConfig.fileName(hash)))) {
+                        io.github.watchlink.appearance.WatchImageConfig.read(in,hash);stored=true;
+                    }catch(Exception missingOrPartial){ /* Complete a missing/interrupted file before publication. */ }
+                    if(copy!=null&&!stored) {
+                        String name=io.github.watchlink.appearance.WatchImageConfig.fileName(hash);
+                        try(var out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(service.openRemoteFile(name))) {
+                            out.getChannel().truncate(0);out.write(copy);out.flush();out.getFD().sync();
+                        }
+                    }
+                    written=prefs.edit().putString(io.github.watchlink.appearance.WatchImageConfig.KEY,hash)
+                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT,System.currentTimeMillis()).commit();
+                    if(written) {
+                        remoteSettings=remoteSettings.withValues(Map.of(io.github.watchlink.appearance.WatchImageConfig.KEY,hash));publish();
+                        // Only our content-addressed images are eligible; interrupted edits cannot accumulate blobs.
+                        for(String name:service.listRemoteFiles())if(name.matches("watch_image_[0-9a-f]{64}\\.webp")
+                                &&!name.equals(hash.isEmpty()?"":io.github.watchlink.appearance.WatchImageConfig.fileName(hash)))service.deleteRemoteFile(name);
+                    }
+                }
+            }catch(Exception e){ProbeLog.failure("WATCH_IMAGE_SAVE_FAILED",e);}
+            boolean ok=written;new Handler(Looper.getMainLooper()).post(()->callback.accept(ok));
+        });
+    }
+    public static void readWatchImage(Consumer<byte[]> callback) {
+        worker.execute(()->{
+            byte[] result=null;XposedService service=framework;
+            try {
+                if(service!=null&&supportsRemote(service)) {
+                    String hash=service.getRemotePreferences(WatchLinkPrefs.GROUP).getString(io.github.watchlink.appearance.WatchImageConfig.KEY,"");
+                    if(io.github.watchlink.appearance.WatchImageConfig.validHash(hash))try(var in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(service.openRemoteFile(io.github.watchlink.appearance.WatchImageConfig.fileName(hash)))) {
+                        byte[] bytes=io.github.watchlink.appearance.WatchImageConfig.read(in,hash);
+                        if(io.github.watchlink.appearance.WatchImageProcessor.valid(bytes))result=bytes;
+                    }
+                }
+            }catch(Exception ignored){}
+            byte[] value=result;new Handler(Looper.getMainLooper()).post(()->callback.accept(value));
+        });
+    }
     public static final List<String> REQUIRED_PACKAGES = List.of(
             TargetProfile.CLOCK.packageName, TargetProfile.HEALTH.packageName);
     public static final List<String> OPTIONAL_PACKAGES = List.of(

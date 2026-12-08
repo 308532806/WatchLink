@@ -23,6 +23,7 @@ final class HealthDeviceSource implements AutoCloseable {
             value.putString("deviceId",io.github.watchlink.mydevices.MyDevicesCardCodec.syntheticDeviceId(s.rawMac(),io.github.watchlink.mydevices.MyDevicesCardCodec.sanitizeDisplayName(s.watchName())));
             value.putString("name",s.watchName().substring(0,Math.min(100,s.watchName().length())));value.putString("model",s.deviceModel());value.putBoolean("connected",s.connected());value.putInt("battery",s.batteryPercent());value.putBoolean("charging",s.charging());value.putLong("updated",s.updatedAtMs());
             var icon=images.resolveForWatch(s.productType(),s.hiLinkDeviceId(),s.deviceModel(),s.deviceSubModelId(),s.watchName());if(icon!=null&&icon.valid())value.putByteArray("image",icon.pngBytes());
+            value.putBoolean("imageResolved",true);
             if(!closed&&allowed())HealthDeviceWire.reply(reply,nonce,value);
         });}catch(java.util.concurrent.RejectedExecutionException ignored){}
     }};app.registerReceiver(receiver,new IntentFilter(HealthDeviceWire.ACTION),Context.RECEIVER_EXPORTED);}

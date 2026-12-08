@@ -45,6 +45,12 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private Map<String,String> resolved;
     private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"WatchLink-native-device");t.setDaemon(true);return t;},new ThreadPoolExecutor.DiscardOldestPolicy());
     private volatile boolean closed,ready;
+    private final SharedPreferences.OnSharedPreferenceChangeListener imageListener=(prefs,key)->{
+        if(key==null||io.github.watchlink.appearance.WatchImageConfig.KEY.equals(key))main.post(()->{
+            if(!enabled())return;
+            for(var entry:new ArrayList<>(controllers.entrySet())){entry.getValue().requested=0;request(entry.getKey());}
+        });
+    };
     private Snapshot latest;
     private Class<?> controllerType,infoType;
     private OHealthDeviceBattery nativeBattery;
@@ -152,6 +158,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
             return chain.proceed();
         }));
         ready=true;
+        try{settings.registerOnSharedPreferenceChangeListener(imageListener);}catch(RuntimeException ignored){}
         ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_READY");
     }
 
@@ -161,13 +168,16 @@ final class OHealthDeviceBridge implements AutoCloseable {
         long cooldown=state.snapshot==null?5000:30000;
         if(state.pending||SystemClock.elapsedRealtime()-state.requested<cooldown)return;
         state.pending=true;state.requested=SystemClock.elapsedRealtime();
+        String imageRevision=settings.getString(io.github.watchlink.appearance.WatchImageConfig.KEY,"");
         worker.execute(()->{try{
             String account=owner.account();Bundle value=HealthDeviceWire.request(app);
             if(!value.getString("identity","").matches("[0-9a-f]{64}"))throw new IllegalStateException("DEVICE_IDENTITY_MISSING");
             byte[] bytes=value.getByteArray("image");Snapshot prior=state.snapshot;
-            Bitmap image=bytes==null?(prior!=null&&Objects.equals(prior.data.getString("identity"),value.getString("identity"))?prior.image:null):(prior!=null&&prior.image!=null&&Arrays.equals(prior.imageBytes,bytes)?prior.image:BitmapFactory.decodeByteArray(bytes,0,bytes.length));
+            Bitmap image=bytes==null?(!value.getBoolean("imageResolved")&&prior!=null&&Objects.equals(prior.data.getString("identity"),value.getString("identity"))?prior.image:null):(prior!=null&&prior.image!=null&&Arrays.equals(prior.imageBytes,bytes)?prior.image:BitmapFactory.decodeByteArray(bytes,0,bytes.length));
             Snapshot snapshot=new Snapshot(account,value,bytes,image);
-            main.post(()->{state.pending=false;state.attempted=true;try{if(!enabled()||!account.equals(owner.account()))return;boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;latest=snapshot;project(controller,state);if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
+            main.post(()->{state.pending=false;state.attempted=true;try{if(!enabled()||!account.equals(owner.account()))return;
+                if(!Objects.equals(imageRevision,settings.getString(io.github.watchlink.appearance.WatchImageConfig.KEY,""))){state.requested=0;request(controller);return;}
+                boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;latest=snapshot;project(controller,state);if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
         }catch(Exception e){main.post(()->{state.pending=false;state.attempted=true;if(!closed)try{refresh(controller,state);}catch(Exception retry){failure("FALLBACK",retry);}});failure("READ",e);}});
     }
 
@@ -303,5 +313,5 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private static Field uniqueField(Class<?> type,java.util.function.Predicate<Field> filter)throws ReflectiveOperationException {List<Field> found=Arrays.stream(type.getDeclaredFields()).filter(filter).toList();if(found.size()!=1)throw new NoSuchFieldException("DEVICE_FIELD_CONTRACT");Field f=found.get(0);f.setAccessible(true);return f;}
     private static Method uniqueMethod(Class<?> type,Class<?> result,Class<?>... args)throws ReflectiveOperationException {Map<String,Method> found=new HashMap<>();for(Class<?> c=type;c!=null;c=c.getSuperclass())for(Method m:c.getDeclaredMethods())if(m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)&&!Modifier.isStatic(m.getModifiers())&&!Modifier.isAbstract(m.getModifiers()))found.putIfAbsent(m.getName(),m);if(found.size()!=1)throw new NoSuchMethodException("DEVICE_METHOD_CONTRACT "+type.getName()+" count="+found.size());Method m=found.values().iterator().next();m.setAccessible(true);return m;}
     private void failure(String step,Exception e){Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_"+step+"_FAILED error="+cause.getClass().getSimpleName());}
-    @Override public void close(){closed=true;latest=null;worker.shutdownNow();hooks.forEach(XposedInterface.HookHandle::unhook);hooks.clear();main.post(()->{for(Object item:new ArrayList<>(originalGroups.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(Object item:new ArrayList<>(itemRoots.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(var entry:controllers.entrySet())try{detach(entry.getKey(),entry.getValue());refresh(entry.getKey(),entry.getValue());}catch(Exception ignored){}controllers.clear();itemRoots.clear();originals.clear();originalGroups.clear();});}
+    @Override public void close(){closed=true;try{settings.unregisterOnSharedPreferenceChangeListener(imageListener);}catch(RuntimeException ignored){}latest=null;worker.shutdownNow();hooks.forEach(XposedInterface.HookHandle::unhook);hooks.clear();main.post(()->{for(Object item:new ArrayList<>(originalGroups.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(Object item:new ArrayList<>(itemRoots.keySet()))try{restoreItem(item);}catch(Exception ignored){}for(var entry:controllers.entrySet())try{detach(entry.getKey(),entry.getValue());refresh(entry.getKey(),entry.getValue());}catch(Exception ignored){}controllers.clear();itemRoots.clear();originals.clear();originalGroups.clear();});}
 }

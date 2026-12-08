@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
  * Encodes at crisp 512px HD resolution using alpha-preserving WebP (API 30+) so full-detail watch
  * renders stay ~30-60 KB for fast, lossless-looking dual-host IPC.
  */
-final class HealthWatchImageResolver {
+final class HealthWatchImageResolver implements AutoCloseable {
     static final int MAX_ICON_EDGE_PX = 512;
     static final int MAX_ICON_BYTES = 200 * 1024;
     private static final int MAX_SCAN_DEPTH = 5;
@@ -62,17 +62,48 @@ final class HealthWatchImageResolver {
     }
 
     private final Context app;
+    private final io.github.libxposed.api.XposedInterface module;
+    private final android.content.SharedPreferences preferences;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener imageListener;
+    private volatile Runnable changed;
+    private String customHash="";
+    private WatchIcon custom;
+    private long customAttempt;
     private String lastLookupKey = "";
     private WatchIcon cachedIcon;
     private long lastAttemptElapsedMs;
 
     HealthWatchImageResolver(Context app) {
-        this.app = app.getApplicationContext();
+        this(app,null,null);
     }
+    HealthWatchImageResolver(Context app,io.github.libxposed.api.XposedInterface module,android.content.SharedPreferences preferences) {
+        this.app = app.getApplicationContext();
+        this.module=module;this.preferences=preferences;
+        imageListener=(p,key)->{if(key==null||io.github.watchlink.appearance.WatchImageConfig.KEY.equals(key)){Runnable callback=changed;if(callback!=null)callback.run();}};
+        if(preferences!=null)try{preferences.registerOnSharedPreferenceChangeListener(imageListener);}catch(RuntimeException ignored){}
+    }
+    void onChanged(Runnable callback){changed=callback;}
+    boolean hasImagePreference(){try{return preferences!=null&&preferences.contains(io.github.watchlink.appearance.WatchImageConfig.KEY);}catch(RuntimeException e){return false;}}
+    private WatchIcon customImage() {
+        if(preferences==null||module==null)return null;
+        String hash=preferences.getString(io.github.watchlink.appearance.WatchImageConfig.KEY,"");
+        if(!io.github.watchlink.appearance.WatchImageConfig.validHash(hash)){customHash="";custom=null;return null;}
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(hash.equals(customHash)){if(custom!=null)return custom;if(now-customAttempt<30000)return null;}
+        customHash=hash;custom=null;customAttempt=now;
+        try(var in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(module.openRemoteFile(io.github.watchlink.appearance.WatchImageConfig.fileName(hash)))) {
+            byte[] bytes=io.github.watchlink.appearance.WatchImageConfig.read(in,hash);
+            if(!io.github.watchlink.appearance.WatchImageProcessor.valid(bytes))throw new java.io.IOException("Image dimensions");
+            custom=new WatchIcon(bytes,hash.substring(0,32));return custom;
+        }catch(Exception e){ProbeLog.info("WATCH_IMAGE_READ_FAILED error="+e.getClass().getSimpleName());return null;}
+    }
+    @Override public void close(){changed=null;if(preferences!=null)try{preferences.unregisterOnSharedPreferenceChangeListener(imageListener);}catch(RuntimeException ignored){}}
 
     /** Resolves (and caches) the connected watch's HD same-colorway icon on a background worker thread. */
     synchronized WatchIcon resolveForWatch(int productType, String hiLinkId, String deviceModel,
                                            String deviceSubModelId, String watchName) {
+        try {WatchIcon selected=customImage();if(selected!=null)return selected;}
+        catch(RuntimeException unavailable){ /* Keep the official local image when remote service is unavailable. */ }
         // A disconnected/unknown appearance must not replace the confirmed colorway
         // with a generic image picked by filename or file size.
         if (safe(hiLinkId).isEmpty() && safe(deviceModel).isEmpty()) return null;

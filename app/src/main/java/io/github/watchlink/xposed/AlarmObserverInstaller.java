@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 /** Installs live cooperative alarm/calendar hooks atomically inside Clock, Calendar, or Health :PhoneService. */
 @RequiresApi(34)
 final class AlarmObserverInstaller {
+    HealthWatchImageResolver watchImages(Context context){return new HealthWatchImageResolver(context,module,remotePrefs);}
     private final XposedInterface module;
     private final int ownerUid;
     private final TargetProfile profile;

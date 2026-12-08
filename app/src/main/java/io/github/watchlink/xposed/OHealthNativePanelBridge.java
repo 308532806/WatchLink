@@ -238,11 +238,12 @@ final class OHealthNativePanelBridge implements AutoCloseable {
                 try { saved = saveImage(s.deviceId, data.getByteArray("image")); }
                 catch (Exception imageError) { ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_IMAGE_FAILED error=" + imageError.getClass().getSimpleName()); }
                 String path = saved;
+                if(data.getBoolean("imageResolved")&&path.isEmpty())app.getSharedPreferences("watchlink_panel_cache_v1",Context.MODE_PRIVATE).edit().remove("image").apply();
                 main.post(() -> {
                     Activity current = ref.get(); if (!valid(current, s)) return;
                     s.watchName = MyDevicesCardCodec.sanitizeDisplayName(data.getString("name")); s.connected = data.getBoolean("connected");
                     s.battery = data.getInt("battery", -1); s.charging = data.getBoolean("charging"); s.loaded = true;
-                    if (!path.isEmpty()) s.imagePath = path;
+                    if (!path.isEmpty()||data.getBoolean("imageResolved")) s.imagePath = path;
                     repaint(current, s);
                     ProbeLog.info("HEALTH_SYNC_NATIVE_PANEL_REFRESHED image=" + !s.imagePath.isEmpty());
                 });
