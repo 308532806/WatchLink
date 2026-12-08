@@ -42,6 +42,7 @@ public final class WatchLinkPrefs {
     public static final String KEY_MYDEVICES_CARD_ENABLED = "mydevices_card_enabled";
     public static final String KEY_MYDEVICES_TAP_TARGET = "mydevices_tap_target";
     public static final String KEY_RAW_COMMAND_DEBUG = "raw_command_debug_enabled";
+    public static final String KEY_UI_RECOVERY_TOKEN = "ui_recovery_token";
     public static final String KEY_UPDATED_AT = "updated_at";
 
     public static final String TAP_TARGET_HEALTH = "HEALTH";

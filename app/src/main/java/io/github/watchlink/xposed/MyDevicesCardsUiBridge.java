@@ -46,6 +46,9 @@ final class MyDevicesCardsUiBridge {
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
 
     private volatile boolean active = true;
+    private volatile boolean installing;
+    private HostUiStartupGuard startupGuard;
+    boolean busy() { return installing; }
     private MyDevicesWatchPanel panel;
     private final Map<View, MyDevicesTapGesture> tapGestures =
             Collections.synchronizedMap(new WeakHashMap<>());
@@ -58,6 +61,20 @@ final class MyDevicesCardsUiBridge {
     }
 
     void install() {
+        installing = true;
+        try {
+            if (!active) return;
+            startupGuard = HostUiStartupGuard.open(app, remotePrefs, "MYDEVICES_PANEL");
+            if (!startupGuard.allowed()) return;
+            installPanel();
+        } finally {
+            if (startupGuard != null && active) startupGuard.installed();
+            installing = false;
+            if (!active) close();
+        }
+    }
+
+    private void installPanel() {
         panel = new MyDevicesWatchPanel(module, loader, app, () -> active && isCardEnabled());
         installQuickAppTap();
         installDesktopTap();
@@ -126,6 +143,7 @@ final class MyDevicesCardsUiBridge {
 
     void close() {
         active = false;
+        if (startupGuard != null) startupGuard.close();
         tapGestures.clear();
         if (panel != null) panel.close();
         synchronized (handles) {

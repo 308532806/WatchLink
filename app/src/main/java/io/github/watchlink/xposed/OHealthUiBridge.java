@@ -42,6 +42,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private OHealthDeviceBridge devicePage;
     private OHealthFeatureAccess featureAccess;
     private OHealthPhoneBridge phoneSources;
+    private HostUiStartupGuard startupGuard;
     private volatile boolean installing;
     boolean busy(){return installing;}
     private final Map<View,Boolean> activityNotes=new WeakHashMap<>();
@@ -71,6 +72,8 @@ final class OHealthUiBridge implements AutoCloseable {
         installing=true;
         try {
             if(closed)return;
+            startupGuard=HostUiStartupGuard.open(app,settings,"OHEALTH_UI");
+            if(!startupGuard.allowed())return;
             installEarly();
             Class<?> home=Class.forName("com.heytap.health.main.MainActivity",false,loader);
             handles.add(HealthSyncHooks.hook(module,home.getDeclaredMethod("onResume"),"healthsync.foreground").intercept(chain->{Object result=chain.proceed();if(!closed&&HealthSyncConfig.mask(settings)!=0)main.post(()->{if(!closed&&HealthSyncConfig.mask(settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app,true);});return result;}));
@@ -175,7 +178,7 @@ final class OHealthUiBridge implements AutoCloseable {
             try{installActivityNotes();}catch(Exception e){ProbeLog.info("HEALTH_SYNC_ACTIVITY_NOTE_UNAVAILABLE error="+e.getClass().getSimpleName());}
             ProbeLog.info("HEALTH_SYNC_UI_READY");
         } catch(Throwable e) { if(nativePanel!=null)nativePanel.unavailable(); Throwable c=e;while(c.getCause()!=null)c=c.getCause();ProbeLog.info("HEALTH_SYNC_UI_UNAVAILABLE error="+c.getClass().getSimpleName()); }
-        finally {installing=false;if(closed)close();}
+        finally {if(startupGuard!=null&&!closed)startupGuard.installed();installing=false;if(closed)close();}
     }
     private void installActivityNotes() throws Exception {
         for(String name:List.of("com.heytap.health.step.detail.ui.stephistory2.fragment.StepDetailDayFrag","com.heytap.health.daily.ui.fragment.DailyConsumptionDayFrag")) {
@@ -400,6 +403,7 @@ final class OHealthUiBridge implements AutoCloseable {
     private static String time(long time) { return DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())); }
     @Override public void close() {
         closed=true;
+        if(startupGuard!=null)startupGuard.close();
         if(phoneSources!=null)phoneSources.close();
         closed=true;if(nativePanel!=null)nativePanel.close();if(homeRefresh!=null)homeRefresh.close();if(featureAccess!=null)featureAccess.close();if(devicePage!=null)devicePage.close();if(metricCards!=null)metricCards.close(); if(wristPage!=null)wristPage.close(); if(ecgPage!=null)ecgPage.close(); worker.shutdownNow(); for(var h:handles)h.unhook(); handles.clear();
         main.post(()-> { for(var card:new ArrayList<>(restores.keySet()))restore(card); bindings.clear(); for(View note:new ArrayList<>(activityNotes.keySet()))if(note.getParent() instanceof android.view.ViewGroup group)group.removeView(note);activityNotes.clear(); });

@@ -173,7 +173,7 @@ public final class WatchLinkModule extends XposedModule {
 
     @Override public boolean onHotReloading(HotReloadingParam param) {
         if (Build.VERSION.SDK_INT < 34) return false;
-        if ((oHealthUiBridge!=null&&oHealthUiBridge.busy())||(oHealthHrvBridge!=null&&oHealthHrvBridge.busy())||(healthSyncBridge != null && healthSyncBridge.busy())) {
+        if ((myDevicesCardsUiBridge!=null&&myDevicesCardsUiBridge.busy())||(oHealthUiBridge!=null&&oHealthUiBridge.busy())||(oHealthHrvBridge!=null&&oHealthHrvBridge.busy())||(healthSyncBridge != null && healthSyncBridge.busy())) {
             ProbeLog.info("MODULE_HOT_RELOAD_DEFERRED source=HEALTH_SYNC"); return false;
         }
         AlarmObserverInstaller installer = currentInstaller;
@@ -389,7 +389,6 @@ public final class WatchLinkModule extends XposedModule {
         }
         if ("com.heytap.health".equals(processName)) {
             OHealthUiBridge ui=new OHealthUiBridge(this,loader,ctx,openRemotePreferences()); oHealthUiBridge=ui;
-            ui.installEarly();
             Thread worker=new Thread(ui::install,"WatchLink-health-ui");worker.setDaemon(true);worker.start(); return;
         }
         HealthSyncBridge bridge = new HealthSyncBridge(this, ctx, loader, openRemotePreferences());
