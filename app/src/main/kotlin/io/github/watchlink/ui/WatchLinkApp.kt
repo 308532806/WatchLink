@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -96,6 +95,7 @@ internal data class AppUpdateUiState(
 
 internal data class WatchLinkUiState(
     val interfaceStyle: InterfaceStyle = InterfaceStyle.Default,
+    val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val clockHost: ClockHostControl.Reply? = null,
     val calendarHost: CalendarHostControl.Reply? = null,
     val healthHost: HealthHostControl.Reply? = null,
@@ -532,8 +532,9 @@ internal fun WatchLinkScreen(
     onShare: () -> Unit,
     onPredictiveBackEnable: (Boolean) -> Unit,
     onInterfaceStyleChange: (InterfaceStyle) -> Unit,
+    onAppearanceModeChange: (AppearanceMode) -> Unit,
 ) {
-    InterfaceTheme(state.interfaceStyle) {
+    InterfaceTheme(state.interfaceStyle, state.appearanceMode) {
         val scroll = rememberLazyListState()
         InterfaceScaffold(
             title = page.title,
@@ -564,7 +565,7 @@ internal fun WatchLinkScreen(
                         when (page) {
                             WatchLinkPage.APPEARANCE -> {
                                 item("appearance-title") { SectionTitle("界面风格") }
-                                appearancePage(state.interfaceStyle, onInterfaceStyleChange)
+                                appearancePage(state.interfaceStyle, onInterfaceStyleChange, state.appearanceMode, onAppearanceModeChange)
                                 item("interaction-title") { SectionTitle("交互") }
                                 item("interaction-card") {
                                     Card(Modifier.fillMaxWidth()) {
@@ -722,7 +723,7 @@ private fun StatusCard(
         SetupLevel.READY -> (if (enabledCount > 0) Color(0xFF15694E) else Color(0xFF2356B8)) to Color.White
         SetupLevel.ATTENTION -> Color(0xFFFFDF8E) to Color(0xFF473108)
         SetupLevel.MISSING_SCOPE -> Color(0xFFB0323F) to Color.White
-        SetupLevel.PENDING -> if (isSystemInDarkTheme()) Color(0xFF373A3E) to Color(0xFFE4E6EA)
+        SetupLevel.PENDING -> if (LocalAppearanceDark.current) Color(0xFF373A3E) to Color(0xFFE4E6EA)
         else Color(0xFFE9EBEE) to Color(0xFF393C41)
     }
     val title = when (level) {

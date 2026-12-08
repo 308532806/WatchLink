@@ -20,6 +20,7 @@ import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.WatchLinkPrefs
 import io.github.watchlink.ui.AppUpdateStatus
 import io.github.watchlink.ui.AppUpdateUiState
+import io.github.watchlink.ui.AppearanceMode
 import io.github.watchlink.ui.InterfaceStyle
 import io.github.watchlink.ui.HomeChecks
 import io.github.watchlink.ui.WatchLinkUiState
@@ -53,6 +54,7 @@ import kotlin.coroutines.resume
  */
 internal object WatchLinkController {
     private const val UI_PREFS_NAME = "watchlink_ui_prefs_v1"
+    private const val KEY_APPEARANCE_MODE = "appearance_mode"
     private const val KEY_INTERFACE_STYLE = "interface_style"
     private const val KEY_PREDICTIVE_BACK_ENABLED = "predictive_back_enabled"
 
@@ -78,6 +80,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 predictiveBackEnabled = uiPrefs.getBoolean(KEY_PREDICTIVE_BACK_ENABLED, true),
                 interfaceStyle = InterfaceStyle.fromPreference(uiPrefs.getString(KEY_INTERFACE_STYLE, null)),
+                appearanceMode = AppearanceMode.fromPreference(uiPrefs.getString(KEY_APPEARANCE_MODE, null)),
             )
             initialized = true
         }
@@ -128,6 +131,13 @@ internal object WatchLinkController {
         appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_INTERFACE_STYLE, style.preferenceValue).apply()
         ui = ui.copy(interfaceStyle = style)
+    }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        if (ui.appearanceMode == mode) return
+        appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_APPEARANCE_MODE, mode.preferenceValue).apply()
+        ui = ui.copy(appearanceMode = mode)
     }
 
     fun setPredictiveBackEnabled(enable: Boolean) {

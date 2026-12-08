@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.Role
 internal fun LazyListScope.appearancePage(
     selected: InterfaceStyle,
     onSelect: (InterfaceStyle) -> Unit,
+    mode: AppearanceMode,
+    onModeSelect: (AppearanceMode) -> Unit,
 ) {
     item("interface-style") {
         Card(Modifier.fillMaxWidth().selectableGroup()) {
@@ -31,7 +33,23 @@ internal fun LazyListScope.appearancePage(
             }
         }
     }
+    item("appearance-mode-title") { BasicComponent(title = "深浅色模式") }
+    item("appearance-mode") {
+        Card(Modifier.fillMaxWidth().selectableGroup()) {
+            AppearanceMode.entries.forEachIndexed { index, choice ->
+                if (index > 0) HorizontalDivider()
+                BasicComponent(
+                    title = choice.title,
+                    modifier = Modifier.selectable(
+                        selected = mode == choice, role = Role.RadioButton,
+                        onClick = { onModeSelect(choice) },
+                    ),
+                    endActions = { RadioIndicator(mode == choice) },
+                )
+            }
+        }
+    }
     item("interface-style-note") {
-        BasicComponent(title = "立即生效", summary = "界面风格立即生效并本地保存，两种风格均跟随系统深色模式")
+        BasicComponent(title = "立即生效", summary = "界面风格与深浅色模式立即生效并本地保存")
     }
 }

@@ -23,13 +23,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 // Keep feature pages independent of either library's types. Each branch uses the
 // actual library component and its defaults, including typography and interaction.
 private val LocalInterfaceStyle = staticCompositionLocalOf { InterfaceStyle.Default }
+internal val LocalAppearanceDark = staticCompositionLocalOf { false }
 private val useCoui: Boolean
     @Composable get() = LocalInterfaceStyle.current == InterfaceStyle.COUI
 
 @Composable
-internal fun InterfaceTheme(style: InterfaceStyle, content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    CompositionLocalProvider(LocalInterfaceStyle provides style) {
+internal fun InterfaceTheme(style: InterfaceStyle, mode: AppearanceMode, content: @Composable () -> Unit) {
+    val dark = mode.isDark(isSystemInDarkTheme())
+    CompositionLocalProvider(LocalInterfaceStyle provides style, LocalAppearanceDark provides dark) {
         if (useCoui) {
             COUITheme(
                 colors = if (dark) io.github.suqi8.coui.kmp.theme.darkColorScheme()

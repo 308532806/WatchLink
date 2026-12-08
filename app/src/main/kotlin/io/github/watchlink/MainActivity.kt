@@ -9,6 +9,9 @@ import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +87,13 @@ internal fun WatchLinkHostScreen(
     page: WatchLinkPage,
 ) {
     val state = WatchLinkController.ui
+    val dark = state.appearanceMode.isDark(isSystemInDarkTheme())
+    SideEffect {
+        activity.enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark },
+            navigationBarStyle = SystemBarStyle.auto(0xE6FFFFFF.toInt(), 0x801B1B1B.toInt()) { dark },
+        )
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         DisposableEffect(activity, state.predictiveBackEnabled) {
             if (state.predictiveBackEnabled) {
@@ -179,5 +189,6 @@ internal fun WatchLinkHostScreen(
         onShare = { WatchLinkController.shareDiagnostics(activity) },
         onPredictiveBackEnable = WatchLinkController::setPredictiveBackEnabled,
         onInterfaceStyleChange = WatchLinkController::setInterfaceStyle,
+        onAppearanceModeChange = WatchLinkController::setAppearanceMode,
     )
 }
