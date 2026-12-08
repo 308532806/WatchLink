@@ -7,7 +7,7 @@ public record SleepScoreInput(long start, String zone, short[] stages) {
     public static SleepScoreInput from(List<SleepTimeline.Night> nights) {
         // Unstaged naps have no raw DBSleepTable representation. They must not erase
         // the valid staged main night's score or be converted to invented stages.
-        nights = nights.stream().filter(n -> n.unstagedMs() == 0).toList();
+        nights = nights.stream().filter(n -> n.unstagedMs() == 0).collect(java.util.stream.Collectors.toList());
         if (nights.isEmpty()) return null;
         long start = nights.stream().mapToLong(SleepTimeline.Night::start).min().orElseThrow();
         long end = nights.stream().mapToLong(SleepTimeline.Night::end).max().orElseThrow();

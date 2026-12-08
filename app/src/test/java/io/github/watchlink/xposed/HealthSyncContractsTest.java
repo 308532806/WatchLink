@@ -9,6 +9,15 @@ import io.github.watchlink.healthsync.*;
 
 /** Opt-in offline validation of actual APK strings and every affected compiled Room query. */
 public class HealthSyncContractsTest {
+ @Test public void huaweiNotificationPromptsResolveSeparately()throws Exception {
+  String apk=System.getenv("WATCHLINK_HUAWEI_APK");Assume.assumeTrue(apk!=null);
+  var symbols=HealthPromptSymbolResolver.resolve(null,apk);
+  assertEquals(HealthPromptSymbolResolver.KEYS,symbols.keySet());
+  assertEquals("Both native home card layouts",2,symbols.get("StepPrompts").split(";").length);
+  assertTrue(symbols.get("NoticePrompt").startsWith("com.huawei.health.MainActivity#"));
+  assertFalse(symbols.values().stream().anyMatch(v->v.contains("NotificationMessageSettingActivity")));
+  symbols.forEach((k,v)->System.out.println(k+"="+v));
+ }
  @Test public void nativeDeviceControllerAndItemContractsHaveUniqueShapes()throws Exception {
   String apk=System.getenv("WATCHLINK_OHEALTH_APK");Assume.assumeTrue(apk!=null);
   Map<String,com.android.tools.smali.dexlib2.iface.ClassDef> classes=new HashMap<>();
@@ -77,6 +86,25 @@ public class HealthSyncContractsTest {
   var symbols=OHealthSymbolResolver.resolve(null,apk);int items=0;
   nativePanelContracts(classes,symbols);
   nativeEcgPresentationContracts(classes,symbols);
+  // Phone-source shutdown uses only these unique native field/method shapes.
+  for(String key:OHealthPhoneSymbols.KEYS){
+   String[] target=symbols.get(key).split("#");var cls=classes.get("L"+target[0].replace('.','/')+";");assertNotNull(key,cls);
+   List<String> args=switch(key){case "PhoneStepEvent" -> List.of("Landroid/hardware/SensorEvent;");
+    case "PhoneStepObserver" -> List.of("Z");case "PhoneStepCardBind" -> OHealthPhoneSymbols.BIND_ARGS;
+    case "PhoneHeartInit" -> List.of("Landroid/view/View;");default -> List.of();};
+   int matched=0;for(var m:cls.getMethods())if(m.getName().equals(target[1])&&m.getReturnType().equals("V")&&m.getParameterTypes().equals(args))matched++;assertEquals(key,1,matched);
+  }
+  var phoneService=classes.get("Lcom/heytap/sports/step/stepdaemon/sensor/SportService;");
+  String phoneSensor="L"+symbols.get("PhoneStepEvent").split("#")[0].replace('.','/')+";";
+  String phoneObserver="L"+symbols.get("PhoneStepObserver").split("#")[0].replace('.','/')+";";
+  assertTrue(classes.get(phoneSensor).getInterfaces().contains("Landroid/hardware/SensorEventListener;"));
+  assertEquals("Landroid/database/ContentObserver;",classes.get(phoneObserver).getSuperclass());
+  for(String type:List.of("Ljava/lang/ref/WeakReference;","Ljava/util/concurrent/atomic/AtomicBoolean;","Z",phoneSensor,phoneObserver)){
+   List<com.android.tools.smali.dexlib2.iface.Field> found=new ArrayList<>();
+   for(var field:phoneService.getFields())if(field.getType().equals(type))found.add(field);
+   assertEquals(type,1,found.size());assertEquals(type.equals("Ljava/lang/ref/WeakReference;"),(found.get(0).getAccessFlags()&8)!=0);
+  }
+  for(String type:List.of("HeartMeasureCard","HeartMeasureRecordCard"))assertNotNull(classes.get("Lcom/heytap/health/heartrate/measure/ui/"+type+";"));
   var base=classes.get("L"+symbols.get("HomeBaseCard").replace('.','/')+";");assertNotNull(base);
   var bind=shape(base,"V",List.of("Landroidx/recyclerview/widget/RecyclerView$ViewHolder;","I","Landroid/content/Context;"));
   assertEquals(1,bind.size());assertEquals(symbols.get("HomeBaseCardBind"),bind.get(0).getName());

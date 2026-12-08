@@ -2968,7 +2968,7 @@ private fun LazyListScope.purificationPage(
             HorizontalDivider()
             SwitchRow(
                 title = "精简后台周期任务",
-                summary = "暂停手机计步与闲置小组件任务，保留手表同步并自定义同步间隔",
+                summary = "暂停手机计步与闲置小组件任务，隐藏步数及状态栏通知开启提示，保留手表同步",
                 checked = config.throttlePeriodic(),
                 enabled = canSave,
                 onCheckedChange = { onSwitches(listOf(HealthPurificationConfig.THROTTLE_PERIODIC), it) },

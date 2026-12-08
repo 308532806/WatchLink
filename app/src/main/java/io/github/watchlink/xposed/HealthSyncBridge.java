@@ -35,6 +35,8 @@ final class HealthSyncBridge implements AutoCloseable {
     private final ClassLoader loader;
     private final SharedPreferences settings;
     private final boolean huawei;
+    private final OHealthPhoneBridge phoneSources;
+    private volatile boolean installingPhoneSources;
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, task -> {
         Thread t = new Thread(task, "WatchLink-health-sync"); t.setDaemon(true); return t;
     });
@@ -48,12 +50,19 @@ final class HealthSyncBridge implements AutoCloseable {
     HealthSyncBridge(XposedModule module, Context app, ClassLoader loader, SharedPreferences settings) {
         this.app = app; this.loader = loader; this.settings = settings;
         huawei = HealthSyncConfig.HUAWEI.equals(app.getPackageName());
+        phoneSources = huawei ? null : new OHealthPhoneBridge(module,loader,app,settings);
         worker.setKeepAliveTime(15, TimeUnit.SECONDS);
         worker.allowCoreThreadTimeOut(true);
         worker.setRemoveOnCancelPolicy(true);
     }
 
     void install() {
+        if(phoneSources!=null) {
+            installingPhoneSources=true;
+            worker.execute(()->{try { if(!closed)phoneSources.install(OHealthSymbolResolver.resolve(app),false); }
+                catch(Throwable e){phoneSources.close();ProbeLog.info("HEALTH_SYNC_PHONE_UNAVAILABLE error="+e.getClass().getSimpleName());}
+                finally { installingPhoneSources=false; }});
+        }
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 if (closed) return;
@@ -277,9 +286,10 @@ final class HealthSyncBridge implements AutoCloseable {
         }
     }
 
-    boolean busy() { return working.get(); }
+    boolean busy() { return working.get() || installingPhoneSources; }
     @Override public void close() {
         closed = true;
+        if(phoneSources!=null)phoneSources.close();
         if (receiver != null) try { app.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
         if(sourceRefresh!=null)try{app.unregisterReceiver(sourceRefresh);}catch(RuntimeException ignored){}
         worker.shutdownNow();

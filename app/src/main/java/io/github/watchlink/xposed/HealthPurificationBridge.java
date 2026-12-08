@@ -167,6 +167,7 @@ final class HealthPurificationBridge implements AutoCloseable {
         ready = true;
         if (background != null && compatible) background.attach();
         execute(() -> {
+            HealthPromptBridge.install(this);
             if (background != null && compatible) background.classifyStartup();
             if (notificationRecovery != null && compatible) notificationRecovery.start();
             if (workPause != null && compatible) workPause.start();

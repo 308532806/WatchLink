@@ -151,7 +151,7 @@ private fun HealthSyncContent(
         !ohealthInstalled -> "未检测到 OPPO 健康"
         !remoteReady -> "请先在 LSPosed 启用模块并勾选宿主"
         masterEnabled && needsScope -> "需授权「OPPO 健康」作用域"
-        masterEnabled -> "打开 OPPO 健康或数据更新时自动同步，每 15 分钟补查"
+        masterEnabled -> "自动同步华为数据，每 15 分钟补查；暂停 OPPO 手机计步并隐藏手机测量入口"
         enabledMetricCount > 0 -> "已选 $enabledMetricCount 项内容，开启后自动同步"
         else -> "将华为运动健康数据同步至 OPPO 健康"
     }
