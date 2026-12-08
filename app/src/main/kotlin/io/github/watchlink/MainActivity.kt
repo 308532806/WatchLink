@@ -151,6 +151,7 @@ internal fun WatchLinkHostScreen(
         onSleepStopVideoCustomPkgs = WatchLinkController::setSleepStopVideoCustomPkgs,
         onMyDevicesCardEnable = WatchLinkController::setMyDevicesCardEnabled,
         onMyDevicesTapTarget = WatchLinkController::setMyDevicesTapTarget,
+        onMyDevicesControlOption = WatchLinkController::setMyDevicesControlOption,
         onOpenDndAccessSettings = { WatchLinkController.openDndAccessSettings(activity) },
         onOpenWriteSettingsAccess = { WatchLinkController.openWriteSettingsAccess(activity) },
         onWifiAutoEnable = WatchLinkController::setWifiAutoEnabled,

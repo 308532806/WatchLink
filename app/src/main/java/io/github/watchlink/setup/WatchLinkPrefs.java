@@ -40,6 +40,8 @@ public final class WatchLinkPrefs {
     public static final String KEY_SLEEP_STOP_VIDEO_ENABLED = "sleep_stop_video_enabled";
     public static final String KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS = "sleep_stop_video_custom_pkgs";
     public static final String KEY_MYDEVICES_CARD_ENABLED = "mydevices_card_enabled";
+    public static final String KEY_MYDEVICES_PIN = "mydevices_pin";
+    public static final String KEY_MYDEVICES_PULL_REFRESH = "mydevices_pull_refresh";
     public static final String KEY_MYDEVICES_TAP_TARGET = "mydevices_tap_target";
     public static final String KEY_RAW_COMMAND_DEBUG = "raw_command_debug_enabled";
     public static final String KEY_UI_RECOVERY_TOKEN = "ui_recovery_token";

@@ -15,6 +15,7 @@ public final class MyDevicesWire {
     public static final String ACTION_SYNC = BuildConfig.APPLICATION_ID + ".mydevices.SYNC_V1";
     public static final String ACTION_PULL = BuildConfig.APPLICATION_ID + ".mydevices.PULL_V1";
 
+    public static final String EXTRA_REFRESH = "refresh";
     public static final String EXTRA_DEVICE_ID = "deviceId";
     public static final String EXTRA_WATCH_NAME = "watchName";
     public static final String EXTRA_MAC = "mac";
@@ -55,8 +56,14 @@ public final class MyDevicesWire {
 
     @RequiresApi(34)
     public static void requestPullFromHealth(Context myDevicesApp) {
+        requestPullFromHealth(myDevicesApp, false);
+    }
+
+    @RequiresApi(34)
+    public static void requestPullFromHealth(Context myDevicesApp, boolean refresh) {
         if (myDevicesApp == null) return;
         Intent intent = new Intent(ACTION_PULL)
+                .putExtra(EXTRA_REFRESH, refresh)
                 .setPackage(TargetProfile.HEALTH.packageName)
                 .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
         myDevicesApp.sendBroadcast(intent, null,

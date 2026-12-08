@@ -494,6 +494,7 @@ internal fun WatchLinkScreen(
     onSleepStopVideoCustomPkgs: (String) -> Unit,
     onMyDevicesCardEnable: (Boolean) -> Unit,
     onMyDevicesTapTarget: (String) -> Unit,
+    onMyDevicesControlOption: (String, Boolean) -> Unit,
     onOpenDndAccessSettings: () -> Unit,
     onOpenWriteSettingsAccess: () -> Unit,
     onWifiAutoEnable: (Boolean) -> Unit,
@@ -627,7 +628,7 @@ internal fun WatchLinkScreen(
                                 onBatteryWatchChargeThreshold = onBatteryWatchChargeThreshold,
                             )
                             WatchLinkPage.MY_DEVICES, WatchLinkPage.WIFI -> {
-                                myDevicesPage(state, onMyDevicesCardEnable, onRequestMyDevicesScope)
+                                myDevicesPage(state, onMyDevicesCardEnable, onRequestMyDevicesScope, onMyDevicesControlOption)
                                 wifiPage(state, onWifiAutoEnable, onRequestWirelessScope, onSyncCurrentWifi,
                                     onOpenWifiBulk = { onOpenPage(WatchLinkPage.WIFI_SYNC) })
                             }
@@ -1616,6 +1617,7 @@ private fun LazyListScope.myDevicesPage(
     state: WatchLinkUiState,
     onMyDevicesCardEnable: (Boolean) -> Unit,
     onRequestMyDevicesScope: () -> Unit,
+    onControlOption: (String, Boolean) -> Unit,
 ) {
     val enabled = state.effectiveMyDevicesCardEnabled
     val scope = state.scope
@@ -1631,6 +1633,19 @@ private fun LazyListScope.myDevicesPage(
     }
 
     item("mydevices-title") { SectionTitle("ColorOS 设备空间") }
+    item("mydevices-controls") {
+        Card(Modifier.fillMaxWidth()) {
+            listOf(
+                Triple(WatchLinkPrefs.KEY_MYDEVICES_PIN, "控制中心置顶手表卡片", "优先显示手表，关闭后恢复宿主原有排序"),
+                Triple(WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH, "下拉控制中心刷新手表状态", "按需查询电量与连接状态，短时间重复下拉会合并"),
+            ).forEachIndexed { index, (key, title, summary) ->
+                if (index > 0) HorizontalDivider()
+                SwitchRow(title, summary, state.pendingToggles[key] ?: (state.scope?.settings()?.toggle(key) == true),
+                    enabled && trusted && scope?.remotePrefsSupported() == true && !state.myDevicesCardSaving,
+                    { onControlOption(key, it) })
+            }
+        }
+    }
     item("mydevices-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(

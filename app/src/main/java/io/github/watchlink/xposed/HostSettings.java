@@ -432,6 +432,8 @@ final class HostSettings {
                         local.getString(WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_CUSTOM_PKGS, "")));
     }
 
+    boolean isMyDevicesPullRefreshEnabled() { return readBoolean(WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH); }
+
     boolean isMyDevicesCardEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED);
     }

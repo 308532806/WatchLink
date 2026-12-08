@@ -552,6 +552,12 @@ public final class ModuleScope {
     }
 
     /** Persists the ColorOS MyDevices native card toggle to LSPosed RemotePreferences. */
+    public static void writeMyDevicesControlOption(String key, boolean enabled, Consumer<Boolean> callback) {
+        if (!WatchLinkPrefs.KEY_MYDEVICES_PIN.equals(key) && !WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH.equals(key))
+            throw new IllegalArgumentException("Unknown control option");
+        writeRemoteBoolean(key, enabled, callback);
+    }
+
     public static void writeRemoteMyDevicesCardEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED, enabled, callback);
     }

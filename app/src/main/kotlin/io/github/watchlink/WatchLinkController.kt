@@ -1136,6 +1136,19 @@ internal object WatchLinkController {
         }
     }
 
+    fun setMyDevicesControlOption(key: String, enable: Boolean) {
+        if (ui.myDevicesCardSaving) return
+        ++switchRevision
+        ui = ui.copy(myDevicesCardSaving = true, pendingToggles = ui.pendingToggles + (key to enable))
+        ModuleScope.writeMyDevicesControlOption(key, enable) { ok ->
+            scope.launch {
+                val snapshot = withContext(Dispatchers.IO) { ModuleScope.inspect() }
+                ui = ui.copy(scope = snapshot, myDevicesCardSaving = false, pendingToggles = ui.pendingToggles - key,
+                    message = if (ok) null else "设置未保存，请检查 LSPosed 连接")
+            }
+        }
+    }
+
     fun setMyDevicesCardEnabled(enable: Boolean) {
         if (ui.myDevicesCardSaving) return
         ++switchRevision

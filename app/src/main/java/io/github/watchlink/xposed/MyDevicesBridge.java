@@ -73,6 +73,7 @@ final class MyDevicesBridge {
         return t;
     });
 
+    private MyDevicesControlCenter controlCenter;
     private volatile Context app;
     private volatile HostSettings settings;
     private volatile SharedPreferences cachePrefs;
@@ -160,6 +161,9 @@ final class MyDevicesBridge {
             ProbeLog.info("MYDEVICES_SYMBOLS_RESOLVED source=MY_DEVICES resolver=FAST_PATH");
         }
 
+        controlCenter = new MyDevicesControlCenter(module, this.app, loader, earlyRemotePrefs, worker,
+                this::isCardEnabled, () -> { var snap=latestSnapshot; return snap!=null&&snap.valid()?snap.deviceId():null; }, this::pushObserverStateLocked);
+        controlCenter.install(sources);
         registerSyncReceiver();
         hostSettings.onMyDevicesCardChanged(enabled -> worker.execute(() -> {
             if (!active) return;
@@ -192,6 +196,7 @@ final class MyDevicesBridge {
 
     void close() {
         active = false;
+        if (controlCenter != null) controlCenter.close();
         HostSettings s = settings;
         if (s != null) { s.onMyDevicesCardChanged(null); s.onHealthNativePanelChanged(null); }
         capturedObserver = null;
@@ -720,6 +725,8 @@ final class MyDevicesBridge {
                                 }
                                 MyDevicesCardCodec.CardSnapshot snap = MyDevicesWire.fromSyncIntent(intent);
                                 if (snap == null) return;
+                                var previous = latestSnapshot;
+                                String previousIcon = customIconHash;
                                 latestSnapshot = snap;
                                 byte[] iconPng = intent.getByteArrayExtra(MyDevicesWire.EXTRA_ICON_PNG);
                                 String iconHash = intent.getStringExtra(MyDevicesWire.EXTRA_ICON_HASH);
@@ -732,6 +739,10 @@ final class MyDevicesBridge {
                                     if (isCardEnabled()) {
                                         syncConfigMap(true);
                                         pushObserverStateLocked();
+                                        if (controlCenter != null && (previous == null || !previous.deviceId().equals(snap.deviceId())
+                                                || previous.batteryPercent()!=snap.batteryPercent() || previous.charging()!=snap.charging()
+                                                || previous.connected()!=snap.connected() || !previous.watchName().equals(snap.watchName())
+                                                || !previousIcon.equals(customIconHash))) controlCenter.snapshotChanged();
                                         ProbeLog.info("MYDEVICES_CARD_UPDATED source=MY_DEVICES");
                                     }
                                 }

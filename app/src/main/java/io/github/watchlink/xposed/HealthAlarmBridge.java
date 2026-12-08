@@ -258,7 +258,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                             try {
                                 if (installed && SenderVerifier.verifyReminderSender(app, TargetProfile.MY_DEVICES, uid, pkg)
                                         && watchStatusCollector != null) {
-                                    pushWatchStatusToMyDevices(watchStatusCollector.snapshot(), true);
+                                    boolean refresh = settings.isMyDevicesPullRefreshEnabled() && intent.getBooleanExtra(MyDevicesWire.EXTRA_REFRESH, false);
+                                    pushWatchStatusToMyDevices(watchStatusCollector.snapshot(true, refresh), true);
                                 }
                             } catch (RuntimeException ignored) {
                             } finally {
