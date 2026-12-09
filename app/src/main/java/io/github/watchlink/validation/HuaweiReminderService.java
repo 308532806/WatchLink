@@ -63,11 +63,32 @@ public final class HuaweiReminderService {
         return APPLICATION_ID + ".daily-" + run + "-" + id + "-" + operation;
     }
 
+    /** The watch's OPEN payload can carry a delay even when Clock has exhausted its snoozes. */
+    public record OpenSnooze(int actionMinutes, int wireMinutes) {
+        public OpenSnooze {
+            if ((wireMinutes != 0 && !PhoneRingWire.validSnooze(wireMinutes))
+                    || (actionMinutes != 0 && actionMinutes != wireMinutes)) {
+                throw new IllegalArgumentException("HEALTH_OPEN_INVALID");
+            }
+        }
+
+        public static OpenSnooze forDaily(TargetProfile source, boolean timer, int actionMinutes, int wireMinutes) {
+            if (source == TargetProfile.CLOCK && !timer && actionMinutes == 0 && PhoneRingWire.validSnooze(wireMinutes)) {
+                return new OpenSnooze(0, wireMinutes);
+            }
+            int minutes = PhoneRingWire.validSnooze(actionMinutes) ? actionMinutes : 0;
+            return new OpenSnooze(minutes, minutes);
+        }
+
+        public String identifier(String run, int reminder) {
+            return dailyIdentifier(run, reminder, actionMinutes / 5);
+        }
+    }
+
     /** Builds the native ExternalPhoneService OPEN request (8/9) for Health-hosted self-dispatch. */
     @RequiresApi(29)
-    public static Intent openIntent(String run, int reminder, long at, String title, int snoozeMinutes) {
-        if (!DailyAlarmWire.isRun(run) || reminder <= 0 || title == null || title.isEmpty()
-                || (snoozeMinutes != 0 && !PhoneRingWire.validSnooze(snoozeMinutes))) {
+    public static Intent openIntent(String run, int reminder, long at, String title, OpenSnooze snooze) {
+        if (!DailyAlarmWire.isRun(run) || reminder <= 0 || title == null || title.isEmpty() || snooze == null) {
             throw new IllegalArgumentException("HEALTH_OPEN_INVALID");
         }
         Bundle attributes = new Bundle();
@@ -75,10 +96,10 @@ public final class HuaweiReminderService {
         attributes.putInt("type", 0);
         attributes.putString("title", title);
         if (at > 0) attributes.putLong("time", at);
-        if (PhoneRingWire.validSnooze(snoozeMinutes)) attributes.putInt("snooze_delay", snoozeMinutes);
+        if (snooze.wireMinutes() != 0) attributes.putInt("snooze_delay", snooze.wireMinutes());
         return new Intent(ACTION)
                 .setComponent(serviceComponent())
-                .setIdentifier(dailyIdentifier(run, reminder, snoozeMinutes / 5))
+                .setIdentifier(snooze.identifier(run, reminder))
                 .putExtra("attribute", attributes);
     }
 

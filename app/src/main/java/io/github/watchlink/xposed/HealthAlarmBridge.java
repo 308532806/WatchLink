@@ -20,6 +20,7 @@ import io.github.watchlink.setup.WatchLinkPrefs;
 import io.github.watchlink.validation.DailyAlarmWire;
 import io.github.watchlink.validation.HealthHostControl;
 import io.github.watchlink.validation.HuaweiReminderService;
+import io.github.watchlink.validation.HuaweiReminderService.OpenSnooze;
 import io.github.watchlink.validation.PhoneRingWire;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -521,6 +522,14 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             return;
         }
 
+        OpenSnooze snooze = OpenSnooze.forDaily(source, timer, intent.getIntExtra("snoozeMinutes", 0),
+                intent.getIntExtra(DailyAlarmWire.WIRE_SNOOZE_MINUTES, 0));
+        String identifier = intent.getStringExtra("openIdentifier");
+        if (!snooze.identifier(run, reminder).equals(identifier)) {
+            dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, "UNAVAILABLE", wall, elapsed), "");
+            return;
+        }
+
         // A real phone alarm or calendar strong reminder always preempts a standalone manual test reminder.
         if (activeTest != null) cancelTestLocked(true);
 
@@ -529,9 +538,6 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             title = source == TargetProfile.CALENDAR
                     ? HuaweiReminderService.CALENDAR_TITLE : timer ? "倒计时" : HuaweiReminderService.ALARM_TITLE;
         }
-        int snoozeMinutes = intent.getIntExtra("snoozeMinutes", 0);
-        if (snoozeMinutes != 0 && !PhoneRingWire.validSnooze(snoozeMinutes)) snoozeMinutes = 0;
-        String identifier = intent.getStringExtra("openIdentifier");
         boolean deliveryRetry = source == TargetProfile.CLOCK && !timer && intent.getBooleanExtra("deliveryRetry", false);
         if (deliveryRetry) {
             String status = daily.deliveryStatus(source, run, reminder, at, start, identifier, wall, elapsed);
@@ -581,7 +587,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         lastActionSource = "NONE";
 
         HealthExternalSender.Dispatch dispatch = sender.open(
-                run, reminder, at, title, snoozeMinutes, deviceMac,
+                run, reminder, at, title, snooze, deviceMac,
                 () -> daily.markDirectDispatched(run, reminder));
         lastDispatchMode = dispatch.mode();
         if (!dispatch.accepted()) {
@@ -1091,7 +1097,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             testSequence.set(TEST_ID_BASE + 1);
             reminder = TEST_ID_BASE + 1;
         }
-        String identifier = HuaweiReminderService.dailyIdentifier(run, reminder, 1);
+        OpenSnooze snooze = new OpenSnooze(HuaweiReminderService.SNOOZE_MINUTES, HuaweiReminderService.SNOOZE_MINUTES);
+        String identifier = snooze.identifier(run, reminder);
         TestSession session = new TestSession(run, reminder, identifier, watch.rawDevice(), sdkObserverReady);
         activeTest = session;
         testState = "SENDING";
@@ -1101,7 +1108,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
 
         long now = System.currentTimeMillis();
         HealthExternalSender.Dispatch dispatch = sender.open(
-                run, reminder, now, HuaweiReminderService.TEST_TITLE, HuaweiReminderService.SNOOZE_MINUTES,
+                run, reminder, now, HuaweiReminderService.TEST_TITLE, snooze,
                 watch.rawDevice(), () -> session.directDispatched = true);
         testDispatchMode = dispatch.mode();
         lastDispatchMode = dispatch.mode();

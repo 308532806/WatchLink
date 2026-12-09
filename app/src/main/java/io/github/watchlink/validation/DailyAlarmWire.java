@@ -15,6 +15,8 @@ public final class DailyAlarmWire {
     public static final String END = PREFIX + "END";
     public static final String STATUS = PREFIX + "STATUS";
     public static final String HEALTH_READY = PREFIX + "HEALTH_READY";
+    /** Optional watch payload interval for the final Clock repeat. Grants no snooze action. */
+    public static final String WIRE_SNOOZE_MINUTES = "wireSnoozeMinutes";
 
     public static final long MAX_WINDOW = 10 * 60_000L;
     public static final long TEST_WINDOW = 90_000L;

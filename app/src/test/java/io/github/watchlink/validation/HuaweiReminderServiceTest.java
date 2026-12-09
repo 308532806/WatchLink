@@ -1,6 +1,8 @@
 package io.github.watchlink.validation;
 
 import io.github.watchlink.BuildConfig;
+import io.github.watchlink.alarm.probe.TargetProfile;
+import io.github.watchlink.validation.HuaweiReminderService.OpenSnooze;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -26,5 +28,19 @@ public class HuaweiReminderServiceTest {
         assertFalse(DailyAlarmWire.inWindow(10_000, 5_000, 15_000, 25_000, 19_999));
         assertFalse(DailyAlarmWire.inWindow(10_000, 5_000, 15_000, 9_999, 5_000));
         assertFalse(DailyAlarmWire.inWindow(10_000, 5_000, 15_000, 10_000, 4_999));
+    }
+
+    @Test public void wireDelayOverrideAppliesOnlyToDismissOnlyClockAlarms() {
+        OpenSnooze none = new OpenSnooze(0, 0);
+        OpenSnooze five = new OpenSnooze(5, 5);
+        assertEquals(none, OpenSnooze.forDaily(TargetProfile.CLOCK, false, 0, 0));
+        assertEquals(five, OpenSnooze.forDaily(TargetProfile.CLOCK, false, 5, 0));
+        assertEquals(five, OpenSnooze.forDaily(TargetProfile.CLOCK, false, 5, 10));
+        assertEquals(none, OpenSnooze.forDaily(TargetProfile.CLOCK, false, 3, 10));
+        assertEquals(none, OpenSnooze.forDaily(TargetProfile.CLOCK, false, 0, 35));
+        assertEquals(none, OpenSnooze.forDaily(TargetProfile.CALENDAR, false, 0, 10));
+        assertEquals(none, OpenSnooze.forDaily(TargetProfile.CLOCK, true, 0, 10));
+        assertEquals(five, OpenSnooze.forDaily(TargetProfile.CALENDAR, false, 5, 10));
+        assertEquals(five, OpenSnooze.forDaily(TargetProfile.CLOCK, true, 5, 10));
     }
 }

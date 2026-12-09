@@ -190,17 +190,18 @@ final class ClockLiveActions {
                 && (Integer) state.read(ring.instance) == 2;
     }
 
-    int snoozeMinutes(ClockNovemberOccurrence occurrence, int configured) {
+    /** A missing verdict must not be mistaken for the Clock explicitly reaching its repeat limit. */
+    Boolean nativeAllowsSnooze(ClockNovemberOccurrence occurrence, int configured) {
         Ring ring = current;
         if (!localContractVerified || !PhoneRingWire.validSnooze(configured)
-                || ring == null || ring.occurrence != occurrence) return 0;
+                || ring == null || ring.occurrence != occurrence) return null;
         try {
-            if (ringingInstance(ring) && Boolean.TRUE.equals(canSnooze.invoke(ring.instance, model.read(ring.instance))))
-                return configured;
+            if (ringingInstance(ring))
+                return (Boolean) canSnooze.invoke(ring.instance, model.read(ring.instance));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             ProbeLog.failure("CLOCK_SNOOZE_CHECK_UNAVAILABLE", unavailable);
         }
-        return 0;
+        return null;
     }
 
     /** Reads only the bound parent title on the Clock worker. Never logs or persists raw alarm labels. */

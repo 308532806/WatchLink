@@ -1,6 +1,9 @@
 package io.github.watchlink.xposed;
 
 import android.content.Context;
+import io.github.watchlink.alarm.probe.TargetProfile;
+import io.github.watchlink.validation.HuaweiReminderService;
+import io.github.watchlink.validation.HuaweiReminderService.OpenSnooze;
 import java.nio.charset.StandardCharsets;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -20,7 +23,7 @@ public class HealthExternalSenderTest {
     }
 
     @Test public void openPayloadMatchesHuaweiService8Command9TlvLayout() {
-        byte[] payload = HealthExternalSender.encodeOpenPayload(0x50000001, "早班", 5);
+        byte[] payload = HealthExternalSender.encodeOpenPayload(0x50000001, "早班", new OpenSnooze(5, 5));
         byte[] title = "早班".getBytes(StandardCharsets.UTF_8);
         // Tag 1 (6B) + Tag 2 (2 + 6B) + Tag 4 (3B) = 17B
         assertEquals(6 + 2 + title.length + 3, payload.length);
@@ -34,9 +37,34 @@ public class HealthExternalSenderTest {
                 java.util.Arrays.copyOfRange(payload, snoozeOffset, snoozeOffset + 3));
     }
 
-    @Test public void openPayloadOmitsInvalidSnoozeAndEmptyTitle() {
-        byte[] payload = HealthExternalSender.encodeOpenPayload(7, "", 0);
+    @Test public void openPayloadOmitsUnavailableSnoozeAndEmptyTitle() {
+        byte[] payload = HealthExternalSender.encodeOpenPayload(7, "", new OpenSnooze(0, 0));
         assertArrayEquals(new byte[]{0x01, 0x04, 0x00, 0x00, 0x00, 0x07}, payload);
+    }
+
+    @Test public void finalClockRingCarriesConfiguredDelayButOnlyAcceptsDismiss() {
+        OpenSnooze snooze = OpenSnooze.forDaily(TargetProfile.CLOCK, false, 0, 10);
+        String identifier = HuaweiReminderService.dailyIdentifier("run", 7, 0);
+        assertEquals(identifier, snooze.identifier("run", 7));
+        byte[] payload = HealthExternalSender.encodeOpenPayload(7, "A", snooze);
+        assertArrayEquals(new byte[]{1, 4, 0, 0, 0, 7, 2, 1, 'A', 4, 1, 10}, payload);
+        byte[] open = new byte[2 + payload.length];
+        open[0] = 8;
+        open[1] = 9;
+        System.arraycopy(payload, 0, open, 2, payload.length);
+        byte[] snoozeReply = {8, 10, 1, 4, 0, 0, 0, 7, 2, 1, 1};
+        byte[] dismissReply = {8, 10, 1, 4, 0, 0, 0, 7, 2, 1, 2};
+        for (boolean direct : new boolean[]{false, true}) {
+            DailyAlarmObservation session = new DailyAlarmObservation();
+            assertEquals("READY", session.arm("run", 7, 1000, 500, "watch", identifier, 1000, 500, true));
+            if (direct) session.markDirectDispatched("run", 7);
+            else assertNotNull(session.serviceReceived(7, snooze.identifier("run", 7), 1001, 501));
+            assertEquals("OUTBOUND", session.observe(false, "watch", open, 1002, 502).kind());
+            assertNull(session.observe(true, "watch", snoozeReply, 1003, 503));
+            assertNull(session.serviceAction(7, 1, 1004, 504));
+            assertEquals("DISMISS", session.serviceAction(7, 2, 1005, 505).kind());
+            assertEquals("ACTION_DUAL_CONFIRMED", session.observe(true, "watch", dismissReply, 1006, 506).kind());
+        }
     }
 
     @Test public void closePayloadMatchesService8Command10Type1WireShape() {

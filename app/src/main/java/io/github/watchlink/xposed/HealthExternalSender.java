@@ -7,7 +7,7 @@ import android.os.Build;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.validation.HuaweiReminderService;
-import io.github.watchlink.validation.PhoneRingWire;
+import io.github.watchlink.validation.HuaweiReminderService.OpenSnooze;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -150,12 +150,12 @@ final class HealthExternalSender {
     }
 
     @RequiresApi(34)
-    Dispatch open(String run, int reminder, long firedAt, String title, int snoozeMinutes,
+    Dispatch open(String run, int reminder, long firedAt, String title, OpenSnooze snooze,
                   String deviceMac, Runnable beforeDirectFallback) {
-        Intent intent = HuaweiReminderService.openIntent(run, reminder, firedAt, title, snoozeMinutes);
+        Intent intent = HuaweiReminderService.openIntent(run, reminder, firedAt, title, snooze);
         Dispatch primary = tryStartService(intent);
         if (primary.accepted()) return primary;
-        return tryDirect(deviceMac, 9, encodeOpenPayload(reminder, title, snoozeMinutes),
+        return tryDirect(deviceMac, 9, encodeOpenPayload(reminder, title, snooze),
                 beforeDirectFallback, primary.error());
     }
 
@@ -210,7 +210,7 @@ final class HealthExternalSender {
      * TLV payload for Huawei Service 8 / Command 9 (OPEN), matching ExternalPhoneService.formatCommandByOpen:
      * tag 1 (4B big-endian notification_id), tag 2 (UTF-8 alarmName, <=127B), optional tag 4 (1B snooze_delay).
      */
-    static byte[] encodeOpenPayload(int notificationId, String title, int snoozeMinutes) {
+    static byte[] encodeOpenPayload(int notificationId, String title, OpenSnooze snooze) {
         if (notificationId <= 0) throw new IllegalArgumentException("Invalid notificationId");
         ByteArrayOutputStream out = new ByteArrayOutputStream(64);
         writeIdTag(out, notificationId);
@@ -222,10 +222,10 @@ final class HealthExternalSender {
                 out.write(utf8, 0, utf8.length);
             }
         }
-        if (PhoneRingWire.validSnooze(snoozeMinutes)) {
+        if (snooze.wireMinutes() != 0) {
             out.write(0x04);
             out.write(0x01);
-            out.write(snoozeMinutes & 0xff);
+            out.write(snooze.wireMinutes());
         }
         return out.toByteArray();
     }

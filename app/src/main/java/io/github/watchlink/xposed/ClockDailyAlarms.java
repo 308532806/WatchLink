@@ -259,7 +259,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
     }
 
     private void sendOpen(Active session) {
-        DailyAlarmWire.send(app, DailyAlarmWire.route(DailyAlarmWire.OPEN, TargetProfile.HEALTH.packageName)
+        Intent open = DailyAlarmWire.route(DailyAlarmWire.OPEN, TargetProfile.HEALTH.packageName)
                 .putExtra("run", session.run)
                 .putExtra("reminder", session.id)
                 .putExtra("at", session.at)
@@ -268,7 +268,10 @@ final class ClockDailyAlarms extends BroadcastReceiver {
                 .putExtra("queryOnly", session.acked)
                 .putExtra("title", session.title)
                 .putExtra("snoozeMinutes", session.minutes)
-                .putExtra("openIdentifier", session.openIdentifier()));
+                .putExtra("openIdentifier", session.openIdentifier());
+        if (session.ring.wireSnoozeMinutes() != session.minutes)
+            open.putExtra(DailyAlarmWire.WIRE_SNOOZE_MINUTES, session.ring.wireSnoozeMinutes());
+        DailyAlarmWire.send(app, open);
         ProbeLog.info("DAILY_CLOCK_OPEN_SENT");
     }
 
@@ -347,7 +350,8 @@ final class ClockDailyAlarms extends BroadcastReceiver {
             }
             case "DISMISS", "SNOOZE" -> {
                 if ((!current.outbound && !current.serviceReceived && !current.acked)
-                        || current.answered || !settings.isEnabled() || !liveRing(current.ring)) return;
+                        || current.answered || !current.ring.allowsAction(kind)
+                        || !settings.isEnabled() || !liveRing(current.ring)) return;
                 current.answered = true;
                 SharedPreferences.Editor edit = ledger.edit().putString("action", kind);
                 if (actionSource != null && !actionSource.isEmpty()) edit.putString("actionSource", actionSource);
