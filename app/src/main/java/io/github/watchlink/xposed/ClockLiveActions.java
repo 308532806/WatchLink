@@ -46,8 +46,8 @@ final class ClockLiveActions {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final int ownerUid;
     private final Field currentInstance;
-    private final Method model;
-    private final Method dismissAction, snoozeAction, canSnooze, state;
+    private final ClockValueAccessor model, state;
+    private final Method dismissAction, snoozeAction, canSnooze;
     private final boolean actionsResolved;
     private final ThreadLocal<Command> dispatching = new ThreadLocal<>();
     private volatile boolean controlsEnabled;
@@ -57,22 +57,22 @@ final class ClockLiveActions {
     private volatile ClockDailyAlarms daily;
 
     ClockLiveActions(AlarmObserverInstaller i, Reader reader, Executor worker, Field currentInstance,
-                     Class<?> instance, Class<?> alarm, Method model,
+                     Class<?> instance, Class<?> alarm, ClockValueAccessor model,
                      ClockSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
         this.ownerUid = i.ownerUid();
         this.reader = reader;
         this.worker = worker;
         this.currentInstance = currentInstance;
         this.model = model;
+        this.state = ClockValueAccessor.bind(instance, symbols.stateGetter(), int.class, false);
         Method destroy = i.method(currentInstance.getDeclaringClass(), "onDestroy", void.class, false);
         i.observe("clock.service.destroy", destroy, (chain, ignored) -> destroyed((Service) chain.getThisObject()));
 
-        Method resolvedDismiss = null, resolvedSnooze = null, resolvedCanSnooze = null, resolvedState = null;
+        Method resolvedDismiss = null, resolvedSnooze = null, resolvedCanSnooze = null;
         boolean resolved = false;
         if (symbols.actionContractVerified()) {
             try {
                 resolvedCanSnooze = i.method(instance, symbols.canSnoozeMethod(), boolean.class, false, alarm);
-                resolvedState = i.method(instance, symbols.stateGetter(), int.class, false);
                 Class<?> manager = i.target(ClockSymbolResolver.STATE_MANAGER);
                 resolvedDismiss = i.staticMethod(manager, symbols.dismissMethod(), void.class, Context.class, instance);
                 resolvedSnooze = i.staticMethod(manager, symbols.snoozeMethod(), void.class, Context.class, instance);
@@ -86,7 +86,6 @@ final class ClockLiveActions {
         this.dismissAction = resolvedDismiss;
         this.snoozeAction = resolvedSnooze;
         this.canSnooze = resolvedCanSnooze;
-        this.state = resolvedState;
         this.actionsResolved = resolved;
     }
 
@@ -184,7 +183,7 @@ final class ClockLiveActions {
         return ring != null && ring.occurrence == occurrence && sameService(ring)
                 && currentInstance.get(ring.service) == ring.instance
                 && occurrence.sameFiring(reader.capture(ring.instance))
-                && (state == null || (Integer) state.invoke(ring.instance) == 2);
+                && (Integer) state.read(ring.instance) == 2;
     }
 
     /** Reads only the bound parent title on the Clock worker. Never logs or persists raw alarm labels. */
@@ -216,9 +215,9 @@ final class ClockLiveActions {
     }
 
     private boolean ringingInstance(Ring ring) throws ReflectiveOperationException {
-        return sameService(ring) && state != null && currentInstance.get(ring.service) == ring.instance
+        return sameService(ring) && currentInstance.get(ring.service) == ring.instance
                 && ring.occurrence.sameFiring(reader.capture(ring.instance))
-                && (Integer) state.invoke(ring.instance) == 2;
+                && (Integer) state.read(ring.instance) == 2;
     }
 
     private void prepare(Context app, Command command, Ring ring) {
@@ -270,7 +269,7 @@ final class ClockLiveActions {
                 complete(ring.claim, "REJECTED");
                 return;
             }
-            if (snooze && !Boolean.TRUE.equals(canSnooze.invoke(instance, model.invoke(instance)))) {
+            if (snooze && !Boolean.TRUE.equals(canSnooze.invoke(instance, model.read(instance)))) {
                 ProbeLog.info("CLOCK_ACTION_NATIVE_SNOOZE_UNAVAILABLE");
                 complete(ring.claim, "REJECTED");
                 return;

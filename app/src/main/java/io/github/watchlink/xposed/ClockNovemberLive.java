@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Binds native Clock events to a single occurrence and verifies its terminal state on a worker. */
 @RequiresApi(34)
 final class ClockNovemberLive implements ClockLiveActions.Reader {
-    private final Method schedule, parent, time, snoozes, model, uuid;
+    private final ClockValueAccessor schedule, parent, time, snoozes, model, uuid;
     private final Field serviceInstance;
     final ClockLiveActions actions;
     private final AtomicLong revision = new AtomicLong();
@@ -63,12 +63,12 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
 
     ClockNovemberLive(AlarmObserverInstaller i, Class<?> occurrence, Class<?> alarmModel,
                       Class<?> service, ClockSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
-        schedule = i.method(occurrence, symbols.scheduleGetter(), long.class, false);
-        parent = i.method(occurrence, symbols.parentGetter(), long.class, false);
-        time = i.method(occurrence, symbols.timeGetter(), long.class, false);
-        snoozes = i.method(occurrence, symbols.snoozesGetter(), int.class, false);
-        model = i.method(occurrence, symbols.modelGetter(), alarmModel, false);
-        uuid = i.method(alarmModel, symbols.uuidGetter(), String.class, false);
+        schedule = ClockValueAccessor.bind(occurrence, symbols.scheduleGetter(), long.class, false);
+        parent = ClockValueAccessor.bind(occurrence, symbols.parentGetter(), long.class, false);
+        time = ClockValueAccessor.bind(occurrence, symbols.timeGetter(), long.class, false);
+        snoozes = ClockValueAccessor.bind(occurrence, symbols.snoozesGetter(), int.class, false);
+        model = ClockValueAccessor.bind(occurrence, symbols.modelGetter(), alarmModel, false);
+        uuid = ClockValueAccessor.bind(alarmModel, symbols.uuidGetter(), String.class, false);
         serviceInstance = service.getDeclaredField(symbols.serviceInstanceField());
         if (!Modifier.isPublic(serviceInstance.getModifiers()) || Modifier.isStatic(serviceInstance.getModifiers())
                 || serviceInstance.getType() != occurrence) {
@@ -186,10 +186,10 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
 
     @Override public ClockNovemberOccurrence capture(Object occurrence) throws ReflectiveOperationException {
         if (occurrence == null) return null;
-        Object alarm = model.invoke(occurrence);
+        Object alarm = model.read(occurrence);
         if (alarm == null) return null;
-        return new ClockNovemberOccurrence((Long) schedule.invoke(occurrence), (Long) parent.invoke(occurrence),
-                (Long) time.invoke(occurrence), (Integer) snoozes.invoke(occurrence), (String) uuid.invoke(alarm));
+        return new ClockNovemberOccurrence((Long) schedule.read(occurrence), (Long) parent.read(occurrence),
+                (Long) time.read(occurrence), (Integer) snoozes.read(occurrence), (String) uuid.read(alarm));
     }
 
     @Override public boolean isCurrent(ClockNovemberOccurrence ring) {

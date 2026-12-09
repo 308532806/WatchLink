@@ -283,11 +283,12 @@ final class AlarmObserverInstaller {
 
     private Context legacyApplicationContext(TargetProfile target, String appGetter)
             throws ReflectiveOperationException {
-        Method getter;
+        ClockValueAccessor clockApplication = null;
+        Method getter = null;
         if (target == TargetProfile.CLOCK) {
             Class<?> application = target(ClockSymbolResolver.APPLICATION);
             if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Clock application");
-            getter = staticMethod(application, appGetter, application);
+            clockApplication = ClockValueAccessor.bind(application, appGetter, application, true);
         } else if (target == TargetProfile.CALENDAR) {
             Class<?> application = target(CalendarSymbolResolver.APPLICATION);
             if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Calendar application");
@@ -301,7 +302,7 @@ final class AlarmObserverInstaller {
         }
         for (int i = 0; i < 30; i++) {
             if (closed.get()) return null;
-            Context app = (Context) getter.invoke(null);
+            Context app = (Context) (clockApplication != null ? clockApplication.read(null) : getter.invoke(null));
             if (app != null && app.getApplicationContext() != null) return app.getApplicationContext();
             try { Thread.sleep(i < 5 ? 10 : 200); }
             catch (InterruptedException interrupted) {

@@ -37,7 +37,8 @@ import java.util.zip.ZipFile;
  * while simultaneously verifying the native action bytecode contract.
  */
 final class ClockSymbolResolver {
-    static final String SCHEMA = "clock-v2";
+    static final String SCHEMA = "clock-v3";
+    static final String FIELD_PREFIX = "field:";
     static final String KLAXON = "com.oplus.alarmclock.alert.AlarmKlaxon";
     static final String SERVICE = "com.oplus.alarmclock.alert.AlarmService";
     static final String STATE_MANAGER = "com.oplus.alarmclock.alarmclock.AlarmStateManager";
@@ -186,7 +187,7 @@ final class ClockSymbolResolver {
             if (occurrenceDef == null) occurrenceDef = findClassAcrossSources(sources, occurrenceDesc);
             if (occurrenceDef == null) return null;
 
-            // 2. Occurrence fields from toString() literal-to-iget mapping -> AlarmModel descriptor & getters/setters
+            // 2. The diagnostic labels identify the same members even when R8 inlines the accessors.
             Map<String, FieldReference> occFields = mapToStringFields(occurrenceDef);
             FieldReference scheduleField = occFields.get("AlarmSchedule{mId=");
             FieldReference timeField = occFields.get(", mTime=");
@@ -204,12 +205,12 @@ final class ClockSymbolResolver {
             if (alarmModelDef == null) alarmModelDef = findClassAcrossSources(sources, alarmModelDesc);
             if (alarmModelDef == null) return null;
 
-            String scheduleGetter = findGetter(occurrenceDef, scheduleField, "J");
-            String parentGetter = findGetter(occurrenceDef, parentField, "J");
-            String timeGetter = findGetter(occurrenceDef, timeField, "J");
-            String snoozesGetter = findGetter(occurrenceDef, snoozeCountField, "I");
-            String stateGetter = findGetter(occurrenceDef, stateField, "I");
-            String modelGetter = findGetter(occurrenceDef, alarmField, alarmModelDesc);
+            String scheduleGetter = findReader(occurrenceDef, scheduleField, "J");
+            String parentGetter = findReader(occurrenceDef, parentField, "J");
+            String timeGetter = findReader(occurrenceDef, timeField, "J");
+            String snoozesGetter = findReader(occurrenceDef, snoozeCountField, "I");
+            String stateGetter = findReader(occurrenceDef, stateField, "I");
+            String modelGetter = findReader(occurrenceDef, alarmField, alarmModelDesc);
             String canSnoozeMethod = findCanSnooze(occurrenceDef, alarmModelDesc);
             String setSnoozeMethod = findSetter(occurrenceDef, snoozeCountField, "I");
             String setTimeMethod = findSetter(occurrenceDef, timeField, "J");
@@ -219,8 +220,14 @@ final class ClockSymbolResolver {
             }
 
             // 3. AlarmModel UUID field & getter
-            FieldReference uuidField = findUuidField(alarmModelDef);
-            String uuidGetter = uuidField == null ? null : findGetter(alarmModelDef, uuidField, D_STRING);
+            FieldReference labeledUuid = mapToStringFields(alarmModelDef).get(", mUUID=");
+            String uuidGetter;
+            if (labeledUuid != null && D_STRING.equals(labeledUuid.getType())) {
+                uuidGetter = findReader(alarmModelDef, labeledUuid, D_STRING);
+            } else {
+                FieldReference initializedUuid = findInitializedUuidField(alarmModelDef);
+                uuidGetter = initializedUuid == null ? null : findGetter(alarmModelDef, initializedUuid, D_STRING);
+            }
             if (uuidGetter == null) return null;
 
             // 4. AlarmService instance field, accept(String)V, and stopService(Context, long, boolean)V
@@ -246,6 +253,13 @@ final class ClockSymbolResolver {
                     snoozeMethod = actions.snooze;
                     contractVerified = true;
                 }
+            }
+            if (!contractVerified && stopMethod != null && ClockInlinedActions.verified(sources, manager,
+                    occurrenceDesc, stopMethod, scheduleField, snoozeCountField, stateField, timeField,
+                    canSnoozeMethod)) {
+                dismissMethod = ClockInlinedActions.DISMISS;
+                snoozeMethod = ClockInlinedActions.SNOOZE;
+                contractVerified = true;
             }
 
             return new Symbols(
@@ -288,6 +302,7 @@ final class ClockSymbolResolver {
             }
         }
         if (toString == null || toString.getImplementation() == null) return result;
+        Set<String> ambiguous = new HashSet<>();
         String lastLabel = null;
         for (Instruction insn : toString.getImplementation().getInstructions()) {
             if (insn instanceof ReferenceInstruction ref) {
@@ -298,19 +313,18 @@ final class ClockSymbolResolver {
                         && isInstanceGet(insn.getOpcode())
                         && type.getType().equals(field.getDefiningClass())
                         && lastLabel != null) {
-                    result.putIfAbsent(lastLabel, field);
+                    FieldReference previous = result.putIfAbsent(lastLabel, field);
+                    if (previous != null && !sameField(previous, field)) ambiguous.add(lastLabel);
                     lastLabel = null;
                 }
             }
         }
+        for (String key : ambiguous) result.remove(key);
         return result;
     }
 
-    private static FieldReference findUuidField(ClassDef model) {
-        Map<String, FieldReference> byLabel = mapToStringFields(model);
-        FieldReference fromToString = byLabel.get(", mUUID=");
-        if (fromToString != null && D_STRING.equals(fromToString.getType())) return fromToString;
-        // Fallback: look for UUID.randomUUID() -> ... -> iput-object in <init>()V
+    private static FieldReference findInitializedUuidField(ClassDef model) {
+        // Legacy getter fallback: UUID.randomUUID() -> ... -> iput-object in <init>()V.
         for (Method m : model.getDirectMethods()) {
             if (!"<init>".equals(m.getName()) || !m.getParameterTypes().isEmpty() || m.getImplementation() == null) continue;
             boolean sawUuid = false;
@@ -328,6 +342,19 @@ final class ClockSymbolResolver {
                     }
                 }
             }
+        }
+        return null;
+    }
+
+    static String findReader(ClassDef type, FieldReference targetField, String returnType) {
+        if (!type.getType().equals(targetField.getDefiningClass()) || !returnType.equals(targetField.getType()))
+            return null;
+        String getter = findGetter(type, targetField, returnType);
+        if (getter != null) return getter;
+        // 17.8 reads each labeled public instance field directly, with no getter left in DEX.
+        for (Field field : type.getInstanceFields()) {
+            if (AccessFlags.PUBLIC.isSet(field.getAccessFlags()) && sameField(field, targetField))
+                return FIELD_PREFIX + field.getName();
         }
         return null;
     }
@@ -462,6 +489,30 @@ final class ClockSymbolResolver {
             if (!m.getParameterTypes().isEmpty() || !D_APPLICATION.equals(m.getReturnType())) continue;
             if (match != null) return null;
             match = m.getName();
+        }
+        if (match != null) return match;
+        // The 17.8 application stores "this" directly in its public singleton during attachBaseContext.
+        for (Method method : application.getVirtualMethods()) {
+            if (!"attachBaseContext".equals(method.getName()) || !"V".equals(method.getReturnType())
+                    || !method.getParameterTypes().equals(List.of(D_CONTEXT))) continue;
+            MethodImplementation body = method.getImplementation();
+            if (body == null) return null;
+            int self = body.getRegisterCount() - 2;
+            for (Instruction op : body.getInstructions()) {
+                if (op.getOpcode().setsRegister() && op instanceof OneRegisterInstruction reg
+                        && (reg.getRegisterA() == self || (op.getOpcode().setsWideRegister()
+                        && reg.getRegisterA() + 1 == self))) return null;
+                if (op.getOpcode() != Opcode.SPUT_OBJECT || !(op instanceof OneRegisterInstruction reg)
+                        || reg.getRegisterA() != self || !(op instanceof ReferenceInstruction ref)
+                        || !(ref.getReference() instanceof FieldReference target)
+                        || !D_APPLICATION.equals(target.getType()) || !D_APPLICATION.equals(target.getDefiningClass())) continue;
+                for (Field field : application.getStaticFields()) {
+                    if (!AccessFlags.PUBLIC.isSet(field.getAccessFlags()) || !sameField(field, target)) continue;
+                    String candidate = FIELD_PREFIX + target.getName();
+                    if (match != null && !match.equals(candidate)) return null;
+                    match = candidate;
+                }
+            }
         }
         return match;
     }

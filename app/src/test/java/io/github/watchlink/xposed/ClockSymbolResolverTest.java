@@ -2,8 +2,14 @@ package io.github.watchlink.xposed;
 
 import android.content.SharedPreferences;
 import com.android.tools.smali.dexlib2.Opcode;
+import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef;
+import com.android.tools.smali.dexlib2.immutable.ImmutableField;
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethod;
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11n;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22b;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22c;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc;
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference;
@@ -14,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import org.junit.Test;
 import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
 
 public class ClockSymbolResolverTest {
     private static final ImmutableMethodReference TARGET = new ImmutableMethodReference(
@@ -61,7 +68,7 @@ public class ClockSymbolResolverTest {
 
     @Test public void scansRealPulledClockApkWhenAvailableLocally() {
         File clockApk = new File("/tmp/watchlink-apks/clock.apk");
-        if (!clockApk.isFile()) return;
+        assumeTrue("Clock 17.6.100 fixture", clockApk.isFile());
         ApkSymbolCache cache = new ApkSymbolCache(new MemoryPrefs());
 
         ClockSymbolResolver.Symbols first = ClockSymbolResolver.resolve(cache, clockApk.getAbsolutePath());
@@ -91,6 +98,59 @@ public class ClockSymbolResolverTest {
         assertEquals("CACHE", second.source());
         assertEquals(first.dismissMethod(), second.dismissMethod());
         assertEquals(first.snoozeMethod(), second.snoozeMethod());
+    }
+
+    @Test public void resolvesInlinedMembersFromOnePlusClock178AndCachesTheirKind() {
+        File apk = Clock178RingPathTest.clockApk();
+        ApkSymbolCache cache = new ApkSymbolCache(new MemoryPrefs());
+        var symbols = ClockSymbolResolver.resolve(cache, apk.getAbsolutePath());
+        assertNotNull(symbols);
+        assertEquals("DEX_SCAN", symbols.source());
+        assertEquals("r7", symbols.occurrenceClass());
+        assertEquals("h3", symbols.alarmModelClass());
+        assertEquals("field:c", symbols.scheduleGetter());
+        assertEquals("field:p", symbols.parentGetter());
+        assertEquals("field:j", symbols.timeGetter());
+        assertEquals("field:n", symbols.snoozesGetter());
+        assertEquals("field:o", symbols.stateGetter());
+        assertEquals("field:q", symbols.modelGetter());
+        assertEquals("field:C", symbols.uuidGetter());
+        assertEquals("f", symbols.canSnoozeMethod());
+        assertEquals("g", symbols.serviceInstanceField());
+        assertEquals("k", symbols.serviceAcceptMethod());
+        assertEquals("notifyUriDirect", symbols.providerNotifyMethod());
+        assertEquals("field:d", symbols.applicationGetter());
+        assertEquals("q", symbols.dismissMethod());
+        assertEquals("u", symbols.snoozeMethod());
+        assertTrue(symbols.actionContractVerified());
+        var cached = ClockSymbolResolver.resolve(cache, apk.getAbsolutePath());
+        assertEquals("CACHE", cached.source());
+        assertEquals(symbols.toMap(), cached.toMap());
+    }
+
+    @Test public void inlinedReaderRequiresADeclaredPublicInstanceFieldWithTheExactType() {
+        var schedule = new ImmutableField("LOccurrence;", "a", "J", 1, null, List.of(), Set.of());
+        var privateField = new ImmutableField("LOccurrence;", "b", "J", 2, null, List.of(), Set.of());
+        var staticField = new ImmutableField("LOccurrence;", "c", "J", 9, null, List.of(), Set.of());
+        var foreign = new ImmutableField("LModel;", "a", "J", 1, null, List.of(), Set.of());
+        var type = new ImmutableClassDef("LOccurrence;", 1, "Ljava/lang/Object;", List.of(), null,
+                List.of(), List.of(schedule, privateField, staticField), List.of());
+        assertEquals("field:a", ClockSymbolResolver.findReader(type, schedule, "J"));
+        assertNull(ClockSymbolResolver.findReader(type, schedule, "I"));
+        assertNull(ClockSymbolResolver.findReader(type, privateField, "J"));
+        assertNull(ClockSymbolResolver.findReader(type, staticField, "J"));
+        assertNull(ClockSymbolResolver.findReader(type, foreign, "J"));
+    }
+
+    @Test public void legacyTwoInstructionGetterHasPriorityOverThePublicField() {
+        var schedule = new ImmutableField("LOccurrence;", "c", "J", 1, null, List.of(), Set.of());
+        var body = new ImmutableMethodImplementation(3, List.of(
+                new ImmutableInstruction22c(Opcode.IGET_WIDE, 0, 2, schedule),
+                new ImmutableInstruction11x(Opcode.RETURN_WIDE, 0)), List.of(), List.of());
+        var getter = new ImmutableMethod("LOccurrence;", "p", List.of(), "J", 1, Set.of(), Set.of(), body);
+        var type = new ImmutableClassDef("LOccurrence;", 1, "Ljava/lang/Object;", List.of(), null,
+                List.of(), List.of(schedule), List.of(getter));
+        assertEquals("p", ClockSymbolResolver.findReader(type, schedule, "J"));
     }
 
     static final class MemoryPrefs implements SharedPreferences {
