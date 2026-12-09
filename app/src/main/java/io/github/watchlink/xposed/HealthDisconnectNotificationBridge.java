@@ -338,6 +338,7 @@ final class HealthDisconnectNotificationBridge {
                 if (!eligibleForStage) {
                     return chain.proceed();
                 }
+                if (replacePendingOnline(extras)) return null;
                 inflightBundle.set(extras);
                 try {
                     return chain.proceed();
@@ -536,10 +537,36 @@ final class HealthDisconnectNotificationBridge {
                     alreadySilent,
                     SystemClock.elapsedRealtime());
             if (shouldSilence) {
-                intent.putExtra(EXTRA_REMINDER_STATUS, 0);
-                intent.putExtra(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST, true);
+                extras.putInt(EXTRA_REMINDER_STATUS, 0);
+                extras.putBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST, true);
+                intent.putExtras(extras);
             }
         } catch (RuntimeException ignored) {}
+    }
+
+    private static String stagingKey(Bundle extras) {
+        String pkg = extras.getString("packagename");
+        if (pkg == null || pkg.isEmpty()) pkg = extras.getString("data_package_name");
+        return DisconnectNotificationQueue.dedupKey(extras.getString("data_extra_noty_key"),
+                extras.getString("notification_key"), pkg, extras.getString("title"), extras.getString("text"));
+    }
+
+    private static boolean originallySilent(Bundle extras) {
+        return extras.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_PUSH, false)
+                || extras.getInt(EXTRA_REMINDER_STATUS, 15) == 0;
+    }
+
+    private synchronized boolean replacePendingOnline(Bundle extras) {
+        long now = SystemClock.elapsedRealtime();
+        if (!installed || !queue.hasPendingDelivery(now)) return false;
+        Bundle copy = new Bundle(extras);
+        if (!queue.replacePending(stagingKey(copy), copy, now, originallySilent(copy))) return false;
+        // The pending reconnect callback will see the replacement. During paced delivery,
+        // request one new snapshot on the single replay worker, after any in-flight native call.
+        if (pendingFlush == null) {
+            pendingFlush = worker.schedule(this::beginFlush, DELIVERY_SPACING_MS, TimeUnit.MILLISECONDS);
+        }
+        return true;
     }
 
     private void stageBundle(Bundle extras) {
@@ -547,18 +574,9 @@ final class HealthDisconnectNotificationBridge {
         try {
             Bundle copy = new Bundle(extras);
             copy.remove(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST);
-            String notyKey = copy.getString("data_extra_noty_key");
-            String altKey = copy.getString("notification_key");
-            String pkg = copy.getString("packagename");
-            if (pkg == null || pkg.isEmpty()) pkg = copy.getString("data_package_name");
-            String title = copy.getString("title");
-            String text = copy.getString("text");
-            String dedupKey = DisconnectNotificationQueue.dedupKey(notyKey, altKey, pkg, title, text);
-            boolean originallySilent = copy.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_PUSH, false)
-                    || copy.getInt(EXTRA_REMINDER_STATUS, 15) == 0;
             synchronized (this) {
                 if (!installed || !settings.isNotifyDisconnectStageEnabled()) return;
-                queue.stage(dedupKey, copy, SystemClock.elapsedRealtime(), originallySilent);
+                queue.stage(stagingKey(copy), copy, SystemClock.elapsedRealtime(), originallySilent(copy));
                 if (expiry == null) scheduleExpiryLocked();
             }
             ProbeLog.info("HEALTH_NOTIFY_DISCONNECT_STAGED source=HEALTH");
@@ -569,8 +587,18 @@ final class HealthDisconnectNotificationBridge {
         if (!installed || !settings.isNotifyDisconnectStageEnabled()) return;
         if (queue.isEmpty(SystemClock.elapsedRealtime())) return;
         cancelPendingFlushLocked();
-        pendingFlush = worker.schedule(
-                this::flushStagedLocked, RECONNECT_SETTLE_DELAY_MS, TimeUnit.MILLISECONDS);
+        pendingFlush = worker.schedule(this::beginFlush, RECONNECT_SETTLE_DELAY_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void beginFlush() {
+        synchronized (this) {
+            pendingFlush = null;
+            if (pendingStep != null) {
+                pendingStep.cancel(false);
+                pendingStep = null;
+            }
+        }
+        flushStagedLocked();
     }
 
     private synchronized void cancelPendingFlushLocked() {

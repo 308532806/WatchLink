@@ -44,6 +44,37 @@ public class DisconnectNotificationQueueTest {
         assertEquals(GONE, q.deliverIfCurrent(second, 260, () -> { throw new AssertionError(); }));
     }
 
+    @Test public void expiringAnInFlightReplayStillOrdersTheNewerOnlinePushAfterIt() {
+        var q = new DisconnectNotificationQueue<String>(100, 5);
+        q.stage("key", "old", 1_000, false);
+        var replay = q.snapshotForDelivery(1_099).get(0);
+        assertEquals(ACCEPTED, q.deliverIfCurrent(replay, 1_099, () -> {
+            assertTrue(q.hasPendingDelivery(1_101));
+            return q.replacePending("key", "new", 1_101, true);
+        }));
+        var next = q.snapshotForDelivery(1_102).get(0);
+        assertEquals("new", next.payload());
+        assertTrue(next.forceSilent());
+    }
+
+    @Test public void onlineUpdatesSupersedeQueuedAndInFlightReplays() {
+        var q = new DisconnectNotificationQueue<String>();
+        assertFalse(q.replacePending("key", "online only", 1_000, false));
+        q.stage("key", "offline", 1_000, false);
+        var old = q.snapshotForDelivery(1_100).get(0);
+        assertTrue(q.replacePending("key", "online", 1_200, false));
+        assertEquals(GONE, q.deliverIfCurrent(old, 1_300, () -> { throw new AssertionError(); }));
+        var online = q.snapshotForDelivery(1_300).get(0);
+        assertEquals("online", online.payload());
+        assertEquals(ACCEPTED, q.deliverIfCurrent(online, 1_400, () ->
+                q.replacePending("key", "newest", 1_400, true)));
+        var newest = q.snapshotForDelivery(1_500).get(0);
+        assertEquals("newest", newest.payload());
+        assertTrue(newest.forceSilent());
+        assertEquals(ACCEPTED, q.deliverIfCurrent(newest, 1_500, () -> true));
+        assertTrue(q.isEmpty(1_500));
+    }
+
     @Test public void interruptedBatchKeepsOnlyUnsentItemsWithOriginalTtl() {
         var q = new DisconnectNotificationQueue<String>();
         q.stage("a", "first", 1_000, false);

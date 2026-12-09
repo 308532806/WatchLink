@@ -40,6 +40,7 @@ public final class DisconnectNotificationQueue<T> {
     private final int maxStaged;
     private final LinkedHashMap<String, Entry<T>> entries = new LinkedHashMap<>();
     private long revision;
+    private String inFlightKey;
 
     public DisconnectNotificationQueue() {
         this(TTL_MS, MAX_STAGED);
@@ -111,6 +112,19 @@ public final class DisconnectNotificationQueue<T> {
             }
         }
         return entries.size();
+    }
+
+    public synchronized boolean hasPendingDelivery(long now) {
+        pruneExpiredLocked(now);
+        return inFlightKey != null || !entries.isEmpty();
+    }
+
+    /** Serializes an online replacement with any still-queued or in-flight replay of its key. */
+    public synchronized boolean replacePending(String key, T payload, long now, boolean originallySilent) {
+        pruneExpiredLocked(now);
+        if (key == null || payload == null || (!entries.containsKey(key) && !key.equals(inFlightKey))) return false;
+        stage(key, payload, now, originallySilent);
+        return true;
     }
 
     /**
@@ -214,13 +228,19 @@ public final class DisconnectNotificationQueue<T> {
             pruneExpiredLocked(nowElapsedMs);
             Entry<T> current = entries.get(item.dedupKey());
             if (current == null || current.revision() != item.revision()) return Submission.GONE;
+            inFlightKey = item.dedupKey();
         }
-        if (!submit.getAsBoolean()) return Submission.FAILED;
-        synchronized (this) {
-            Entry<T> current = entries.get(item.dedupKey());
-            if (current != null && current.revision() == item.revision()) entries.remove(item.dedupKey());
+        boolean accepted = false;
+        try {
+            accepted = submit.getAsBoolean();
+            return accepted ? Submission.ACCEPTED : Submission.FAILED;
+        } finally {
+            synchronized (this) {
+                inFlightKey = null;
+                Entry<T> current = entries.get(item.dedupKey());
+                if (accepted && current != null && current.revision() == item.revision()) entries.remove(item.dedupKey());
+            }
         }
-        return Submission.ACCEPTED;
     }
 
     /** Drops expired payloads and returns the delay until the next one must be released. */
