@@ -1207,7 +1207,7 @@ private fun LazyListScope.sleepPage(
     }
     val sleepStopVideoSummary = when {
         !state.canToggleSleepStopVideo -> "请先启用模块或打开运动健康"
-        else -> "检测到入睡时停止短视频与直播、返回桌面并自动息屏"
+        else -> "入睡时停止匹配的媒体播放。确认目标应用在前台时返回桌面并尝试息屏"
     }
 
     item("sleep-dnd-title") { SectionTitle("睡眠动作") }
@@ -2576,7 +2576,7 @@ private fun sleepDndDiagnosticsText(health: HealthHostControl.Reply?): String {
         "FALL_ASLEEP_DND_ON" -> "入睡已开启手机免打扰"
         "FALL_ASLEEP_SKIP_ALREADY_DND" -> "入睡时手机已免打扰（已跳过）"
         "FALL_ASLEEP_MEDIA_PAUSED" -> "入睡已暂停手机媒体播放"
-        "FALL_ASLEEP_VIDEO_STOPPED" -> "入睡已停止短视频 / 直播并息屏"
+        "FALL_ASLEEP_VIDEO_STOPPED" -> "入睡已处理目标视频或直播"
         "WAKE_UP_DND_OFF" -> "醒来已退出手机免打扰"
         "WAKE_UP_SKIP_ALREADY_OFF" -> "醒来时手机未开免打扰（已跳过）"
         "WAKE_UP_SKIP_NOT_OWNED" -> "醒来已跳过"

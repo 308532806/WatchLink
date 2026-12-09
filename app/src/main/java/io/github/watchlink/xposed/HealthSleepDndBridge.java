@@ -1,5 +1,6 @@
 package io.github.watchlink.xposed;
 
+import android.app.ActivityManager;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -7,7 +8,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -27,6 +27,7 @@ import io.github.watchlink.notify.SleepDndCoordinator;
 import io.github.watchlink.notify.SleepVideoStopPolicy;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
@@ -400,7 +401,7 @@ final class HealthSleepDndBridge {
                 settings.isSleepPauseMediaEnabled(), action, musicActive, inCall, nowElapsed, lastMediaPauseElapsedMs);
         switch (mediaDecision) {
             case PAUSE_MEDIA -> {
-                boolean paused = pauseMediaPlayback(am, false);
+                boolean paused = pauseMediaPlayback(am);
                 if (paused) {
                     lastMediaPauseElapsedMs = nowElapsed;
                     if (updateLastEvent) {
@@ -429,89 +430,73 @@ final class HealthSleepDndBridge {
             ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=SKIP_COOLDOWN");
             return;
         }
-        AudioManager am = null;
-        boolean musicActive = false;
-        boolean inCall = false;
-        try {
-            am = app.getSystemService(AudioManager.class);
-            if (am != null) {
-                int mode = am.getMode();
-                inCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION;
-                musicActive = am.isMusicActive();
-            }
-        } catch (RuntimeException ignored) {}
+        if (!mediaActionsAllowed()) {
+            ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=SKIP_IN_CALL");
+            return;
+        }
 
         Set<String> targets = SleepVideoStopPolicy.combinedTargetPackages(settings.sleepStopVideoCustomPkgs());
-        boolean matchedTargetSession = false;
-        boolean hasNonTargetActiveSession = false;
+        List<MediaController> playingTargets = new ArrayList<>();
         try {
             MediaSessionManager msm = app.getSystemService(MediaSessionManager.class);
             if (msm != null) {
                 ComponentName listener = new ComponentName(app.getPackageName(), HEALTH_NOTIFICATION_LISTENER);
-                List<MediaController> controllers = msm.getActiveSessions(listener);
-                if (controllers != null) {
-                    for (MediaController controller : controllers) {
-                        if (controller == null) continue;
-                        String pkg = controller.getPackageName();
-                        PlaybackState ps = controller.getPlaybackState();
-                        boolean active = ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
-                                || ps.getState() == PlaybackState.STATE_BUFFERING
-                                || ps.getState() == PlaybackState.STATE_CONNECTING);
-                        if (pkg != null && targets.contains(pkg)) {
-                            if (active || musicActive) {
-                                matchedTargetSession = true;
-                                try {
-                                    controller.getTransportControls().pause();
-                                    controller.getTransportControls().stop();
-                                } catch (RuntimeException ignored) {}
-                            }
-                        } else if (active) {
-                            hasNonTargetActiveSession = true;
-                        }
-                    }
+                for (MediaController controller : msm.getActiveSessions(listener)) {
+                    if (controller == null || !targets.contains(controller.getPackageName())) continue;
+                    PlaybackState ps = controller.getPlaybackState();
+                    if (ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
+                            || ps.getState() == PlaybackState.STATE_BUFFERING)) playingTargets.add(controller);
                 }
             }
-        } catch (RuntimeException ignored) { /* Proceed with screen/audio fallback. */ }
+        } catch (RuntimeException unavailable) { /* Foreground evidence can still permit exiting. */ }
 
-        boolean hasInstalledTarget = hasAnyInstalledPackage(targets);
-        boolean screenUnlocked = modeObserver.isScreenUnlocked();
-        SleepVideoStopPolicy.Decision decision = SleepVideoStopPolicy.evaluate(
-                true, action, inCall, matchedTargetSession, hasNonTargetActiveSession,
-                screenUnlocked, musicActive, hasInstalledTarget);
-        switch (decision) {
-            case STOP_MATCHED_SESSION, STOP_SCREEN_ON_VIDEO, STOP_ACTIVE_AUDIO_VIDEO -> {
-                boolean stoppedAudio = pauseMediaPlayback(am, true);
-                boolean returnedHome = returnToHomeScreen();
-                if (returnedHome || stoppedAudio || matchedTargetSession) {
-                    worker.schedule(this::triggerScreenOffViaTimeout, 400L, TimeUnit.MILLISECONDS);
-                }
-                if (stoppedAudio || returnedHome || matchedTargetSession) {
-                    lastVideoStopElapsedMs = nowElapsed;
-                    if (updateLastEvent) {
-                        lastEvent = "FALL_ASLEEP_VIDEO_STOPPED";
-                        lastAt = nowWall;
-                    }
-                    ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=" + decision.name());
-                } else {
-                    ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=FAILED");
-                }
+        boolean targetInForeground = modeObserver.isScreenUnlocked() && visibleTarget(targets);
+        SleepVideoStopPolicy.Decision decision = SleepVideoStopPolicy.evaluate(true, action, false,
+                !playingTargets.isEmpty(), targetInForeground);
+        if (decision == SleepVideoStopPolicy.Decision.SKIP_NO_TARGET || !mediaActionsAllowed()) return;
+        boolean stopped = false;
+        for (MediaController controller : playingTargets) {
+            try {
+                controller.getTransportControls().pause();
+                controller.getTransportControls().stop();
+                stopped = true;
+            } catch (RuntimeException unavailable) { /* The session may have ended. */ }
+        }
+        boolean returnedHome = targetInForeground && visibleTarget(targets) && returnToHomeScreen();
+        if (returnedHome) worker.schedule(this::triggerScreenOffViaTimeout, 400L, TimeUnit.MILLISECONDS);
+        if (returnedHome || stopped) {
+            lastVideoStopElapsedMs = nowElapsed;
+            if (updateLastEvent) {
+                lastEvent = "FALL_ASLEEP_VIDEO_STOPPED";
+                lastAt = nowWall;
             }
-            case SKIP_IN_CALL -> ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=SKIP_IN_CALL");
-            case SKIP_NO_TARGET -> ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=SKIP_NO_TARGET");
-            case DISABLED, IGNORE_ACTION -> {}
+            ProbeLog.info("HEALTH_SLEEP_VIDEO_STOPPED source=HEALTH video_result=" + decision.name());
         }
     }
 
-    private boolean hasAnyInstalledPackage(Set<String> packages) {
-        PackageManager pm = app.getPackageManager();
-        if (pm == null) return false;
-        for (String pkg : packages) {
-            try {
-                pm.getPackageInfo(pkg, 0);
-                return true;
-            } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {}
+    private boolean mediaActionsAllowed() {
+        try {
+            AudioManager am = app.getSystemService(AudioManager.class);
+            return am != null && am.getMode() == AudioManager.MODE_NORMAL;
+        } catch (RuntimeException unavailable) {
+            return false;
         }
-        return false;
+    }
+
+    /** Android can restrict the tasks visible to Health. Missing foreground evidence skips HOME. */
+    @SuppressWarnings("deprecation")
+    private boolean visibleTarget(Set<String> targets) {
+        try {
+            ActivityManager am = app.getSystemService(ActivityManager.class);
+            if (am == null) return false;
+            // Reject split screen and PiP when more than one task is visible.
+            List<ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(2);
+            if (tasks.isEmpty() || (tasks.size() > 1 && tasks.get(1).isVisible())) return false;
+            ActivityManager.RunningTaskInfo top = tasks.get(0);
+            return top.isVisible() && top.topActivity != null && targets.contains(top.topActivity.getPackageName());
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private boolean returnToHomeScreen() {
@@ -597,17 +582,11 @@ final class HealthSleepDndBridge {
         }
     }
 
-    private boolean pauseMediaPlayback(AudioManager am, boolean includeStopKey) {
+    private boolean pauseMediaPlayback(AudioManager am) {
         if (am == null) return false;
         boolean dispatched = false;
         try {
             long eventTime = SystemClock.uptimeMillis();
-            if (includeStopKey) {
-                am.dispatchMediaKeyEvent(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN,
-                        KeyEvent.KEYCODE_MEDIA_STOP, 0));
-                am.dispatchMediaKeyEvent(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP,
-                        KeyEvent.KEYCODE_MEDIA_STOP, 0));
-            }
             am.dispatchMediaKeyEvent(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN,
                     KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
             am.dispatchMediaKeyEvent(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP,

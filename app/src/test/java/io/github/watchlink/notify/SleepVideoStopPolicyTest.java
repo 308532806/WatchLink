@@ -29,30 +29,19 @@ public class SleepVideoStopPolicyTest {
         assertTrue(all.contains("com.example.short"));
     }
 
-    @Test public void evaluatesFallAsleepVideoStopWithoutInterruptingCallsOrUnrelatedMusic() {
+    @Test public void requiresTargetEvidenceAndProtectsCalls() {
+        int asleep = SleepDndCoordinator.ACTION_FALL_ASLEEP;
         assertEquals(SleepVideoStopPolicy.Decision.DISABLED,
-                SleepVideoStopPolicy.evaluate(false, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        false, true, false, true, true, true));
+                SleepVideoStopPolicy.evaluate(false, asleep, false, true, true));
         assertEquals(SleepVideoStopPolicy.Decision.IGNORE_ACTION,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_WAKE_UP,
-                        false, true, false, true, true, true));
+                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_WAKE_UP, false, true, true));
         assertEquals(SleepVideoStopPolicy.Decision.SKIP_IN_CALL,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        true, true, false, true, true, true));
+                SleepVideoStopPolicy.evaluate(true, asleep, true, true, true));
+        assertEquals(SleepVideoStopPolicy.Decision.SKIP_NO_TARGET,
+                SleepVideoStopPolicy.evaluate(true, asleep, false, false, false));
         assertEquals(SleepVideoStopPolicy.Decision.STOP_MATCHED_SESSION,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        false, true, true, false, true, true));
-        assertEquals(SleepVideoStopPolicy.Decision.SKIP_NO_TARGET,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        false, false, true, true, true, true));
-        assertEquals(SleepVideoStopPolicy.Decision.STOP_SCREEN_ON_VIDEO,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        false, false, false, true, false, true));
-        assertEquals(SleepVideoStopPolicy.Decision.STOP_ACTIVE_AUDIO_VIDEO,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        false, false, false, false, true, true));
-        assertEquals(SleepVideoStopPolicy.Decision.SKIP_NO_TARGET,
-                SleepVideoStopPolicy.evaluate(true, SleepDndCoordinator.ACTION_FALL_ASLEEP,
-                        false, false, false, false, false, true));
+                SleepVideoStopPolicy.evaluate(true, asleep, false, true, false));
+        assertEquals(SleepVideoStopPolicy.Decision.STOP_FOREGROUND_TARGET,
+                SleepVideoStopPolicy.evaluate(true, asleep, false, false, true));
     }
 }

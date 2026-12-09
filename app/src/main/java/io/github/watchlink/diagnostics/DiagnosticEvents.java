@@ -101,7 +101,7 @@ final class DiagnosticEvents {
             + "silent_reason=DND silent_reason=FOCUS silent_reason=GAME silent_reason=PHONE_SILENT silent_reason=DISCONNECT_STAGED silent_reason=BURST_THROTTLE "
             + "battery_event=PHONE_FULL_100 battery_event=PHONE_FULL_LIMIT battery_event=PHONE_LOW battery_event=WATCH_FULL battery_event=WATCH_CHARGE battery_event=WATCH_LOW "
             + "media_result=PAUSED media_result=SKIP_IN_CALL media_result=SKIP_NOT_PLAYING media_result=SKIP_COOLDOWN media_result=FAILED "
-            + "video_result=STOP_MATCHED_SESSION video_result=STOP_SCREEN_ON_VIDEO video_result=STOP_ACTIVE_AUDIO_VIDEO video_result=SKIP_IN_CALL video_result=SKIP_NO_TARGET video_result=SKIP_COOLDOWN video_result=FAILED "
+            + "video_result=STOP_MATCHED_SESSION video_result=STOP_FOREGROUND_TARGET video_result=STOP_SCREEN_ON_VIDEO video_result=STOP_ACTIVE_AUDIO_VIDEO video_result=SKIP_IN_CALL video_result=SKIP_NO_TARGET video_result=SKIP_COOLDOWN video_result=FAILED "
             + "dnd_result=ENABLE_DND dnd_result=DISABLE_DND dnd_result=SKIP_ALREADY_DND dnd_result=SKIP_ALREADY_OWNED "
             + "dnd_result=SKIP_NOT_OWNED dnd_result=SKIP_EXPIRED dnd_result=SKIP_ALREADY_OFF "
             + "dnd_result=NO_POLICY_ACCESS dnd_result=DAEMON_FALLBACK dnd_result=FAILED "

@@ -54,8 +54,7 @@ public final class SleepVideoStopPolicy {
         SKIP_IN_CALL,
         SKIP_NO_TARGET,
         STOP_MATCHED_SESSION,
-        STOP_SCREEN_ON_VIDEO,
-        STOP_ACTIVE_AUDIO_VIDEO
+        STOP_FOREGROUND_TARGET
     }
 
     public static boolean isValidPackageName(String raw) {
@@ -124,18 +123,12 @@ public final class SleepVideoStopPolicy {
             int sleepAction,
             boolean inCall,
             boolean matchedTargetMediaSession,
-            boolean hasNonTargetActiveSession,
-            boolean screenUnlocked,
-            boolean musicActive,
-            boolean hasInstalledTarget) {
+            boolean targetInForeground) {
         if (!enabled) return Decision.DISABLED;
         if (sleepAction != SleepDndCoordinator.ACTION_FALL_ASLEEP) return Decision.IGNORE_ACTION;
         if (inCall) return Decision.SKIP_IN_CALL;
-        if (matchedTargetMediaSession) return Decision.STOP_MATCHED_SESSION;
-        if (!hasInstalledTarget || hasNonTargetActiveSession) return Decision.SKIP_NO_TARGET;
-        if (screenUnlocked) return Decision.STOP_SCREEN_ON_VIDEO;
-        if (musicActive) return Decision.STOP_ACTIVE_AUDIO_VIDEO;
-        return Decision.SKIP_NO_TARGET;
+        if (targetInForeground) return Decision.STOP_FOREGROUND_TARGET;
+        return matchedTargetMediaSession ? Decision.STOP_MATCHED_SESSION : Decision.SKIP_NO_TARGET;
     }
 
     public static Map<String, String> defaultPresetMap() {
