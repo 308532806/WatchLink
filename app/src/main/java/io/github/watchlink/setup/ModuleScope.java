@@ -341,7 +341,7 @@ public final class ModuleScope {
     private static TargetRuntime umsRuntime = TargetRuntime.UNSUPPORTED;
     private static TargetRuntime myDevicesRuntime = TargetRuntime.UNSUPPORTED;
     private static TargetRuntime daemonRuntime = TargetRuntime.UNSUPPORTED;
-    private static final List<HookedTarget> runningTargets = new ArrayList<>();
+    private static final Map<RunningProcess, HookedTarget> runningTargets = new LinkedHashMap<>();
     private static final Set<String> awaiting = new HashSet<>();
     private static List<String> awaitingRequested = List.of();
     private static long requestId;
@@ -766,11 +766,11 @@ public final class ModuleScope {
             return;
         }
         Map<String, HookedTarget> candidates = new LinkedHashMap<>();
-        for (HookedTarget target : runningTargets) {
-            HookedTarget.State state = target.getState();
-            boolean stale = state == HookedTarget.State.STALE || state == HookedTarget.State.FAILED;
-            if (!onlyStale || stale) candidates.put(target.getProcessName() + " (PID " + target.getPid() + ")", target);
-        }
+        runningTargets.forEach((process, target) -> {
+            if (!onlyStale || process.runtime().isStale()) {
+                candidates.put(process.name() + " (PID " + process.pid() + ")", target);
+            }
+        });
         if (candidates.isEmpty()) {
             postReloadResult(callback, new HotReloadResult("NO_TARGETS", Collections.emptyMap()));
             return;
@@ -1024,24 +1024,24 @@ public final class ModuleScope {
                 if (targets != null) {
                     for (HookedTarget target : targets) {
                         if (target == null || !TargetProfile.hostsModule(target.getProcessName())) continue;
-                        runningTargets.add(target);
                         String proc = target.getProcessName();
                         String state = target.getState() == null ? null : target.getState().name();
+                        TargetRuntime runtime = classifyState(state, target.getLoadedVersionCode());
+                        runningTargets.put(new RunningProcess(proc, target.getPid(), runtime), target);
                         if (TargetProfile.CLOCK.isReminderProcess(proc)) {
-                            clockRuntime = classifyState(state, target.getLoadedVersionCode());
+                            clockRuntime = runtime;
                         } else if (TargetProfile.HEALTH.isReminderProcess(proc)) {
-                            healthRuntime = classifyState(state, target.getLoadedVersionCode());
-
+                            healthRuntime = runtime;
                         } else if (TargetProfile.HEALTH.isHealthDaemonProcess(proc)) {
-                            daemonRuntime = classifyState(state, target.getLoadedVersionCode());
+                            daemonRuntime = runtime;
                         } else if (TargetProfile.CALENDAR.isReminderProcess(proc)) {
-                            calendarRuntime = classifyState(state, target.getLoadedVersionCode());
+                            calendarRuntime = runtime;
                         } else if (TargetProfile.WIRELESS_SETTINGS.isReminderProcess(proc)) {
-                            wirelessRuntime = classifyState(state, target.getLoadedVersionCode());
+                            wirelessRuntime = runtime;
                         } else if (TargetProfile.UMS.isReminderProcess(proc)) {
-                            umsRuntime = classifyState(state, target.getLoadedVersionCode());
+                            umsRuntime = runtime;
                         } else if (TargetProfile.MY_DEVICES.isReminderProcess(proc)) {
-                            myDevicesRuntime = classifyState(state, target.getLoadedVersionCode());
+                            myDevicesRuntime = runtime;
                         }
                     }
                 }
@@ -1117,11 +1117,6 @@ public final class ModuleScope {
     }
 
     private static void publish() {
-        List<RunningProcess> processes = new ArrayList<>(runningTargets.size());
-        for (HookedTarget target : runningTargets) {
-            String state = target.getState() == null ? null : target.getState().name();
-            processes.add(new RunningProcess(target.getProcessName(), target.getPid(), classifyState(state, target.getLoadedVersionCode())));
-        }
         snapshot = new View(
                 grants != null,
                 frameworkName,
@@ -1139,7 +1134,7 @@ public final class ModuleScope {
                 remotePrefsSupported,
                 grants != null && grants.contains(TargetProfile.MY_DEVICES.packageName),
                 myDevicesActive, myDevicesRuntime, remoteSettings,
-                grants != null && grants.contains(io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH), Collections.unmodifiableList(processes));
+                grants != null && grants.contains(io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH), Collections.unmodifiableList(new ArrayList<>(runningTargets.keySet())));
     }
 
     private ModuleScope() {}
