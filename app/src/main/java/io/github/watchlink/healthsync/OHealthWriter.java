@@ -70,7 +70,11 @@ public final class OHealthWriter {
         isolated("活动",()->{activityMinutes(records,batch.from(),batch.until());writeKind(records,SyncRecord.ACTIVITY);verifyActivity(records,batch.from(),batch.until());});
         for(int kind:new int[]{SyncRecord.HEART,SyncRecord.OXYGEN,SyncRecord.STRESS})isolated(kind==SyncRecord.HEART?"心率":kind==SyncRecord.OXYGEN?"血氧":"压力",()->{if(kind==SyncRecord.HEART&&records.stream().anyMatch(r->r.kind()==SyncRecord.HEART))retireLegacyRestingHeartRate(batch.from(),batch.until());writeKind(records,kind);});
         isolated("睡眠",()->{nights.addAll(SleepTimeline.normalize(records));if(!nights.isEmpty())sleep(nights,batch.from(),batch.until());sleepVitals(records,nights);});
-        isolated("HRV",()->{hrv(records);hrvDays(records,nights);});
+        isolated("HRV",()->{
+            var imported = HrvImport.write(records, this::hrvOwnedByOtherDevice, this::writeHrvSamples);
+            skipped += imported.skipped();
+            hrvDays(imported.summaryRecords(), nights);
+        });
         for(var r:records)if(r.kind()==SyncRecord.WRIST||r.kind()==SyncRecord.WRIST_NIGHT)isolated("腕温",()->{if(r.kind()==SyncRecord.WRIST)wrist(r);else wristNight(r);});
         if(records.stream().anyMatch(r->r.kind()==SyncRecord.BODY_TEMPERATURE))isolated("体温（本地）",()->{
             try(var store=new BodyTemperatureStore(app)) {for(var r:records)if(r.kind()==SyncRecord.BODY_TEMPERATURE){guard();if(store.put(account,device,r))inserted++;else unchanged++;}}
@@ -367,21 +371,26 @@ public final class OHealthWriter {
             return true;
         }
     }
-    private void hrv(List<SyncRecord> records) throws Exception {
-        List<Object> pending=new ArrayList<>(); List<SyncRecord> expected=new ArrayList<>();
-        for(var r:records) if(r.kind()==SyncRecord.HRV) {
+    private boolean hrvOwnedByOtherDevice(long timestamp) throws Exception {
+        guard();
+        try (Cursor c = db.query("SELECT 1 FROM DBPhysicalMentalStatus WHERE ssoid=? AND data_client<>? AND start_timestamp=? AND display=1 LIMIT 1",
+                account, device, Long.toString(timestamp))) {
+            return c.moveToFirst();
+        }
+    }
+
+    private void writeHrvSamples(List<SyncRecord> samples) throws Exception {
+        List<Object> pending = new ArrayList<>();
+        List<SyncRecord> expected = new ArrayList<>();
+        for (var r : samples) {
             guard();
-            try(Cursor c=db.query("SELECT 1 FROM DBPhysicalMentalStatus WHERE ssoid=? AND data_client<>? AND start_timestamp=? AND display=1 LIMIT 1",account,device,Long.toString(r.start()))) {
-                if(c.moveToFirst())throw new IllegalStateException("HRV_TIMESTAMP_OWNED_BY_OTHER_DEVICE");
-            }
-            if(hrvMatches(r)) { unchanged++; continue; }
+            if (hrvMatches(r)) { unchanged++; continue; }
             Object row=fresh("physicalMental.PhysicalMentalStatus");
             set(row,"setSsoid",account); set(row,"setDataClient",device); set(row,"setDataCreatedTimestamp",r.start());
             set(row,"setValue",(int)r.value()); set(row,"setType",0); set(row,"setDisplay",1);
             pending.add(row); expected.add(r);
-            if(pending.size()==256) { flushHrv(pending,expected); pending.clear(); expected.clear(); }
         }
-        if(!pending.isEmpty())flushHrv(pending,expected);
+        if (!pending.isEmpty()) flushHrv(pending, expected);
     }
     private void hrvDays(List<SyncRecord> records,List<SleepTimeline.Night> nights)throws Exception {
         Map<Integer,long[]> expected=new TreeMap<>();

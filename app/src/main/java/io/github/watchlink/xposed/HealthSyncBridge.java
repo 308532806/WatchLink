@@ -165,7 +165,7 @@ final class HealthSyncBridge implements AutoCloseable {
         if(single){plan=new java.util.ArrayList<>(plan);java.util.Collections.reverse(plan);}
         var queue=new java.util.ArrayDeque<io.github.watchlink.healthsync.SyncWindowPlan.Window>();int windows=0;
         try(HealthSyncSession session=HealthSyncSession.open(app)){
-        String prefix="history-score-v2:"+BuildConfig.VERSION_CODE+":"+account+":"+session.history().source()+":";
+        String prefix="history-hrv-v3:"+BuildConfig.VERSION_CODE+":"+account+":"+session.history().source()+":";
         if(!historyOnly)queue.addAll(plan);
         if(!single)queue.addAll(session.history().pending(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault(),
                 w->historyDone(prefs,prefix,w,System.currentTimeMillis())));
