@@ -36,8 +36,8 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
     private static final long CALENDAR_ALERT_WINDOW_MS = 75_000L;
 
     interface ActionExecutor {
-        boolean hasLiveAlert();
-        void watchAction(String run, String action);
+        boolean isLive(CalendarActionTarget target);
+        void watchAction(CalendarActionTarget target, String run, int id, String action, long at, long elapsed);
     }
 
     private final Context app;
@@ -52,6 +52,7 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
     private volatile Active active;
 
     private static final class Active {
+        final CalendarActionTarget target;
         final String key;
         final String title;
         final String run = UUID.randomUUID().toString();
@@ -60,7 +61,8 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
         boolean openSent, acked, serviceReceived, outbound, closeOutbound;
         volatile boolean answered;
 
-        Active(String key, String title, int id, long at, long elapsed, int minutes) {
+        Active(CalendarActionTarget target, String key, String title, int id, long at, long elapsed, int minutes) {
+            this.target = target;
             this.key = key;
             this.title = title;
             this.id = id;
@@ -185,30 +187,30 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
                 ledger.getString("close", ""));
     }
 
-    void onRingStart(String key, String rawTitle, long at, long elapsed) {
+    void onRingStart(CalendarActionTarget target, String key, String rawTitle, long at, long elapsed) {
         enqueue(() -> {
             if (!settings.isCalendarEnabled()) return;
             if (!DailyAlarmWire.inWindow(at, elapsed, PhoneRingWire.MAX_AGE)) return;
             if (Arrays.asList(ledger.getString("rings", "").split(",")).contains(key)) return;
             Active current = active;
             if (current != null) finish(current, true);
-            begin(key, rawTitle, at, elapsed);
+            begin(target, key, rawTitle, at, elapsed);
         });
     }
 
-    void onRingEnd() {
+    void onRingEnd(CalendarActionTarget target) {
         enqueue(() -> {
             Active current = active;
-            if (current != null) finish(current, true);
+            if (current != null && current.target == target) finish(current, true);
         });
     }
 
-    private void begin(String key, String rawTitle, long at, long elapsed) {
+    private void begin(CalendarActionTarget target, String key, String rawTitle, long at, long elapsed) {
         int id = nextNotice(ledger.getInt("lastId", MIN_NOTICE - 1));
         if (id == 0) id = MIN_NOTICE;
         String title = DailyReminderTitle.forWatch(rawTitle);
         Active next = new Active(
-                key,
+                target, key,
                 title == null ? HuaweiReminderService.CALENDAR_TITLE : title,
                 id, at, elapsed, HuaweiReminderService.SNOOZE_MINUTES);
         String keys = key + "," + ledger.getString("rings", "");
@@ -281,7 +283,7 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
 
     private boolean valid(Active session) {
         return DailyAlarmWire.inWindow(session.at, session.elapsed, PhoneRingWire.MAX_AGE)
-                && settings.isCalendarEnabled() && executor.hasLiveAlert();
+                && settings.isCalendarEnabled() && executor.isLive(session.target);
     }
 
     private void delivery(String kind) {
@@ -332,12 +334,12 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
             }
             case "DISMISS", "SNOOZE" -> {
                 if ((!current.outbound && !current.serviceReceived && !current.acked)
-                        || current.answered || !settings.isCalendarEnabled() || !executor.hasLiveAlert()) return;
+                        || current.answered || !settings.isCalendarEnabled() || !executor.isLive(current.target)) return;
                 current.answered = true;
                 SharedPreferences.Editor edit = ledger.edit().putString("action", kind);
                 if (actionSource != null && !actionSource.isEmpty()) edit.putString("actionSource", actionSource);
                 edit.apply();
-                executor.watchAction(current.run, kind);
+                executor.watchAction(current.target, current.run, current.id, kind, at, elapsed);
             }
             case "CLOSE_OUTBOUND" -> {
                 current.closeOutbound = true;
@@ -351,6 +353,13 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
             }
             default -> {}
         }
+    }
+
+    boolean allowsAction(CalendarActionTarget target, String run, int id, long at, long elapsed) {
+        Active current = active;
+        return current != null && current.answered && current.target == target && current.id == id
+                && current.run.equals(run) && settings.isCalendarEnabled()
+                && ClockDailyAlarms.freshStatus(at, elapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime(), current.elapsed);
     }
 
     void actionResult(String run, String action, String status) {

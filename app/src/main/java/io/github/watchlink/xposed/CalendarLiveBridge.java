@@ -2,7 +2,6 @@ package io.github.watchlink.xposed;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,7 +23,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @RequiresApi(34)
 final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
-    private static final String LOCK_SCREEN_FINISH_ACTION = "action_finish_alert_lock_screen";
     private static final String NOTIFICATION_INFO_INTERFACE = "com.android.calendar.alerts.INotificationInfo";
     private static final String TASK_NOTIFICATION_INFO_CLASS = "com.android.calendar.alerts.TaskNotificationInfo";
     private static final String TODO_FALLBACK_TITLE = "待办提醒";
@@ -61,9 +59,9 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
     private Method fluidStopRingtone;
 
     private volatile CalendarDailyAlarms daily;
-    private volatile boolean alertActive;
+    private volatile CalendarActionTarget liveTarget;
     private volatile WeakReference<Activity> activeLockScreen = new WeakReference<>(null);
-    private volatile WeakReference<Object> activeListener = new WeakReference<>(null);
+    private volatile CalendarActionTarget pendingTarget;
     private volatile String pendingRun;
     private volatile String pendingAction;
 
@@ -214,24 +212,33 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
             Object rawId = targetIdGetter.invoke(bean);
             if (rawId instanceof Long l) targetId = l;
         } catch (Exception ignored) {}
-        boolean isTodo = isTaskNotificationListener(listenerObj);
+        Object info = notificationInfo(listenerObj);
+        boolean isTodo = info != null && TASK_NOTIFICATION_INFO_CLASS.equals(info.getClass().getName());
         if (isTodo && (title == null || title.trim().isEmpty())) {
             title = TODO_FALLBACK_TITLE;
         }
-        activeListener = new WeakReference<>(listenerObj);
-        alertActive = true;
+        CalendarActionTarget old = liveTarget;
+        if (old != null && old.sameArguments(bean, listenerObj)) return;
+        CalendarActionTarget.Occurrence occurrence = null;
+        try { occurrence = CalendarActionTarget.Occurrence.read(info); }
+        catch (ReflectiveOperationException | RuntimeException ignored) { /* Other native surfaces remain usable. */ }
+        if (occurrence != null && occurrence.id() != targetId) occurrence = null;
+        CalendarActionTarget target = new CalendarActionTarget(bean, listenerObj, occurrence);
+        liveTarget = target;
         String kind = isTodo ? "TODO" : "EVENT";
         String key = kind + ":" + targetId + "@" + (wall / 5_000L);
         ProbeLog.info("CALENDAR_FORCE_SHOW kind=" + kind);
         CalendarDailyAlarms d = daily;
-        if (d != null) d.onRingStart(key, title, wall, elapsed);
+        if (d != null) d.onRingStart(target, key, title, wall, elapsed);
     }
 
     private void stopped() {
-        alertActive = false;
+        CalendarActionTarget ended = liveTarget;
+        liveTarget = null;
         String run = pendingRun;
         String action = pendingAction;
-        if (run != null && action != null) {
+        if (pendingTarget == ended && run != null && action != null) {
+            pendingTarget = null;
             pendingRun = null;
             pendingAction = null;
             ProbeLog.info("CALENDAR_ACTION_TERMINAL operation=" + action + " result=VERIFIED");
@@ -239,7 +246,7 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
             if (d != null) d.actionResult(run, action, "VERIFIED");
         }
         CalendarDailyAlarms d = daily;
-        if (d != null) d.onRingEnd();
+        if (d != null) d.onRingEnd(ended);
     }
 
     boolean hasActiveRing() {
@@ -248,16 +255,12 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
     }
 
     @Override
-    public boolean hasLiveAlert() {
-        if (alertActive) return true;
-        Activity lock = activeLockScreen.get();
-        if (lock != null && !lock.isFinishing() && !lock.isDestroyed()) return true;
-        if (isTopWindowShowing()) return true;
-        return !activeFluidCards().isEmpty();
+    public boolean isLive(CalendarActionTarget target) {
+        return target != null && liveTarget == target;
     }
 
     @Override
-    public void watchAction(String run, String action) {
+    public void watchAction(CalendarActionTarget target, String run, int id, String action, long at, long elapsed) {
         if (closed.get() || !actionsResolved()) {
             reportAction(run, action, "REJECTED");
             return;
@@ -268,15 +271,18 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
             return;
         }
         main.post(() -> {
-            if (closed.get()) {
+            CalendarDailyAlarms alarms = daily;
+            if (closed.get() || !isLive(target) || alarms == null || !alarms.allowsAction(target, run, id, at, elapsed)) {
                 reportAction(run, action, "REJECTED");
                 return;
             }
+            pendingTarget = target;
             pendingRun = run;
             pendingAction = action;
-            String uiMode = dispatchOnMain(snooze);
+            String uiMode = dispatchOnMain(target, snooze);
             if (uiMode == null) {
                 if (run.equals(pendingRun)) {
+                    pendingTarget = null;
                     pendingRun = null;
                     pendingAction = null;
                 }
@@ -290,6 +296,7 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
                 reportAction(run, action, "APPLIED");
                 main.postDelayed(() -> {
                     if (run.equals(pendingRun)) {
+                        pendingTarget = null;
                         pendingRun = null;
                         pendingAction = null;
                         ProbeLog.info("CALENDAR_ACTION_TERMINAL operation=" + action + " result=UNCERTAIN");
@@ -300,89 +307,73 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
         });
     }
 
-    private String dispatchOnMain(boolean snooze) {
-        // 1. LockScreen activity (full-screen strong reminder)
-        Activity lock = activeLockScreen.get();
-        if (lock != null && !lock.isFinishing() && !lock.isDestroyed()) {
-            try {
-                (snooze ? lockScreenSnoozeMethod : lockScreenDismissMethod).invoke(lock);
-                return "LOCK_SCREEN";
-            } catch (Exception | LinkageError failed) {
-                ProbeLog.failure("CALENDAR_HOST_CONTROL_FAILED", failed);
-            }
-        }
-
-        // 2. Unlocked floating top window (Lm9/o or Lm9/s)
+    private String dispatchOnMain(CalendarActionTarget target, boolean snooze) {
         try {
-            Object topWin = topWindowInstanceField.get(null);
-            boolean showing = topWindowShowingField.getBoolean(null);
-            if (topWin != null && showing) {
-                (snooze ? topWindowSnoozeMethod : topWindowDismissMethod).invoke(topWin);
-                return "TOP_WINDOW";
-            }
-        } catch (Exception | LinkageError failed) {
-            ProbeLog.failure("CALENDAR_HOST_CONTROL_FAILED", failed);
-        }
-
-        // 3. Unlocked Fluid Cloud card (ForceReminderCard)
-        List<?> fluidCards = activeFluidCards();
-        if (!fluidCards.isEmpty()) {
-            boolean handled = false;
-            for (Object card : fluidCards) {
-                if (card == null) continue;
-                try {
-                    if (snooze) {
-                        Method later = card.getClass().getMethod("laterReminder");
-                        later.invoke(card);
-                    }
-                    Method close = card.getClass().getMethod("closeFluidCard");
-                    close.invoke(card);
-                    handled = true;
-                } catch (Exception | LinkageError failed) {
-                    ProbeLog.failure("CALENDAR_HOST_CONTROL_FAILED", failed);
+            List<?> cards = activeFluidCards();
+            Object card = target.matchingCard(cards, this::cardOccurrence);
+            if (card != null && isLive(target)) {
+                if (snooze) {
+                    card.getClass().getMethod("laterReminder").invoke(card);
+                    if (!isLive(target) || target.matchingCard(activeFluidCards(), this::cardOccurrence) != card)
+                        return "FLUID_CARD";
                 }
-            }
-            if (handled) {
-                stopFluidRingtoneQuietly();
+                card.getClass().getMethod("closeFluidCard").invoke(card);
+                List<?> remaining = activeFluidCards();
+                if (isLive(target) && remaining != null
+                        && remaining.stream().allMatch(other -> other == card)) stopFluidRingtoneQuietly();
                 return "FLUID_CARD";
             }
-        }
-
-        // 4. Direct listener fallback (covers foldable secondary display or in-flight Activity launch)
-        Object listener = activeListener.get();
-        if (listener != null && alertActive) {
-            try {
-                (snooze ? listenerSnoozeMethod : listenerDismissMethod).invoke(listener);
-                stopRingNoArgMethod.invoke(null);
-                if (!snooze) {
-                    try {
-                        app.sendBroadcast(new Intent(LOCK_SCREEN_FINISH_ACTION).setPackage(app.getPackageName()));
-                    } catch (RuntimeException ignored) {}
-                }
-                return "LISTENER";
-            } catch (Exception | LinkageError failed) {
-                ProbeLog.failure("CALENDAR_HOST_CONTROL_FAILED", failed);
+            // Never use the global ringtone or an unrelated visible card as a fallback.
+            if (cards != null && !cards.isEmpty()) return null;
+            Activity lock = activeLockScreen.get();
+            boolean lockShowing = lock != null && !lock.isFinishing() && !lock.isDestroyed();
+            Class<?> listenerType = listenerDismissMethod.getDeclaringClass();
+            Class<?> beanType = titleGetter.getDeclaringClass();
+            if (lockShowing && target.ownsUi(lock, listenerType, beanType, true) && isLive(target)) {
+                (snooze ? lockScreenSnoozeMethod : lockScreenDismissMethod).invoke(lock);
+                return "LOCK_SCREEN";
             }
+            Object top = topWindowInstanceField.get(null);
+            boolean topShowing = top != null && topWindowShowingField.getBoolean(null);
+            if (topShowing && target.ownsUi(top, listenerType, beanType, false) && isLive(target)) {
+                (snooze ? topWindowSnoozeMethod : topWindowDismissMethod).invoke(top);
+                return "TOP_WINDOW";
+            }
+            if (lockShowing || topShowing || !isLive(target)) return null;
+            Object listener = target.listener();
+            if (listener != null) {
+                (snooze ? listenerSnoozeMethod : listenerDismissMethod).invoke(listener);
+                if (cards != null && isLive(target)) stopRingNoArgMethod.invoke(null);
+                return "LISTENER";
+            }
+        } catch (Exception | LinkageError failed) {
+            // A native method can have applied a mutation before throwing. Never try a second target.
+            ProbeLog.failure("CALENDAR_HOST_CONTROL_FAILED", failed);
         }
         return null;
     }
 
-    private boolean isTopWindowShowing() {
-        if (topWindowInstanceField == null || topWindowShowingField == null) return false;
-        try {
-            return topWindowInstanceField.get(null) != null && topWindowShowingField.getBoolean(null);
-        } catch (Exception | LinkageError ignored) {
-            return false;
-        }
+    private CalendarActionTarget.Occurrence cardOccurrence(Object card) throws ReflectiveOperationException {
+        // Same model lookup as ForceReminderCard.laterReminder() on ColorOS Calendar 17.6.30.
+        if (card == null || fluidManagerInstance == null) return null;
+        Object seed = card.getClass().getMethod("getNowCard").invoke(card);
+        if (seed == null) return null;
+        String id = (String) seed.getClass().getMethod("getServiceInstanceId").invoke(seed);
+        if (id == null || id.isEmpty()) return null;
+        Object model = fluidManagerInstance.getClass().getMethod("getFluidSeedingModel", String.class)
+                .invoke(fluidManagerInstance, id);
+        if (model == null) return null;
+        Object info = model.getClass().getMethod("toNotificationInfo").invoke(model);
+        return CalendarActionTarget.Occurrence.read(info);
     }
 
     private List<?> activeFluidCards() {
-        if (fluidManagerInstance == null || fluidGetForceCards == null) return List.of();
+        if (fluidManagerInstance == null || fluidGetForceCards == null) return null;
         try {
             Object raw = fluidGetForceCards.invoke(fluidManagerInstance);
-            return raw instanceof List<?> list ? list : List.of();
+            return raw instanceof List<?> list ? new java.util.ArrayList<>(list) : null;
         } catch (Exception | LinkageError ignored) {
-            return List.of();
+            return null;
         }
     }
 
@@ -408,8 +399,8 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
      * to distinguish ColorOS Calendar To-Do strong reminders (TaskNotificationInfo) from events so
      * their independent database IDs can never collide in ring deduplication.
      */
-    static boolean isTaskNotificationListener(Object listenerObj) {
-        if (listenerObj == null) return false;
+    private static Object notificationInfo(Object listenerObj) {
+        if (listenerObj == null) return null;
         try {
             for (Field field : listenerObj.getClass().getDeclaredFields()) {
                 Class<?> fieldType = field.getType();
@@ -417,24 +408,20 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
                         || TASK_NOTIFICATION_INFO_CLASS.equals(fieldType.getName())) {
                     field.setAccessible(true);
                     Object info = field.get(listenerObj);
-                    if (info != null && TASK_NOTIFICATION_INFO_CLASS.equals(info.getClass().getName())) {
-                        return true;
-                    }
+                    if (info != null) return info;
                 }
             }
-        } catch (Throwable ignored) {
-            return false;
-        }
-        return false;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        return null;
     }
 
     void close() {
         if (!closed.compareAndSet(false, true)) return;
-        alertActive = false;
+        liveTarget = null;
+        pendingTarget = null;
         pendingRun = null;
         pendingAction = null;
         activeLockScreen = new WeakReference<>(null);
-        activeListener = new WeakReference<>(null);
         CalendarDailyAlarms d = daily;
         daily = null;
         if (d != null) d.close();
