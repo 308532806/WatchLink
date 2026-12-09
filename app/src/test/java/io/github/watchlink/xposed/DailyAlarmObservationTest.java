@@ -85,7 +85,7 @@ public class DailyAlarmObservationTest {
 
     @Test public void refusesOverlapReplayAndAbortReleasesSlot() {
         armSdk();
-        assertEquals("UNAVAILABLE", windows.arm("overlap", 8, 1005, 505, "watch", id("overlap", 8), 1005, 505, true));
+        assertEquals("BUSY", windows.arm("overlap", 8, 1005, 505, "watch", id("overlap", 8), 1005, 505, true));
         windows.abort("first", 7);
         assertFalse(windows.active(1006, 506));
         assertEquals("READY", windows.arm("next", 9, 1007, 507, "watch", id("next", 9), 1007, 507, true));
@@ -153,11 +153,13 @@ public class DailyAlarmObservationTest {
                 1000, 500, id("first", 7), 1007, 507));
     }
 
-    @Test public void busyRejectionPolicyRemainsUnchanged() {
-        armSdk();
-        assertEquals("UNAVAILABLE", windows.arm("busy", 8, 1005, 505, "watch", id("busy", 8), 1005, 505, true));
-        windows.abort("first", 7);
-        assertNull(windows.arm("busy", 8, 1005, 505, "watch", id("busy", 8), 1006, 506, true));
+    @Test public void clockCanRetryItsOriginalOpenAfterCalendarReleasesSlot() {
+        assertEquals("READY", windows.arm(TargetProfile.CALENDAR, "cal", 7, 1000, 500,
+                "watch", id("cal", 7), 1000, 500, true));
+        assertEquals("BUSY", windows.arm("alarm", 8, 1000, 500, "watch", id("alarm", 8), 1001, 501, true));
+        windows.end(TargetProfile.CALENDAR, "cal", 7, 1100, 600);
+        assertEquals("READY", windows.arm("alarm", 8, 1000, 500, "watch", id("alarm", 8), 1101, 601, true));
+        assertNull(windows.arm("alarm", 8, 1000, 500, "watch", id("alarm", 8), 1102, 602, true));
     }
 
     @Test public void safetyCloseSurvivesExpiryAndCanBeClaimedOnlyOnceByItsOwner() {

@@ -103,12 +103,12 @@ final class DailyAlarmObservation {
         boolean retry = seen != null && seen.retry != null
                 && sameOpen(seen.retry, source, run, reminder, at, start, identifier);
         if (seen != null && !retry) return null;
-        if (!retry && (recent.size() >= MAX_RECENT || start <= lastArm)) return "UNAVAILABLE";
+        if (!retry && (recent.size() >= MAX_RECENT || start < lastArm)) return "UNAVAILABLE";
         boolean usedId = recent.values().stream().anyMatch(item -> item != seen && item.reminder == reminder);
+        if (!usedId && current != null && !current.ending && !current.closed) return "BUSY";
         recent.put(run, new Seen(reminder, elapsed + WINDOW));
         lastArm = Math.max(lastArm, start);
-        if (usedId || (sdkAvailable && (device == null || device.isEmpty()))
-                || (current != null && !current.ending && !current.closed)) {
+        if (usedId || (sdkAvailable && (device == null || device.isEmpty()))) {
             return "UNAVAILABLE";
         }
         current = new Session(source, run, reminder, device, identifier, at, start, sdkAvailable);

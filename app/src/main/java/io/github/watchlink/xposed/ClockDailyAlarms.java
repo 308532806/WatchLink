@@ -358,7 +358,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
                 current.closeOutbound = true;
                 finish(current, false);
             }
-            case "WATCH_UNAVAILABLE", "BACKGROUND_RESTRICTED", "FAILED" -> {
+            case "BUSY", "WATCH_UNAVAILABLE", "BACKGROUND_RESTRICTED", "FAILED" -> {
                 // Preserve this occurrence and its original identity for bounded retries.
                 // A stale failure must not demote an already observed outbound command.
                 if (!current.outbound && !current.serviceReceived && !current.deliveryExpired) {
@@ -366,7 +366,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
                     ProbeLog.info("DAILY_CLOCK_STATUS result=" + kind);
                 }
             }
-            case "DISABLED", "DENIED", "BUSY", "UNAVAILABLE", "ENDED" -> {
+            case "DISABLED", "DENIED", "UNAVAILABLE", "ENDED" -> {
                 current.acked = true;
                 delivery(kind);
                 ProbeLog.info("DAILY_CLOCK_STATUS result=" + kind);

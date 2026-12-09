@@ -59,7 +59,7 @@ public class CountdownReminderTest {
                 null, identifier, 1000, 500, false));
         assertNotNull(health.serviceReceived(timer, identifier, 1001, 501));
         int alarm = ClockDailyAlarms.MIN_NOTICE;
-        assertEquals("UNAVAILABLE", health.arm(TargetProfile.CLOCK, "other", alarm, 1002, 502,
+        assertEquals("BUSY", health.arm(TargetProfile.CLOCK, "other", alarm, 1002, 502,
                 null, HuaweiReminderService.dailyIdentifier("other", alarm, 0), 1002, 502, false));
         health.end(TargetProfile.CLOCK, "other", alarm, 1003, 503);
         assertFalse(health.shouldClose(TargetProfile.CALENDAR, ring.run(), timer, 1003, 503));

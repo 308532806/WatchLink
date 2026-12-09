@@ -563,7 +563,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 sdkObserverReady && deviceMac != null);
         if (armed == null) return;
         if (!"READY".equals(armed)) {
-            dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, "BUSY", wall, elapsed), "");
+            dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, armed, wall, elapsed), "");
             return;
         }
 
