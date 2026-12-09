@@ -4,6 +4,7 @@ import android.content.*;
 import android.os.*;
 import android.view.*;
 import android.widget.TextView;
+import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.healthsync.*;
@@ -14,6 +15,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** In-memory, account-bound additions to the native segmented sleep adapter; never alters SleepDayBean. */
+@RequiresApi(34)
 final class OHealthNapBridge implements AutoCloseable {
     private final XposedInterface module;
     private final ClassLoader loader;

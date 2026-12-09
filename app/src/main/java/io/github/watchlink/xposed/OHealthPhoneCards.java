@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
+import androidx.annotation.RequiresApi;
 import io.github.libxposed.api.XposedInterface;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.healthsync.HealthSyncConfig;
@@ -21,6 +22,7 @@ import java.lang.reflect.Modifier;
 import java.util.*;
 
 /** Main-process phone measurement/promotional cards, independent of the phone sensor ABI. */
+@RequiresApi(34)
 final class OHealthPhoneCards implements AutoCloseable, Application.ActivityLifecycleCallbacks {
     private final XposedInterface module;
     private final ClassLoader loader;
