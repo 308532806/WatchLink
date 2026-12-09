@@ -70,7 +70,7 @@ public class CountdownReminderTest {
         assertEquals("BUSY", health.arm(TargetProfile.CLOCK, "other", alarm, 1002, 502,
                 null, HuaweiReminderService.dailyIdentifier("other", alarm, 0), 1002, 502, false));
         health.end(TargetProfile.CLOCK, "other", alarm, 1003, 503);
-        assertFalse(health.shouldClose(TargetProfile.CALENDAR, ring.run(), timer, 1003, 503));
+        assertFalse(health.end(TargetProfile.CALENDAR, ring.run(), timer, 1003, 503));
         assertNull(health.serviceAction(alarm, 2, 1004, 504));
         assertEquals("DISMISS", health.serviceAction(timer, 2, 1005, 505).kind());
         assertNull(health.serviceAction(timer, 2, 1005, 505));

@@ -505,14 +505,12 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
         if (DailyAlarmWire.END.equals(intent.getAction())) {
             boolean closeWatch = intent.getBooleanExtra("closeWatch", true);
-            boolean shouldClose = closeWatch && (daily.shouldClose(source, run, reminder, wall, elapsed)
-                    || daily.claimExpiredClose(source, run, reminder, elapsed));
-            daily.end(source, run, reminder, wall, elapsed);
-            cancelDailyTimeout(run);
-            if (shouldClose && source == activeDailySource && run.equals(activeDailyRun) && reminder == activeDailyReminder) {
-                sender.close(run, reminder, activeDailyDevice);
+            boolean shouldClose = daily.end(source, run, reminder, wall, elapsed);
+            if (source == activeDailySource && run.equals(activeDailyRun) && reminder == activeDailyReminder) {
+                cancelDailyTimeout(run);
+                if (shouldClose && closeWatch) sender.close(run, reminder, activeDailyDevice);
+                clearActiveDailyMeta();
             }
-            if (source == activeDailySource && run.equals(activeDailyRun)) clearActiveDailyMeta();
             return;
         }
 
@@ -642,9 +640,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         String deviceMac = activeDailyDevice;
         if (run == null || reminder <= 0) return;
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
-        boolean shouldClose = daily.shouldClose(source, run, reminder, wall, elapsed)
-                || daily.claimExpiredClose(source, run, reminder, elapsed);
-        daily.end(source, run, reminder, wall, elapsed);
+        boolean shouldClose = daily.end(source, run, reminder, wall, elapsed);
         cancelDailyTimeout(run);
         if (shouldClose) sender.close(run, reminder, deviceMac);
         clearActiveDailyMeta();

@@ -83,12 +83,11 @@ public class DailyAlarmObservationTest {
         armSdk();
         assertNotNull(windows.serviceReceived(7, id("first", 7), 1001, 501));
         assertEquals("OUTBOUND", windows.observe(false, "watch", OPEN, 1002, 502).kind());
-        assertTrue(windows.shouldClose("first", 7, 1050, 550));
-        windows.end("first", 7, 1050, 550);
+        assertTrue(windows.end("first", 7, 1050, 550));
         assertNull(windows.observe(true, "watch", DISMISS, 1052, 552));
         assertNull(windows.serviceAction(7, 2, 1052, 552));
         assertEquals("CLOSE_OUTBOUND", windows.observe(false, "watch", SNOOZE, 1053, 553).kind());
-        assertFalse(windows.shouldClose("first", 7, 1054, 554));
+        assertFalse(windows.end("first", 7, 1054, 554));
         assertNull(windows.observe(false, "watch", SNOOZE, 1054, 554));
         assertFalse(windows.active(6050, 5550));
     }
@@ -116,16 +115,14 @@ public class DailyAlarmObservationTest {
         assertEquals("OUTBOUND", session.observe(false, "watch", OPEN, 1003, 503).kind());
 
         // A stray Clock END cannot terminate an active Calendar session.
-        assertFalse(session.shouldClose(TargetProfile.CLOCK, "cal-run", 7, 1004, 504));
-        session.end(TargetProfile.CLOCK, "cal-run", 7, 1004, 504);
+        assertFalse(session.end(TargetProfile.CLOCK, "cal-run", 7, 1004, 504));
 
         DailyAlarmObservation.Evidence reply = session.observe(true, "watch", DISMISS, 1005, 505);
         assertNotNull(reply);
         assertEquals(TargetProfile.CALENDAR, reply.source());
         assertEquals("DISMISS", reply.kind());
 
-        assertTrue(session.shouldClose(TargetProfile.CALENDAR, "cal-run", 7, 1006, 506));
-        session.end(TargetProfile.CALENDAR, "cal-run", 7, 1006, 506);
+        assertTrue(session.end(TargetProfile.CALENDAR, "cal-run", 7, 1006, 506));
         assertNull(session.serviceAction(7, 1, 1007, 507));
     }
 
@@ -172,11 +169,23 @@ public class DailyAlarmObservationTest {
         assertNull(windows.arm("alarm", 8, 1000, 500, "watch", id("alarm", 8), 1102, 602, true));
     }
 
+    @Test public void wallClockJumpRejectsWatchActionsButOwnerEndStillClosesExactlyOnce() {
+        for (long wall : new long[]{995, 602000}) {
+            DailyAlarmObservation session = new DailyAlarmObservation();
+            assertEquals("READY", session.arm("first", 7, 1000, 500, "watch", id("first", 7), 1000, 500, true));
+            session.markDirectDispatched("first", 7);
+            assertFalse(session.active(wall, 502));
+            assertNull(session.serviceAction(7, 2, wall, 502));
+            assertFalse(session.end(TargetProfile.CALENDAR, "first", 7, wall, 502));
+            assertTrue(session.end(TargetProfile.CLOCK, "first", 7, wall, 503));
+            assertFalse(session.end(TargetProfile.CLOCK, "first", 7, wall, 504));
+        }
+    }
+
     @Test public void safetyCloseSurvivesExpiryAndCanBeClaimedOnlyOnceByItsOwner() {
         armSdk();
         assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 7, 600499));
         assertFalse(windows.active(601000, 600500));
-        assertFalse(windows.shouldClose("first", 7, 601000, 600500));
         assertFalse(windows.claimExpiredClose(TargetProfile.CALENDAR, "first", 7, 600500));
         assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "other", 7, 600500));
         assertFalse(windows.claimExpiredClose(TargetProfile.CLOCK, "first", 8, 600500));

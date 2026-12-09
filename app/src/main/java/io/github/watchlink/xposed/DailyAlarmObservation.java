@@ -185,30 +185,26 @@ final class DailyAlarmObservation {
         }
     }
 
-    synchronized boolean shouldClose(String run, int reminder, long wall, long elapsed) {
-        if (!active(wall, elapsed) || current.reminder != reminder || !current.run.equals(run)) return false;
-        return !current.closed;
+    synchronized boolean end(String run, int reminder, long wall, long elapsed) {
+        return end(current == null ? TargetProfile.CLOCK : current.source, run, reminder, wall, elapsed);
     }
 
-    synchronized boolean shouldClose(TargetProfile source, String run, int reminder, long wall, long elapsed) {
-        if (!active(wall, elapsed) || !current.matches(source, run, reminder)) return false;
-        return !current.closed;
-    }
-
-    synchronized void end(String run, int reminder, long wall, long elapsed) {
-        end(current == null ? TargetProfile.CLOCK : current.source, run, reminder, wall, elapsed);
-    }
-
-    synchronized void end(TargetProfile source, String run, int reminder, long wall, long elapsed) {
+    /** Authenticated END may claim its own pending close even after a wall-clock correction. */
+    synchronized boolean end(TargetProfile source, String run, int reminder, long wall, long elapsed) {
         recent.values().removeIf(item -> item.expires <= elapsed);
         if (!recent.containsKey(run) && recent.size() < MAX_RECENT) {
             recent.put(run, new Seen(reminder, elapsed + WINDOW));
         }
         Seen seen = recent.get(run);
         if (seen != null && seen.retry != null && seen.retry.matches(source, run, reminder)) seen.retry = null;
-        if (!active(wall, elapsed) || !current.matches(source, run, reminder)) return;
-        current.ending = true;
-        current.end = Math.min(current.end, elapsed + CLOSE_WAIT);
+        active(wall, elapsed);
+        Session pending = safetyClose;
+        if (pending == null || !pending.matches(source, run, reminder) || elapsed < pending.elapsed) return false;
+        safetyClose = null;
+        boolean close = !pending.closed && !pending.ending;
+        pending.ending = true;
+        pending.end = Math.min(pending.end, elapsed + CLOSE_WAIT);
+        return close;
     }
 
     synchronized Evidence serviceReceived(int reminder, String identifier, long wall, long elapsed) {
