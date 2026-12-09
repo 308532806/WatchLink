@@ -12,6 +12,33 @@ public final class SyncWindowPlan {
             return List.of(new Window(mask,from,middle,key+":L"),new Window(mask,middle,until,key+":R"));
         }
     }
+    // A paused cycle contains dates, domain masks and split paths only. Preserve the original
+    // bounds (including today's moving end) so a resumed child has the same checkpoint key.
+    public static String saveRemaining(Collection<Window> windows) {
+        StringJoiner rows = new StringJoiner("\n");
+        for (Window w : windows) rows.add(w.mask() + " " + w.from() + " " + w.until() + " " + w.key());
+        return rows.toString();
+    }
+
+    public static List<Window> loadRemaining(String saved, long now) {
+        if (saved == null || saved.isEmpty()) return List.of();
+        List<Window> remaining = new ArrayList<>();
+        try {
+            for (String row : saved.split("\n")) {
+                String[] parts = row.split(" ", 4);
+                if (parts.length != 4 || parts[3].isEmpty()) return List.of();
+                var window = new Window(Integer.parseInt(parts[0]), Long.parseLong(parts[1]),
+                        Long.parseLong(parts[2]), parts[3]);
+                if (window.mask() <= 0 || window.from() <= 0 || window.until() <= window.from()
+                        || window.until() > now) return List.of();
+                remaining.add(window);
+            }
+        } catch (NumberFormatException invalid) {
+            return List.of();
+        }
+        return remaining;
+    }
+
     public static List<Window> create(int mask,long now,ZoneId zone) {
         LocalDate today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate();List<Window> result=new ArrayList<>();
         for(int kind:new int[]{SyncRecord.ACTIVITY,SyncRecord.HEART,SyncRecord.OXYGEN,SyncRecord.STRESS,SyncRecord.HRV})if((mask&(1<<kind))!=0)

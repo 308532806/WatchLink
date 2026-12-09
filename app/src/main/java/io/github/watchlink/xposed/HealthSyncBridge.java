@@ -18,6 +18,7 @@ import io.github.watchlink.healthsync.HealthSyncControl;
 import io.github.watchlink.healthsync.HostDatabase;
 import io.github.watchlink.healthsync.HuaweiHealthReader;
 import io.github.watchlink.healthsync.SyncBatch;
+import io.github.watchlink.healthsync.SyncWindowPlan;
 import io.github.watchlink.healthsync.SleepTimeline;
 import io.github.watchlink.healthsync.HealthSyncTransport;
 import io.github.watchlink.healthsync.OHealthWriter;
@@ -161,17 +162,29 @@ final class HealthSyncBridge implements AutoCloseable {
         String account=writer.accountToken();
         boolean continueHistory=false;
         java.util.List<String> outcomes=new java.util.ArrayList<>();int unchanged=0,failed=0,changed=0,changedMask=0;
-        var plan=io.github.watchlink.healthsync.SyncWindowPlan.create(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault());
-        if(single){plan=new java.util.ArrayList<>(plan);java.util.Collections.reverse(plan);}
-        var queue=new java.util.ArrayDeque<io.github.watchlink.healthsync.SyncWindowPlan.Window>();int windows=0;
+        var zone = java.time.ZoneId.systemDefault();
+        var queue = new java.util.ArrayDeque<SyncWindowPlan.Window>();
+        int windows = 0;
         try(HealthSyncSession session=HealthSyncSession.open(app)){
         String prefix="history-hrv-v3:"+BuildConfig.VERSION_CODE+":"+account+":"+session.history().source()+":";
-        if(!historyOnly)queue.addAll(plan);
-        if(!single)queue.addAll(session.history().pending(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault(),
-                w->historyDone(prefs,prefix,w,System.currentTimeMillis())));
+        String cursorKey = prefix + "pending:" + mask + ":" + zone.getId();
+        long now = System.currentTimeMillis();
+        if (!single) queue.addAll(SyncWindowPlan.loadRemaining(prefs.getString(cursorKey, ""), now));
+        if (queue.isEmpty()) {
+            if (!historyOnly) {
+                var recent = new java.util.ArrayList<>(SyncWindowPlan.create(mask, now, zone));
+                if (single) java.util.Collections.reverse(recent);
+                queue.addAll(recent);
+            }
+            if (!single) queue.addAll(session.history().pending(mask, now, zone,
+                    w -> historyDone(prefs, prefix, w, now)));
+        }
         while(!queue.isEmpty()) {
+            if (!single && windows > 0 && android.os.SystemClock.elapsedRealtime() - lastAttempt >= 120_000) {
+                continueHistory = true;
+                break;
+            }
             if(++windows>2048)throw new IllegalStateException("WINDOW_PLAN_LIMIT");
-            if(!single && android.os.SystemClock.elapsedRealtime()-lastAttempt>120000) { continueHistory=true;break; }
             var window=queue.removeFirst();
             boolean historical=window.key().startsWith("history:");
             if(closed||Thread.currentThread().isInterrupted())throw new IllegalStateException("SYNC_DISABLED");
@@ -202,8 +215,15 @@ final class HealthSyncBridge implements AutoCloseable {
             if(historical)prefs.edit().putLong(key+":attempt",System.currentTimeMillis()).apply();
             if(single)break;
         }
-        if(!single)continueHistory |= !session.history().pending(mask,System.currentTimeMillis(),java.time.ZoneId.systemDefault(),
-                w->historyDone(prefs,prefix,w,System.currentTimeMillis())).isEmpty();
+        if (!single) {
+            var cursor = prefs.edit();
+            if (queue.isEmpty()) cursor.remove(cursorKey);
+            else cursor.putString(cursorKey, SyncWindowPlan.saveRemaining(queue));
+            cursor.apply();
+            long finishedAt = System.currentTimeMillis();
+            continueHistory |= !session.history().pending(mask, finishedAt, zone,
+                    w -> historyDone(prefs, prefix, w, finishedAt)).isEmpty();
+        }
         }
         writer.checkAccount();
         if(changedMask!=0) {
@@ -212,13 +232,13 @@ final class HealthSyncBridge implements AutoCloseable {
                     .putExtra("changedMask",changedMask).addFlags(Intent.FLAG_RECEIVER_FOREGROUND|Intent.FLAG_RECEIVER_REGISTERED_ONLY),null,
                     android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         }
-        if(pendingHistory!=null){pendingHistory.cancel(false);pendingHistory=null;}
+        if(!single && pendingHistory!=null){pendingHistory.cancel(false);pendingHistory=null;}
         if(continueHistory && !closed)pendingHistory=worker.schedule(()->{
             pendingHistory=null;
             if(closed||HealthSyncConfig.mask(app,settings)==0||!working.compareAndSet(false,true))return;
             try{sync(false,true);}catch(Exception e){saveStatus(failure(e));}finally{working.set(false);}
         },5,TimeUnit.SECONDS);
-        String status=(continueHistory?"历史数据正在分批补齐\n":"")+"同步窗口：完成 "+changed+"，内容未变 "+unchanged+"，未完成 "+failed+"\n"+String.join("\n",outcomes);
+        String status=(continueHistory?"剩余数据正在分批同步\n":"")+"同步窗口：完成 "+changed+"，内容未变 "+unchanged+"，未完成 "+failed+"\n"+String.join("\n",outcomes);
         if(status.length()>24000)status=status.substring(0,24000)+"\n更多窗口结果见宿主诊断日志";saveStatus(status);ProbeLog.info("HEALTH_SYNC_WINDOWS_RESULT changed="+changed+" unchanged="+unchanged+" failed="+failed+" durationMs="+(android.os.SystemClock.elapsedRealtime()-lastAttempt));return status;
     }
     private static boolean historyDone(SharedPreferences prefs,String prefix,io.github.watchlink.healthsync.SyncWindowPlan.Window w,long now) {
