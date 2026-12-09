@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -73,12 +75,6 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    override fun onDestroy() {
-        if (isFinishing) {
-            WatchLinkController.clearBulkWifiMemory()
-        }
-        super.onDestroy()
-    }
 }
 
 @Composable
@@ -110,6 +106,13 @@ internal fun WatchLinkHostScreen(
             }
         }
     }
+
+    val wifiBulk = if (page == WatchLinkPage.WIFI_SYNC) {
+        val pageScope = rememberCoroutineScope()
+        remember(pageScope) { WatchLinkController.wifiBulkSession(pageScope) }.also { session ->
+            DisposableEffect(session) { onDispose { session.close() } }
+        }
+    } else null
 
     WatchLinkScreen(
         page = page,
@@ -168,12 +171,7 @@ internal fun WatchLinkHostScreen(
         onRequestWirelessScope = WatchLinkController::requestWirelessScope,
         onRequestMyDevicesScope = WatchLinkController::requestMyDevicesScope,
         onSyncCurrentWifi = WatchLinkController::syncCurrentWifi,
-        onLoadSavedWifi = WatchLinkController::loadSavedWifiViaRoot,
-        onToggleWifiSelection = WatchLinkController::toggleWifiSelection,
-        onSelectWifiPreset = WatchLinkController::selectWifiPreset,
-        onToggleWifiForceResend = WatchLinkController::toggleWifiForceResend,
-        onStartBulkWifiSync = WatchLinkController::startBulkWifiSync,
-        onCancelBulkWifiSync = WatchLinkController::cancelBulkWifiSync,
+        wifiBulkSession = wifiBulk,
         onHotReload = WatchLinkController::triggerHotReload,
         onRefresh = WatchLinkController::refreshNow,
         onHealthDownload = { WatchLinkController.openHealthDownload(activity) },

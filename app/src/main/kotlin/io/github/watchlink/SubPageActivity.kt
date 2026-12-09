@@ -52,10 +52,4 @@ class SubPageActivity : ComponentActivity() {
         super.onPause()
     }
 
-    override fun onDestroy() {
-        if (isFinishing && ::page.isInitialized && page == WatchLinkPage.WIFI_SYNC) {
-            WatchLinkController.clearBulkWifiMemory()
-        }
-        super.onDestroy()
-    }
 }

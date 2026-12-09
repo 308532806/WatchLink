@@ -127,7 +127,6 @@ internal data class WatchLinkUiState(
     val wifiAutoSaving: Boolean = false,
     val rawCommandDebugSaving: Boolean = false,
     val wifiSyncingCurrent: Boolean = false,
-    val wifiBulk: WifiBulkUiState = WifiBulkUiState(),
     val reloading: Boolean = false,
     val testing: Boolean = false,
     val liveTesting: Boolean = false,
@@ -511,12 +510,7 @@ internal fun WatchLinkScreen(
     onRequestWirelessScope: () -> Unit,
     onRequestMyDevicesScope: () -> Unit,
     onSyncCurrentWifi: () -> Unit,
-    onLoadSavedWifi: () -> Unit,
-    onToggleWifiSelection: (String) -> Unit,
-    onSelectWifiPreset: (String) -> Unit,
-    onToggleWifiForceResend: (Boolean) -> Unit,
-    onStartBulkWifiSync: () -> Unit,
-    onCancelBulkWifiSync: () -> Unit,
+    wifiBulkSession: WifiBulkSession?,
     onHotReload: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onHealthDownload: () -> Unit,
@@ -636,15 +630,9 @@ internal fun WatchLinkScreen(
                                 wifiPage(state, onWifiAutoEnable, onRequestWirelessScope, onSyncCurrentWifi,
                                     onOpenWifiBulk = { onOpenPage(WatchLinkPage.WIFI_SYNC) })
                             }
-                            WatchLinkPage.WIFI_SYNC -> wifiBulkSyncPage(
-                                state = state,
-                                onLoadSavedWifi = onLoadSavedWifi,
-                                onToggleWifiSelection = onToggleWifiSelection,
-                                onSelectWifiPreset = onSelectWifiPreset,
-                                onToggleWifiForceResend = onToggleWifiForceResend,
-                                onStartBulkWifiSync = onStartBulkWifiSync,
-                                onCancelBulkWifiSync = onCancelBulkWifiSync,
-                            )
+                            WatchLinkPage.WIFI_SYNC -> wifiBulkSession?.let { session ->
+                                wifiBulkSyncPage(state, session)
+                            }
                             WatchLinkPage.DIAGNOSTICS -> {
                                 setupActions(state, onHotReload, onRequestScope, onClock, onHealth, onRefresh, onHealthDownload)
                                 runtimeOverview(state, onHotReload, onRefresh)
@@ -1740,14 +1728,9 @@ private fun LazyListScope.wifiPage(
 
 private fun LazyListScope.wifiBulkSyncPage(
     state: WatchLinkUiState,
-    onLoadSavedWifi: () -> Unit,
-    onToggleWifiSelection: (String) -> Unit,
-    onSelectWifiPreset: (String) -> Unit,
-    onToggleWifiForceResend: (Boolean) -> Unit,
-    onStartBulkWifiSync: () -> Unit,
-    onCancelBulkWifiSync: () -> Unit,
+    session: WifiBulkSession,
 ) {
-    val bulk = state.wifiBulk
+    val bulk = session.state
     val health = state.healthHost
     val supportedItems = bulk.items.filter { it.record.isSupportedByWatch() }
     val selectedCount = supportedItems.count { it.selected }
@@ -1765,7 +1748,7 @@ private fun LazyListScope.wifiBulkSyncPage(
                 endActions = {
                     TextButton(
                         if (bulk.loading) "读取中…" else "读取",
-                        onLoadSavedWifi,
+                        session::loadSavedWifiViaRoot,
                         enabled = !bulk.loading && !bulk.syncing
                     )
                 }
@@ -1781,14 +1764,14 @@ private fun LazyListScope.wifiBulkSyncPage(
                     summary = "支持开放与加密网络，暂不支持企业认证",
                     endActions = {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton("全选", { onSelectWifiPreset("ALL") }, enabled = !bulk.syncing)
-                            TextButton("仅加密", { onSelectWifiPreset("ENCRYPTED") }, enabled = !bulk.syncing)
-                            TextButton("清空", { onSelectWifiPreset("NONE") }, enabled = !bulk.syncing)
+                            TextButton("全选", { session.selectWifiPreset("ALL") }, enabled = !bulk.syncing)
+                            TextButton("仅加密", { session.selectWifiPreset("ENCRYPTED") }, enabled = !bulk.syncing)
+                            TextButton("清空", { session.selectWifiPreset("NONE") }, enabled = !bulk.syncing)
                         }
                     }
                 )
                 HorizontalDivider()
-                SwitchRow("强制重发已同步网络", "重发手表已记录的网络", bulk.forceResend, !bulk.syncing, onToggleWifiForceResend)
+                SwitchRow("强制重发已同步网络", "重发手表已记录的网络", bulk.forceResend, !bulk.syncing, session::toggleWifiForceResend)
                 HorizontalDivider()
                 val progressSummary = when {
                     bulk.syncing -> "同步中 ${bulk.completedCount} / ${bulk.totalCount}（已确认 ${bulk.successCount}）"
@@ -1801,11 +1784,11 @@ private fun LazyListScope.wifiBulkSyncPage(
                     summary = progressSummary,
                     endActions = {
                         if (bulk.syncing) {
-                            TextButton("停止", onCancelBulkWifiSync)
+                            TextButton("停止", session::cancelBulkWifiSync)
                         } else {
                             TextButton(
                                 "同步（$selectedCount）",
-                                onStartBulkWifiSync,
+                                session::startBulkWifiSync,
                                 enabled = selectedCount > 0 && health?.reachable() == true
                             )
                         }
@@ -1829,11 +1812,11 @@ private fun LazyListScope.wifiBulkSyncPage(
                     BasicComponent(
                         title = item.record.ssid(),
                         summary = summary,
-                        onClick = if (supported && !bulk.syncing) { { onToggleWifiSelection(item.key) } } else null,
+                        onClick = if (supported && !bulk.syncing) { { session.toggleWifiSelection(item.key) } } else null,
                         endActions = {
                             Checkbox(
                                 state = if (item.selected) ToggleableState.On else ToggleableState.Off,
-                                onClick = { onToggleWifiSelection(item.key) },
+                                onClick = { session.toggleWifiSelection(item.key) },
                                 enabled = supported && !bulk.syncing
                             )
                         }
