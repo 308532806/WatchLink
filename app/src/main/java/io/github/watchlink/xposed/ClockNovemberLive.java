@@ -138,7 +138,7 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
 
     private void captured(Context context, Object instance, long at, long elapsed,
                           ClockRingInbox.Entry<Service, Object> entry) {
-        if (closed) return;
+        if (closed || actions == null) return;
         confirmation.cancel();
         try {
             ClockNovemberOccurrence ring = capture(instance);
@@ -154,6 +154,27 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
         } catch (ReflectiveOperationException | RuntimeException failure) {
             current.set(null);
             ProbeLog.failure("CLOCK_EARLY_CAPTURE_FAILED", failure);
+        }
+    }
+
+    @Override public void destroyed(ClockNovemberOccurrence ring, PhoneRingWire.Event start) {
+        if (!current.compareAndSet(ring, null)) return; // A verified STOP or replacement already took ownership.
+        confirmation.cancel();
+        earlyEntry = null;
+        Runnable finish = () -> {
+            if (bound != ring) return;
+            bound = null;
+            if (start != null) actions.occurrence(new PhoneRingWire.Event(start.key(), false,
+                    System.currentTimeMillis(), SystemClock.elapsedRealtime(), 0));
+        };
+        enqueueDestroyed(finish);
+    }
+
+    private void enqueueDestroyed(Runnable finish) {
+        if (closed) return;
+        try { worker.execute(finish); }
+        catch (RejectedExecutionException full) {
+            main.postDelayed(() -> enqueueDestroyed(finish), 250);
         }
     }
 
