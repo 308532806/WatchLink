@@ -65,7 +65,11 @@ public final class GameReviveCoordinator {
         }
     }
 
-    public record UpsertPlan(AlertAction immediateAlert, Long scheduleAtElapsedMs, long generation) {}
+    public record UpsertPlan(AlertAction immediateAlert, Long scheduleAtElapsedMs, long generation) {
+        public boolean changesTimer() {
+            return immediateAlert != null || scheduleAtElapsedMs != null;
+        }
+    }
 
     private static final class Session {
         final String stableKey;

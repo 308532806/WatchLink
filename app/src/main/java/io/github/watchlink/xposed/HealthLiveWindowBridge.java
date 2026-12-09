@@ -922,7 +922,7 @@ final class HealthLiveWindowBridge {
 
     private void applyRevivePlanLocked(
             String stableKey, String source, GameReviveCoordinator.UpsertPlan plan, long nowElapsed) {
-        if (plan == null) return;
+        if (plan == null || !plan.changesTimer()) return;
         cancelReviveTimerLocked(stableKey);
         if (plan.immediateAlert() != null) {
             fireGameReviveAlertLocked(plan.immediateAlert(), source, false);

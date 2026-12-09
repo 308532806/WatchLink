@@ -75,6 +75,23 @@ public class GameReviveCoordinatorTest {
         assertTrue(fired.text().contains("起飞"));
     }
 
+    @Test public void textOnlyUpdateKeepsOriginalTimerUntilItFiresOrCloses() {
+        GameReviveCoordinator coord = new GameReviveCoordinator();
+        var start = gameCard("ums:text", "复活倒计时", "30秒", "30秒");
+        var progress = gameCard("ums:text", "复活倒计时", "复活倒计时", "");
+        var plan = coord.onUpsert(start, 10_000, 5);
+        assertEquals(Long.valueOf(35_000), plan.scheduleAtElapsedMs());
+        assertTrue(plan.changesTimer());
+        assertFalse(coord.onUpsert(progress, 20_000, 5).changesTimer());
+        assertNotNull(coord.onTimerFired(start.stableKey(), plan.generation(), 35_000, 5));
+        assertNull(coord.onTimerFired(start.stableKey(), plan.generation(), 35_001, 5));
+        coord.onRemove(start.stableKey(), 35_002, 5);
+        var second = coord.onUpsert(start, 50_000, 5);
+        assertFalse(coord.onUpsert(progress, 51_000, 5).changesTimer());
+        assertNull(coord.onRemove(start.stableKey(), 52_000, 5));
+        assertNull(coord.onTimerFired(start.stableKey(), second.generation(), 75_000, 5));
+    }
+
     @Test public void zeroLeadSecFiresOnCompletionOrEdgeCloseOnly() {
         GameReviveCoordinator coord = new GameReviveCoordinator();
         long t0 = 50_000L;
