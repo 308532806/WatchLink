@@ -24,7 +24,6 @@ import io.github.watchlink.wifi.WifiNetworkRecord;
 import io.github.watchlink.wifi.WifiSyncWire;
 import java.lang.reflect.Method;
 import java.util.Iterator;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -42,9 +41,9 @@ import java.util.concurrent.TimeoutException;
 @RequiresApi(34)
 final class HealthWifiBridge {
     private static final String PREFS_HISTORY = BuildConfig.APPLICATION_ID + ".wifi_sync_history_v1";
-    private static final String KEY_FINGERPRINTS = "fingerprints_v1";
+    private static final String LEGACY_FINGERPRINTS = "fingerprints_v1";
+    private static final String CONFIRMED_FINGERPRINTS = "confirmed_fingerprints_v2";
     private static final String ACTION_WATCH_STATE_CHANGED = "com.huawei.bone.action.CONNECTION_STATE_CHANGED";
-    private static final int MAX_HISTORY = 256;
     private static final long ACK_WAIT_MS = 3_500L;
     private static final long AUTO_DEBOUNCE_MS = 2_000L;
     private static final long QUERY_UNANSWERED_MS = 4_500L;
@@ -66,7 +65,7 @@ final class HealthWifiBridge {
     private final HealthCooperativeReadiness readiness;
     private final boolean sdkObserverReady;
     private final SharedPreferences historyPrefs;
-    private final LinkedHashSet<String> syncedFingerprints = new LinkedHashSet<>();
+    private final WifiSyncHistory history;
     private final ScheduledThreadPoolExecutor wifiWorker = new ScheduledThreadPoolExecutor(1, task -> {
         Thread thread = new Thread(task, "WatchLink-health-wifi");
         thread.setDaemon(true);
@@ -101,7 +100,13 @@ final class HealthWifiBridge {
         this.sdkObserverReady = sdkObserverReady;
         this.historyPrefs = app.getSharedPreferences(PREFS_HISTORY, Context.MODE_PRIVATE);
         wifiWorker.setRemoveOnCancelPolicy(true);
-        loadHistory();
+        String confirmed = "";
+        try {
+            confirmed = historyPrefs.getString(CONFIRMED_FINGERPRINTS, "");
+            // v1 mixed handoffs with actual ACKs. Refresh those entries on future normal triggers.
+            if (historyPrefs.contains(LEGACY_FINGERPRINTS)) historyPrefs.edit().remove(LEGACY_FINGERPRINTS).apply();
+        } catch (RuntimeException ignored) {}
+        history = new WifiSyncHistory(confirmed);
     }
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
@@ -180,10 +185,7 @@ final class HealthWifiBridge {
 
     StatusSnapshot statusSnapshot() {
         String support = inspectWatchSupport();
-        int count;
-        synchronized (syncedFingerprints) {
-            count = syncedFingerprints.size();
-        }
+        int count = history.confirmedCount();
         return new StatusSnapshot(support, ackObserverReady(), count, lastResult, lastSource, lastAt);
     }
 
@@ -229,9 +231,14 @@ final class HealthWifiBridge {
             return new WifiSyncWire.SyncResult(true, "UNSUPPORTED_WATCH", -1);
         }
         String fingerprint = record.syncFingerprint(snap.deviceToken());
-        if (!force && isAlreadySynced(fingerprint)) {
+        if (!force && history.confirmed(fingerprint)) {
             recordOutcome("SKIPPED_DUP", source);
             return new WifiSyncWire.SyncResult(true, "SKIPPED_DUP", HuaweiWifiSyncCodec.ACK_SUCCESS);
+        }
+
+        if (!force && history.recentlySent(fingerprint, SystemClock.elapsedRealtime(), ackObserverReady())) {
+            recordOutcome("RECENT_UNCONFIRMED", source);
+            return new WifiSyncWire.SyncResult(true, "RECENT_UNCONFIRMED", -1);
         }
 
         boolean includeTag4 = Boolean.TRUE.equals(snap.capability241());
@@ -255,7 +262,7 @@ final class HealthWifiBridge {
                 return new WifiSyncWire.SyncResult(true, "FAILED", -1);
             }
             if (!ackObserverReady()) {
-                markSynced(fingerprint);
+                history.sentWithoutAck(fingerprint, SystemClock.elapsedRealtime(), false);
                 recordOutcome("SENT_NO_ACK_HOOK", source);
                 ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=SENT");
                 return new WifiSyncWire.SyncResult(true, "SENT_NO_ACK_HOOK", -1);
@@ -272,6 +279,7 @@ final class HealthWifiBridge {
                 ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=REJECTED");
                 return new WifiSyncWire.SyncResult(true, "ACK_FAIL", ack.code());
             } catch (TimeoutException timeout) {
+                history.sentWithoutAck(fingerprint, SystemClock.elapsedRealtime(), true);
                 recordOutcome("ACK_TIMEOUT", source);
                 ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=UNCERTAIN");
                 return new WifiSyncWire.SyncResult(true, "ACK_TIMEOUT", -1);
@@ -485,42 +493,10 @@ final class HealthWifiBridge {
         lastAt = System.currentTimeMillis();
     }
 
-    private boolean isAlreadySynced(String fingerprint) {
-        synchronized (syncedFingerprints) {
-            return syncedFingerprints.contains(fingerprint);
-        }
-    }
-
     private void markSynced(String fingerprint) {
-        String serialized;
-        synchronized (syncedFingerprints) {
-            syncedFingerprints.remove(fingerprint);
-            syncedFingerprints.add(fingerprint);
-            while (syncedFingerprints.size() > MAX_HISTORY) {
-                Iterator<String> oldest = syncedFingerprints.iterator();
-                if (!oldest.hasNext()) break;
-                oldest.next();
-                oldest.remove();
-            }
-            serialized = String.join("\n", syncedFingerprints);
-        }
+        String confirmed = history.confirm(fingerprint);
         try {
-            historyPrefs.edit().putString(KEY_FINGERPRINTS, serialized).apply();
-        } catch (RuntimeException ignored) {}
-    }
-
-    private void loadHistory() {
-        try {
-            String raw = historyPrefs.getString(KEY_FINGERPRINTS, "");
-            if (raw == null || raw.isEmpty()) return;
-            synchronized (syncedFingerprints) {
-                for (String line : raw.split("\n")) {
-                    if (line.length() == 64 && line.matches("[0-9a-f]{64}")) {
-                        syncedFingerprints.add(line);
-                        if (syncedFingerprints.size() >= MAX_HISTORY) break;
-                    }
-                }
-            }
+            historyPrefs.edit().putString(CONFIRMED_FINGERPRINTS, confirmed).apply();
         } catch (RuntimeException ignored) {}
     }
 
