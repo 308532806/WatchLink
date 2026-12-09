@@ -48,8 +48,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiresApi(34)
 final class HealthDaemonLiveBridge {
     private static final String LISTENER_CLASS = "com.huawei.bone.ui.setting.NotificationPushListener";
-    private static final String EXTRA_REMINDER_STATUS = "data_extra_reminder_status";
-    private static final int REMINDER_STATUS_SILENT = 0;
     private static final int MAX_TRACKED_KEYS = 32;
     private static final long DND_MUTE_LOG_INTERVAL_MS = 10_000L;
 
@@ -239,7 +237,8 @@ final class HealthDaemonLiveBridge {
                         boolean silentOnFocus = hostSettings.isNotifySilentFocusEnabled();
                         boolean silentOnGame = hostSettings.isNotifySilentGameEnabled();
                         boolean silentOnPhoneSilent = hostSettings.isNotifySilentPushEnabled();
-                        if (silentOnDnd || silentOnFocus || silentOnGame || silentOnPhoneSilent) {
+                        if ((silentOnDnd || silentOnFocus || silentOnGame || silentOnPhoneSilent)
+                                && !HealthSleepDndBridge.isNativeCall(out)) {
                             Notification n = sbn.getNotification();
                             String category = n == null ? null : n.category;
                             boolean dndActive = observer.isDndActive() || isListenerDndActive(chain.getThisObject());
@@ -250,7 +249,7 @@ final class HealthDaemonLiveBridge {
                                     dndActive, observer.isFocusActive(), observer.isGameForeground(), phoneSilent,
                                     sbn.getPackageName(), category);
                             if (reason != null) {
-                                out.putInt(EXTRA_REMINDER_STATUS, REMINDER_STATUS_SILENT);
+                                // The native call flags are finalized downstream in PhoneService.
                                 out.putBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_PUSH, true);
                                 out.putString(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_REASON, reason);
                                 logSilentPushThrottled(reason);

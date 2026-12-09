@@ -110,6 +110,10 @@ public final class NotificationDndPolicy {
         return false;
     }
 
+    public static boolean isCall(String category, boolean wechatCall, boolean otherCall) {
+        return wechatCall || otherCall || CATEGORY_CALL.equals(category) || "imcall".equals(category);
+    }
+
     /**
      * Evaluates all independent silent-push switches and returns the matched reason constant
      * (DND / FOCUS / GAME / PHONE_SILENT), or null when the notification should
@@ -130,7 +134,7 @@ public final class NotificationDndPolicy {
         if (TargetProfile.CLOCK.packageName.equals(packageName)) {
             return null;
         }
-        if (CATEGORY_ALARM.equals(category) || CATEGORY_CALL.equals(category)) {
+        if (CATEGORY_ALARM.equals(category) || isCall(category, false, false)) {
             return null;
         }
         if (silentOnDndEnabled && phoneDndActive) {

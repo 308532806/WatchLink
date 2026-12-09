@@ -5,6 +5,17 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NotificationDndPolicyTest {
+    @Test public void nativeVoipCallsAreExemptFromEveryQuietPolicy() {
+        String pkg = "example.chat";
+        assertNull(NotificationDndPolicy.evaluateSilentReason(true, true, true, true,
+                true, true, true, true, pkg, "imcall"));
+        assertTrue(NotificationBurstThrottlePolicy.isExempt(pkg, "imcall", false, false, false, false));
+        assertFalse(DisconnectNotificationQueue.isEligibleForStaging("", "", false, false, pkg, "imcall"));
+        assertTrue(NotificationDndPolicy.isCall(null, true, false));
+        assertTrue(NotificationDndPolicy.isCall("msg", false, true));
+        assertFalse(NotificationDndPolicy.isCall("msg", false, false));
+    }
+
     @Test public void detectsDndFromInterruptionFilterAndZenModeFallback() {
         assertFalse(NotificationDndPolicy.isPhoneDndActive(
                 NotificationDndPolicy.INTERRUPTION_FILTER_ALL, 0));

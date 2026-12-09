@@ -230,9 +230,15 @@ final class HealthSleepDndBridge {
         }
     }
 
+    static boolean isNativeCall(Bundle extras) {
+        return NotificationDndPolicy.isCall(extras.getString("data_category"),
+                extras.getBoolean("data_extra_send_call_wechat", false),
+                extras.getBoolean("data_extra_send_call_no_wechat", false));
+    }
+
     private String maybeForceSilentReminderTlv(Object rawTag, Object rawBundle) {
         if (!installed || !(rawTag instanceof Integer tag) || tag != TLV_TAG_REMINDER
-                || !(rawBundle instanceof Bundle bundle)) {
+                || !(rawBundle instanceof Bundle bundle) || isNativeCall(bundle)) {
             return null;
         }
         if (bundle.getBoolean(HealthWechatTakeover.PROXY, false)
@@ -270,7 +276,7 @@ final class HealthSleepDndBridge {
 
     /** Returns true when enabled 4-way silent-push rules would silence this notification bundle. */
     boolean wouldBeSilentByMode(Bundle bundle) {
-        return installed && bundle != null && (evaluateModeSilentReason(bundle) != null
+        return installed && bundle != null && !isNativeCall(bundle) && (evaluateModeSilentReason(bundle) != null
                 || (bundle.getBoolean(HealthWechatTakeover.PROXY, false)
                     && bundle.getBoolean(HealthWechatTakeover.QUIET, false)));
     }

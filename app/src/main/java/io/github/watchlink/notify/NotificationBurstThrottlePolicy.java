@@ -62,14 +62,13 @@ public final class NotificationBurstThrottlePolicy {
             boolean noWechatCall,
             boolean isReplay,
             boolean isBatteryAlert) {
-        if (isReplay || isBatteryAlert || wechatCall || noWechatCall) {
+        if (isReplay || isBatteryAlert || NotificationDndPolicy.isCall(category, wechatCall, noWechatCall)) {
             return true;
         }
         if (TargetProfile.CLOCK.packageName.equals(packageName)) {
             return true;
         }
-        return NotificationDndPolicy.CATEGORY_ALARM.equals(category)
-                || NotificationDndPolicy.CATEGORY_CALL.equals(category);
+        return NotificationDndPolicy.CATEGORY_ALARM.equals(category);
     }
 
     public synchronized void clear() {

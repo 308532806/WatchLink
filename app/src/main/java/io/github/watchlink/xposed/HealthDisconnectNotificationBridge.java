@@ -322,6 +322,10 @@ final class HealthDisconnectNotificationBridge {
                 if (extras == null) {
                     return chain.proceed();
                 }
+                if (extras.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_PUSH, false)
+                        && isEligibleBundle(extras)) {
+                    intent.putExtra(EXTRA_REMINDER_STATUS, 0);
+                }
                 boolean stageEnabled = settings.isNotifyDisconnectStageEnabled();
                 boolean eligibleForStage = stageEnabled && isEligibleBundle(extras);
                 if (eligibleForStage && (!watchConnected || !bluetoothEnabled)) {

@@ -66,11 +66,9 @@ public final class DisconnectNotificationQueue<T> {
             String category) {
         if (switchChangeType != null && !switchChangeType.isEmpty()) return false;
         if ("LIVE_NOTIFICATION_PUSH".equals(livePushType)) return false;
-        if (wechatCall || noWechatCall) return false;
+        if (NotificationDndPolicy.isCall(category, wechatCall, noWechatCall)) return false;
         if (TargetProfile.CLOCK.packageName.equals(packageName)) return false;
-        if (NotificationDndPolicy.CATEGORY_CALL.equals(category)
-                || "imcall".equals(category)
-                || NotificationDndPolicy.CATEGORY_ALARM.equals(category)) {
+        if (NotificationDndPolicy.CATEGORY_ALARM.equals(category)) {
             return false;
         }
         return true;

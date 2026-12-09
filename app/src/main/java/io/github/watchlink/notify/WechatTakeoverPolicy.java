@@ -15,8 +15,8 @@ public final class WechatTakeoverPolicy {
                                                   String switchChange, String livePush) {
         // Health 17.0.10.330 IntegratedServicesReceiver.a(Bundle,boolean,boolean) distinguishes
         // WeChat's ordinary messages from calls with these explicit flags, even with no category.
-        return "com.tencent.mm".equals(pkg) && !wechatCall && !otherCall
-                && !"call".equals(category) && !"imcall".equals(category) && !"alarm".equals(category)
+        return "com.tencent.mm".equals(pkg) && !NotificationDndPolicy.isCall(category, wechatCall, otherCall)
+                && !NotificationDndPolicy.CATEGORY_ALARM.equals(category)
                 && (switchChange == null || switchChange.isEmpty())
                 && (livePush == null || livePush.isEmpty());
     }
