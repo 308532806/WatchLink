@@ -98,6 +98,15 @@ public final class ModuleScope {
         }
     }
 
+    public enum TargetQueryState {
+        DISCONNECTED, UNSUPPORTED, QUERY_FAILED, READY;
+
+        static TargetQueryState fromVersion(boolean connected, int api) {
+            if (!connected) return DISCONNECTED;
+            return api >= XposedService.API_102 ? READY : UNSUPPORTED;
+        }
+    }
+
     public record RunningProcess(String name, int pid, TargetRuntime runtime) {}
 
     public record View(boolean frameworkConnected,
@@ -116,7 +125,7 @@ public final class ModuleScope {
                        boolean remotePrefsSupported,
                        boolean myDevicesGranted, boolean myDevicesActive, TargetRuntime myDevicesRuntime,
                        SettingsSnapshot settings,
-                       boolean ohealthGranted, List<RunningProcess> runningProcesses) {
+                       boolean ohealthGranted, List<RunningProcess> runningProcesses, TargetQueryState targetQuery) {
         public View(boolean frameworkConnected,
                     String frameworkName,
                     String frameworkVersion,
@@ -139,7 +148,7 @@ public final class ModuleScope {
                     clockRuntime, healthRuntime, calendarRuntime, wirelessRuntime,
                     umsRuntime, daemonRuntime, checking, requestPending, requestResult,
                     remotePrefsSupported, myDevicesGranted, myDevicesActive, myDevicesRuntime,
-                    settings, false, Collections.emptyList());
+                    settings, false, Collections.emptyList(), TargetQueryState.fromVersion(frameworkConnected, frameworkApiVersion));
         }
 
         public View(boolean frameworkConnected, String frameworkName, String frameworkVersion,
@@ -154,7 +163,8 @@ public final class ModuleScope {
                     clockRuntime, healthRuntime, calendarRuntime, TargetRuntime.ABSENT,
                     TargetRuntime.ABSENT, TargetRuntime.ABSENT, checking, requestPending, requestResult,
                     remotePrefsSupported, false, false, TargetRuntime.ABSENT,
-                    initialSettings(remoteEnabled, remoteCalendarEnabled), false, Collections.emptyList());
+                    initialSettings(remoteEnabled, remoteCalendarEnabled), false, Collections.emptyList(),
+                    TargetQueryState.fromVersion(frameworkConnected, frameworkApiVersion));
         }
 
         private static SettingsSnapshot initialSettings(Boolean enabled, Boolean calendar) {
@@ -239,7 +249,7 @@ public final class ModuleScope {
         }
 
         public boolean hasStaleTarget() {
-            return supportsApi102() && (runningProcesses.stream().anyMatch(p -> p.runtime().isStale()) || clockRuntime.isStale() || healthRuntime.isStale()
+            return targetQuery == TargetQueryState.READY && (runningProcesses.stream().anyMatch(p -> p.runtime().isStale()) || clockRuntime.isStale() || healthRuntime.isStale()
                     || daemonRuntime.isStale()
                     || (calendarGranted && calendarRuntime.isStale())
                     || (wirelessGranted && wirelessRuntime.isStale())
@@ -248,7 +258,7 @@ public final class ModuleScope {
         }
 
         public boolean canHotReloadAny() {
-            return supportsApi102()
+            return targetQuery == TargetQueryState.READY
                     && (!runningProcesses.isEmpty() || clockRuntime.isRunning() || healthRuntime.isRunning() || daemonRuntime.isRunning()
                     || calendarRuntime.isRunning() || wirelessRuntime.isRunning() || umsRuntime.isRunning()
                     || myDevicesRuntime.isRunning());
@@ -283,6 +293,7 @@ public final class ModuleScope {
     private static String frameworkName = "";
     private static String frameworkVersion = "";
     private static int frameworkApiVersion;
+    private static TargetQueryState targetQuery = TargetQueryState.DISCONNECTED;
     private static List<String> grants;
     private static boolean remotePrefsSupported;
     public static void writeNotifyRemovalSyncEnabled(boolean enabled, Consumer<Boolean> callback) {
@@ -749,20 +760,26 @@ public final class ModuleScope {
     public static void hotReloadTargets(Context owner, boolean onlyStale, Consumer<HotReloadResult> callback) {
         Context app = owner.getApplicationContext();
         worker.execute(() -> {
-            listen();
-            readFrameworkState();
-            XposedService service = framework;
-            if (service == null || service.getApiVersion() < XposedService.API_102) {
-                postReloadResult(callback, new HotReloadResult("UNSUPPORTED", Collections.emptyMap()));
-                return;
+            Consumer<HotReloadResult> deliver = report -> {
+                if (report.processes().isEmpty()) ProbeLog.info("HOT_RELOAD_PREFLIGHT result=" + report.status());
+                publish();
+                postReloadResult(callback, report);
+            };
+            try {
+                listen();
+                startHotReload(app, framework, onlyStale, deliver);
+            } catch (RuntimeException | LinkageError error) {
+                ProbeLog.failure("HOT_RELOAD_QUERY_FAILED", error);
+                deliver.accept(new HotReloadResult("QUERY_FAILED", Collections.emptyMap()));
             }
-            hotReloadApi102(app, service, onlyStale, callback);
         });
     }
 
-    private static void hotReloadApi102(Context app, XposedService service, boolean onlyStale, Consumer<HotReloadResult> callback) {
-        if (service.getApiVersion() < XposedService.API_102) {
-            postReloadResult(callback, new HotReloadResult("UNSUPPORTED", Collections.emptyMap()));
+    // Worker only. A failed query must never dispatch a partial or cached set of targets.
+    static void startHotReload(Context app, XposedService service, boolean onlyStale, Consumer<HotReloadResult> deliver) {
+        targetQuery = readRunningTargets(service);
+        if (targetQuery != TargetQueryState.READY) {
+            deliver.accept(new HotReloadResult(targetQuery.name(), Collections.emptyMap()));
             return;
         }
         Map<String, HookedTarget> candidates = new LinkedHashMap<>();
@@ -772,10 +789,28 @@ public final class ModuleScope {
             }
         });
         if (candidates.isEmpty()) {
-            postReloadResult(callback, new HotReloadResult("NO_TARGETS", Collections.emptyMap()));
+            deliver.accept(new HotReloadResult("NO_TARGETS", Collections.emptyMap()));
             return;
         }
 
+        // The SDK requires an API guard at the reload call site as well as the enumeration.
+        try {
+            dispatchReload(app, service, candidates, deliver);
+        } catch (RuntimeException | LinkageError error) {
+            clearTargets(TargetRuntime.UNSUPPORTED);
+            targetQuery = TargetQueryState.QUERY_FAILED;
+            deliver.accept(new HotReloadResult(targetQuery.name(), Collections.emptyMap()));
+        }
+    }
+
+    private static void dispatchReload(Context app, XposedService service, Map<String, HookedTarget> candidates,
+                                       Consumer<HotReloadResult> deliver) {
+        if (service.getApiVersion() < XposedService.API_102) {
+            clearTargets(TargetRuntime.UNSUPPORTED);
+            targetQuery = TargetQueryState.UNSUPPORTED;
+            deliver.accept(new HotReloadResult(targetQuery.name(), Collections.emptyMap()));
+            return;
+        }
         ProbeLog.info("HOT_RELOAD_REQUESTED");
         ReloadBatch batch = new ReloadBatch(new ArrayList<>(candidates.keySet()));
         AtomicBoolean finished = new AtomicBoolean();
@@ -783,8 +818,8 @@ public final class ModuleScope {
             if (!finished.compareAndSet(false, true)) return;
             HotReloadResult report = batch.result();
             ProbeLog.info("HOT_RELOAD_RESULT result=" + report.status());
+            deliver.accept(report);
             refresh(app, true);
-            postReloadResult(callback, report);
         };
         var timeout = worker.schedule(finish, HOT_RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         java.util.function.BiConsumer<String,String> onResult = (key, status) -> {
@@ -795,9 +830,16 @@ public final class ModuleScope {
         };
         candidates.forEach((key, target) -> {
             try {
-                service.hotReloadModule(target, null, (reloaded, res) -> worker.execute(() ->
-                        onResult.accept(key, res == null || res.status() == null ? "FAILED" : res.status().name())));
-            } catch (RuntimeException error) {
+                service.hotReloadModule(target, null, (reloaded, res) -> worker.execute(() -> {
+                    String status;
+                    try {
+                        status = res.status().name();
+                    } catch (RuntimeException | LinkageError error) {
+                        status = "FAILED";
+                    }
+                    onResult.accept(key, status);
+                }));
+            } catch (RuntimeException | LinkageError error) {
                 onResult.accept(key, "FAILED");
             }
         });
@@ -919,7 +961,6 @@ public final class ModuleScope {
 
     private static void listen() {
         if (listening) return;
-        listening = true;
         XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
             @Override public void onServiceBind(XposedService service) {
                 worker.execute(() -> {
@@ -937,6 +978,7 @@ public final class ModuleScope {
                 });
             }
         });
+        listening = true;
     }
 
     private static void changeService(XposedService service) {
@@ -947,14 +989,8 @@ public final class ModuleScope {
         frameworkApiVersion = 0;
         grants = null;
         remotePrefsSupported = false;
-        clockRuntime = TargetRuntime.UNSUPPORTED;
-        healthRuntime = TargetRuntime.UNSUPPORTED;
-        calendarRuntime = TargetRuntime.UNSUPPORTED;
-        wirelessRuntime = TargetRuntime.UNSUPPORTED;
-        umsRuntime = TargetRuntime.UNSUPPORTED;
-        myDevicesRuntime = TargetRuntime.UNSUPPORTED;
-        daemonRuntime = TargetRuntime.UNSUPPORTED;
-        runningTargets.clear();
+        clearTargets(TargetRuntime.UNSUPPORTED);
+        targetQuery = service == null ? TargetQueryState.DISCONNECTED : TargetQueryState.QUERY_FAILED;
         if (!awaiting.isEmpty()) result = "UNAVAILABLE";
         awaiting.clear();
         awaitingRequested = List.of();
@@ -977,24 +1013,15 @@ public final class ModuleScope {
     private static void readFrameworkState() {
         grants = null;
         remotePrefsSupported = false;
-        runningTargets.clear();
         XposedService service = framework;
-        if (service == null) {
-            clockRuntime = TargetRuntime.UNSUPPORTED;
-            healthRuntime = TargetRuntime.UNSUPPORTED;
-            calendarRuntime = TargetRuntime.UNSUPPORTED;
-            wirelessRuntime = TargetRuntime.UNSUPPORTED;
-            umsRuntime = TargetRuntime.UNSUPPORTED;
-            myDevicesRuntime = TargetRuntime.UNSUPPORTED;
-            daemonRuntime = TargetRuntime.UNSUPPORTED;
-            return;
-        }
+        targetQuery = readRunningTargets(service);
+        if (service == null) return;
         try {
             frameworkName = sanitizeLabel(service.getFrameworkName());
             frameworkVersion = sanitizeLabel(service.getFrameworkVersion());
-            frameworkApiVersion = service.getApiVersion();
         } catch (RuntimeException ignored) {
-            frameworkApiVersion = XposedService.API_101;
+            frameworkName = "";
+            frameworkVersion = "";
         }
         try {
             grants = service.getScope();
@@ -1011,58 +1038,58 @@ public final class ModuleScope {
                 ProbeLog.failure("REMOTE_PREFS_READ_FAILED", error);
             }
         }
-        if (service.getApiVersion() >= XposedService.API_102) {
-            try {
+    }
+
+    private static void clearTargets(TargetRuntime fallback) {
+        runningTargets.clear();
+        clockRuntime = fallback;
+        healthRuntime = fallback;
+        calendarRuntime = fallback;
+        wirelessRuntime = fallback;
+        umsRuntime = fallback;
+        myDevicesRuntime = fallback;
+        daemonRuntime = fallback;
+    }
+
+    private static TargetQueryState readRunningTargets(XposedService service) {
+        clearTargets(TargetRuntime.UNSUPPORTED);
+        frameworkApiVersion = 0;
+        if (service == null) return TargetQueryState.DISCONNECTED;
+        try {
+            final int apiVersion = service.getApiVersion();
+            frameworkApiVersion = apiVersion;
+            if (apiVersion >= XposedService.API_102) {
                 List<HookedTarget> targets = service.getRunningTargets();
-                clockRuntime = TargetRuntime.ABSENT;
-                healthRuntime = TargetRuntime.ABSENT;
-                calendarRuntime = TargetRuntime.ABSENT;
-                wirelessRuntime = TargetRuntime.ABSENT;
-                umsRuntime = TargetRuntime.ABSENT;
-                myDevicesRuntime = TargetRuntime.ABSENT;
-                daemonRuntime = TargetRuntime.ABSENT;
-                if (targets != null) {
-                    for (HookedTarget target : targets) {
-                        if (target == null || !TargetProfile.hostsModule(target.getProcessName())) continue;
-                        String proc = target.getProcessName();
-                        String state = target.getState() == null ? null : target.getState().name();
-                        TargetRuntime runtime = classifyState(state, target.getLoadedVersionCode());
-                        runningTargets.put(new RunningProcess(proc, target.getPid(), runtime), target);
-                        if (TargetProfile.CLOCK.isReminderProcess(proc)) {
-                            clockRuntime = runtime;
-                        } else if (TargetProfile.HEALTH.isReminderProcess(proc)) {
-                            healthRuntime = runtime;
-                        } else if (TargetProfile.HEALTH.isHealthDaemonProcess(proc)) {
-                            daemonRuntime = runtime;
-                        } else if (TargetProfile.CALENDAR.isReminderProcess(proc)) {
-                            calendarRuntime = runtime;
-                        } else if (TargetProfile.WIRELESS_SETTINGS.isReminderProcess(proc)) {
-                            wirelessRuntime = runtime;
-                        } else if (TargetProfile.UMS.isReminderProcess(proc)) {
-                            umsRuntime = runtime;
-                        } else if (TargetProfile.MY_DEVICES.isReminderProcess(proc)) {
-                            myDevicesRuntime = runtime;
-                        }
+                if (targets == null) return TargetQueryState.QUERY_FAILED;
+                clearTargets(TargetRuntime.ABSENT);
+                for (HookedTarget target : targets) {
+                    if (target == null || !TargetProfile.hostsModule(target.getProcessName())) continue;
+                    String proc = target.getProcessName();
+                    String state = target.getState() == null ? null : target.getState().name();
+                    TargetRuntime runtime = classifyState(state, target.getLoadedVersionCode());
+                    runningTargets.put(new RunningProcess(proc, target.getPid(), runtime), target);
+                    if (TargetProfile.CLOCK.isReminderProcess(proc)) {
+                        clockRuntime = runtime;
+                    } else if (TargetProfile.HEALTH.isReminderProcess(proc)) {
+                        healthRuntime = runtime;
+                    } else if (TargetProfile.HEALTH.isHealthDaemonProcess(proc)) {
+                        daemonRuntime = runtime;
+                    } else if (TargetProfile.CALENDAR.isReminderProcess(proc)) {
+                        calendarRuntime = runtime;
+                    } else if (TargetProfile.WIRELESS_SETTINGS.isReminderProcess(proc)) {
+                        wirelessRuntime = runtime;
+                    } else if (TargetProfile.UMS.isReminderProcess(proc)) {
+                        umsRuntime = runtime;
+                    } else if (TargetProfile.MY_DEVICES.isReminderProcess(proc)) {
+                        myDevicesRuntime = runtime;
                     }
                 }
-            } catch (RuntimeException error) {
-                runningTargets.clear();
-                clockRuntime = TargetRuntime.UNSUPPORTED;
-                healthRuntime = TargetRuntime.UNSUPPORTED;
-                calendarRuntime = TargetRuntime.UNSUPPORTED;
-                wirelessRuntime = TargetRuntime.UNSUPPORTED;
-                umsRuntime = TargetRuntime.UNSUPPORTED;
-                myDevicesRuntime = TargetRuntime.UNSUPPORTED;
-                daemonRuntime = TargetRuntime.UNSUPPORTED;
+                return TargetQueryState.READY;
             }
-        } else {
-            clockRuntime = TargetRuntime.UNSUPPORTED;
-            healthRuntime = TargetRuntime.UNSUPPORTED;
-            calendarRuntime = TargetRuntime.UNSUPPORTED;
-            wirelessRuntime = TargetRuntime.UNSUPPORTED;
-            umsRuntime = TargetRuntime.UNSUPPORTED;
-            myDevicesRuntime = TargetRuntime.UNSUPPORTED;
-            daemonRuntime = TargetRuntime.UNSUPPORTED;
+            return TargetQueryState.UNSUPPORTED;
+        } catch (RuntimeException | LinkageError error) {
+            clearTargets(TargetRuntime.UNSUPPORTED);
+            return TargetQueryState.QUERY_FAILED;
         }
     }
 
@@ -1134,7 +1161,7 @@ public final class ModuleScope {
                 remotePrefsSupported,
                 grants != null && grants.contains(TargetProfile.MY_DEVICES.packageName),
                 myDevicesActive, myDevicesRuntime, remoteSettings,
-                grants != null && grants.contains(io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH), Collections.unmodifiableList(new ArrayList<>(runningTargets.keySet())));
+                grants != null && grants.contains(io.github.watchlink.healthsync.HealthSyncConfig.OHEALTH), Collections.unmodifiableList(new ArrayList<>(runningTargets.keySet())), targetQuery);
     }
 
     private ModuleScope() {}

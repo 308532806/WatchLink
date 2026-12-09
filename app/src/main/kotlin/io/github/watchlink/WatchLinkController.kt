@@ -1371,8 +1371,6 @@ internal object WatchLinkController {
         ui = ui.copy(reloading = true, message = null)
         scope.launch {
             val outcome = hotReloadTargets(onlyStale)
-            delay(500L)
-            refreshAll(forceScope = true)
             ui = ui.copy(
                 reloading = false,
                 message = when (outcome.status()) {
@@ -1380,6 +1378,8 @@ internal object WatchLinkController {
                     "SUCCEEDED" -> "宿主已完成热重载，新版本模块已生效。"
                     "IN_PROGRESS" -> "宿主正在热重载，请稍后刷新查看结果。"
                     "UNSUPPORTED" -> "当前框架不支持热重载，请手动重启目标宿主应用。"
+                    "DISCONNECTED" -> "未连接到 LSPosed 服务，请连接后重试热重载。"
+                    "QUERY_FAILED" -> "读取 LSPosed 运行中宿主失败，请刷新后重试热重载。"
                     "NO_TARGETS" -> "当前没有需要热重载的运行中宿主。"
                     "PROCESS_DIED" -> "宿主进程已重启，请稍后刷新确认生效状态。"
                     else -> "热重载未完成，可稍后重试或手动重启宿主。"
@@ -1395,6 +1395,8 @@ internal object WatchLinkController {
                     "\n$process · $label"
                 }
             )
+            delay(500L)
+            refreshAll(forceScope = true)
         }
     }
 

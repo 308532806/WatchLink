@@ -2124,7 +2124,10 @@ private fun LazyListScope.runtimeOverview(state: WatchLinkUiState, onHotReload: 
             BasicComponent(
                 title = "热重载宿主",
                 summary = when {
-                    scope?.supportsApi102() != true -> "当前框架不支持热重载，请手动重启宿主。"
+                    scope == null -> "正在查询 LSPosed 服务。"
+                    scope.targetQuery() == ModuleScope.TargetQueryState.DISCONNECTED -> "未连接到 LSPosed 服务。"
+                    scope.targetQuery() == ModuleScope.TargetQueryState.QUERY_FAILED -> "读取运行中宿主失败，请刷新重试。"
+                    scope.targetQuery() == ModuleScope.TargetQueryState.UNSUPPORTED -> "当前框架不支持热重载，请手动重启宿主。"
                     !scope.canHotReloadAny() -> "暂无运行中的可热重载宿主。"
                     scope.hasStaleTarget() -> "检测到旧版本宿主，点击即可热重载（响铃中自动延后）。"
                     else -> "手动重载运行中宿主（响铃中自动延后）"
@@ -2679,6 +2682,7 @@ private fun frameworkSummaryText(scope: ModuleScope.View?): String {
     if (scope == null || !scope.frameworkConnected()) return "未连接到 LSPosed 服务"
     val name = scope.frameworkName().ifEmpty { "LSPosed" }
     val ver = if (scope.frameworkVersion().isEmpty()) "" else " ${scope.frameworkVersion()}"
+    if (scope.frameworkApiVersion() == 0) return "$name$ver · 无法读取 API 版本"
     val apiLabel = if (scope.supportsApi102()) "API ${scope.frameworkApiVersion()}（支持热重载）"
     else "API ${scope.frameworkApiVersion()}（兼容模式）"
     return "$name$ver · $apiLabel"

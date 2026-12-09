@@ -1,7 +1,13 @@
 package io.github.watchlink.setup;
 
 import io.github.watchlink.alarm.probe.TargetProfile;
+import io.github.libxposed.service.XposedService;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -133,6 +139,52 @@ public class ModuleScopeTest {
         assertEquals("SUCCEEDED", ModuleScope.summarizeHotReload(Set.of("SUCCEEDED")));
         assertEquals("FAILED", ModuleScope.summarizeHotReload(Set.of("SUCCEEDED", "FAILED")));
         assertEquals("UNSUPPORTED", ModuleScope.summarizeHotReload(Set.of("UNSUPPORTED", "SUCCEEDED")));
+    }
+
+    // Drive the real service wrapper through its AIDL interface without Android Binder or a device.
+    private static XposedService framework(IntSupplier api, Supplier<?> targets) throws Exception {
+        Class<?> aidl = Class.forName("io.github.libxposed.service.IXposedService");
+        Object binder = Proxy.newProxyInstance(aidl.getClassLoader(), new Class<?>[]{aidl},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getApiVersion" -> api.getAsInt();
+                    case "getRunningTargets" -> targets.get();
+                    default -> throw new AssertionError("Unexpected framework call: " + method.getName());
+                });
+        var ctor = XposedService.class.getDeclaredConstructor(aidl);
+        ctor.setAccessible(true);
+        return ctor.newInstance(binder);
+    }
+
+    private static void expectReloadStatus(String status, XposedService service) {
+        var replies = new ArrayList<ModuleScope.HotReloadResult>();
+        ModuleScope.startHotReload(null, service, false, replies::add);
+        assertEquals(List.of(new ModuleScope.HotReloadResult(status, java.util.Map.of())), replies);
+    }
+
+    @Test public void reloadOnlyReportsNoTargetsAfterAConfirmedEmptyApi102Query() throws Exception {
+        expectReloadStatus("DISCONNECTED", null);
+        expectReloadStatus("UNSUPPORTED", framework(() -> 101, () -> { throw new AssertionError(); }));
+        expectReloadStatus("QUERY_FAILED", framework(() -> { throw new IllegalStateException(); }, List::of));
+        expectReloadStatus("QUERY_FAILED", framework(() -> 102, () -> { throw new IllegalStateException(); }));
+        expectReloadStatus("QUERY_FAILED", framework(() -> 102, () -> null));
+        expectReloadStatus("NO_TARGETS", framework(() -> 102, List::of));
+    }
+
+    @Test public void binderLossAfterEnumeratingTargetsAlsoCompletesTheRequest() throws Exception {
+        Class<?> parcel = Class.forName("io.github.libxposed.service.HookedProcess");
+        Object process = parcel.getDeclaredConstructor().newInstance();
+        parcel.getField("processName").set(process, "com.huawei.health:PhoneService");
+        parcel.getField("state").setInt(process, parcel.getField("TARGET_STATE_STALE").getInt(null));
+        AtomicBoolean enumerated = new AtomicBoolean();
+        var service = framework(() -> {
+            if (enumerated.get()) throw new IllegalStateException("service disconnected");
+            return 102;
+        }, () -> {
+            enumerated.set(true);
+            return List.of(process);
+        });
+        expectReloadStatus("QUERY_FAILED", service);
+        assertTrue(enumerated.get());
     }
 
     @Test public void partialReloadTimeoutKeepsMissingProcessInTheReport() {
