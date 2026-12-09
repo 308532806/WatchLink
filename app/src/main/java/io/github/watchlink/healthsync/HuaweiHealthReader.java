@@ -165,11 +165,7 @@ public final class HuaweiHealthReader {
             }
         }
         if((mask&(1<<SyncRecord.SLEEP))!=0) {
-            List<SyncRecord> windows=rows.stream().filter(r->r.kind()==SyncRecord.SLEEP_WINDOW).toList();
-            // Assign a complete sleep session by its end time. The 48-hour overlap above only
-            // supplies its stages; it must never become a second, partial previous-night import.
-            if(!windows.isEmpty())rows.removeIf(r->r.kind()==SyncRecord.SLEEP&&windows.stream().noneMatch(w->r.start()<w.end()&&r.end()>w.start()));
-            else rows.removeIf(r->r.kind()==SyncRecord.SLEEP&&r.end()<=from);
+            retainSleepStages(rows, from);
             var nights=SleepTimeline.normalize(rows);List<SyncRecord> vitals=new ArrayList<>();
             Class<?> dictionary=Class.forName("com.huawei.hihealth.dictionary.utils.DicDataTypeUtil$DataType",false,loader);
             int hrv=((Number)HostDatabase.call(dictionary.getField("HEART_RATE_VARIABILITY_RMSSD").get(null),"value")).intValue();
@@ -196,6 +192,17 @@ public final class HuaweiHealthReader {
         long end=until,start=from;for(var r:workouts)end=Math.max(end,r.end());for(var r:ecgRows)end=Math.max(end,r.end());for(var r:unique.values()){end=Math.max(end,r.end());start=Math.min(start,r.start());}
         return new SyncBatch(hash(account+"\n"+mac.toUpperCase(Locale.ROOT)), start, end, new ArrayList<>(unique.values()),workouts,scaleRows,ecgRows);
     }
+    /** Retain lookback stages only when they belong to a report in this window. Independent
+     * unclassified naps belong to the window containing their end, even alongside a report. */
+    static void retainSleepStages(List<SyncRecord> rows, long from) {
+        List<SyncRecord> reports = rows.stream().filter(r -> r.kind() == SyncRecord.SLEEP_WINDOW).toList();
+        rows.removeIf(stage -> {
+            if (stage.kind() != SyncRecord.SLEEP) return false;
+            if (stage.end() > from && (reports.isEmpty() || stage.value() == 6)) return false;
+            return reports.stream().noneMatch(report -> stage.start() < report.end() && stage.end() > report.start());
+        });
+    }
+
     private Identity identity(String account,String mac)throws Exception {
         if(sessionIdentity!=null){if(!sessionIdentity.account().equals(account)||!sessionIdentity.mac().equals(mac))throw new IllegalStateException("HUAWEI_ACCOUNT_CHANGED");return sessionIdentity;}
         long user;
