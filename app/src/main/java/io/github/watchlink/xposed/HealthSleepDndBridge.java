@@ -62,8 +62,7 @@ final class HealthSleepDndBridge {
     private static final String KEY_LAST_FALL_ASLEEP_AT = "last_fall_asleep_at";
     private static final String KEY_LAST_WAKE_UP_AT = "last_wake_up_at";
     private static final String KEY_SAVED_SCREEN_TIMEOUT = "pending_restore_screen_timeout";
-    private static final int SLEEP_TEMP_SCREEN_TIMEOUT_MS = 1_000;
-    private static final int MIN_RESTORE_SCREEN_TIMEOUT_MS = 15_000;
+    private static final long SCREEN_TIMEOUT_RETRY_MS = 60_000L;
     private static final long SCREEN_TIMEOUT_RESTORE_FALLBACK_MS = 15_000L;
     private static final String SLEEP_CALLBACK_CLASS =
             "com.huawei.hwdevice.phoneprocess.mgr.btproxy.callback.BtProxySleepCallback";
@@ -117,11 +116,11 @@ final class HealthSleepDndBridge {
     }
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols, HostStartupCapture early) {
-        restorePendingScreenTimeoutIfAny();
         modeObserver.start();
         hookReady = installSleepActionHook(installer, symbols, early);
         silentPushHookReady = installSilentReminderHook(installer, symbols);
         installed = true;
+        restorePendingScreenTimeoutIfAny();
         if (startup != null) startup.attach((key, event) -> {
             if (event != null) worker.execute(() -> {
                 if (installed && io.github.watchlink.validation.PhoneRingWire.fresh(event.at(), event.elapsed(),
@@ -527,14 +526,6 @@ final class HealthSleepDndBridge {
     private synchronized void triggerScreenOffViaTimeout() {
         if (!installed || !hasWriteSettingsAccess()) return;
         try {
-            int saved = statePrefs.getInt(KEY_SAVED_SCREEN_TIMEOUT, -1);
-            int original = saved >= MIN_RESTORE_SCREEN_TIMEOUT_MS
-                    ? saved
-                    : Settings.System.getInt(app.getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, 60_000);
-            if (original < MIN_RESTORE_SCREEN_TIMEOUT_MS) {
-                original = 60_000;
-            }
-            statePrefs.edit().putInt(KEY_SAVED_SCREEN_TIMEOUT, original).apply();
             unregisterScreenOffRestoreLocked();
             BroadcastReceiver r = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
@@ -544,30 +535,53 @@ final class HealthSleepDndBridge {
                     }
                 }
             };
-            app.registerReceiver(r, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_EXPORTED);
+            app.registerReceiver(r, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
             screenOffRestoreReceiver = r;
             screenOffRestoreTask = worker.schedule(
                     this::restorePendingScreenTimeoutIfAny,
                     SCREEN_TIMEOUT_RESTORE_FALLBACK_MS,
                     TimeUnit.MILLISECONDS);
-            Settings.System.putInt(app.getContentResolver(),
-                    Settings.System.SCREEN_OFF_TIMEOUT, SLEEP_TEMP_SCREEN_TIMEOUT_MS);
-        } catch (RuntimeException ignored) {
+            if (!ScreenTimeoutOverride.begin(timeoutSettings)) restorePendingScreenTimeoutIfAny();
+        } catch (Exception unavailable) {
             restorePendingScreenTimeoutIfAny();
         }
     }
 
+    private final ScreenTimeoutOverride.Settings timeoutSettings = new ScreenTimeoutOverride.Settings() {
+        @Override public Integer pending() {
+            return statePrefs.contains(KEY_SAVED_SCREEN_TIMEOUT) ? statePrefs.getInt(KEY_SAVED_SCREEN_TIMEOUT, 0) : null;
+        }
+
+        @Override public boolean save(int original) {
+            return statePrefs.edit().putInt(KEY_SAVED_SCREEN_TIMEOUT, original).commit();
+        }
+
+        @Override public boolean clear() {
+            return statePrefs.edit().remove(KEY_SAVED_SCREEN_TIMEOUT).commit();
+        }
+
+        @Override public int read() throws Settings.SettingNotFoundException {
+            return Settings.System.getInt(app.getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT);
+        }
+
+        @Override public boolean write(int timeout) {
+            return hasWriteSettingsAccess()
+                    && Settings.System.putInt(app.getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, timeout);
+        }
+    };
+
     private synchronized void restorePendingScreenTimeoutIfAny() {
         unregisterScreenOffRestoreLocked();
-        int saved = statePrefs.getInt(KEY_SAVED_SCREEN_TIMEOUT, -1);
-        if (saved >= MIN_RESTORE_SCREEN_TIMEOUT_MS && hasWriteSettingsAccess()) {
-            try {
-                Settings.System.putInt(app.getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, saved);
-            } catch (RuntimeException ignored) {}
+        try {
+            if (ScreenTimeoutOverride.restore(timeoutSettings)) return;
+        } catch (Exception unavailable) {
+            ProbeLog.failure("HEALTH_SLEEP_TIMEOUT_RESTORE_PENDING", unavailable);
         }
-        if (saved != -1) {
-            try { statePrefs.edit().remove(KEY_SAVED_SCREEN_TIMEOUT).apply(); }
-            catch (RuntimeException ignored) {}
+        if (installed) {
+            try {
+                screenOffRestoreTask = worker.schedule(this::restorePendingScreenTimeoutIfAny,
+                        SCREEN_TIMEOUT_RETRY_MS, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.RejectedExecutionException stopping) { /* Retried at next install. */ }
         }
     }
 
