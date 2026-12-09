@@ -1,5 +1,6 @@
 package io.github.watchlink.notify;
 
+import static io.github.watchlink.notify.DisconnectNotificationQueue.Submission.*;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -9,6 +10,40 @@ import java.util.List;
 import org.junit.Test;
 
 public class DisconnectNotificationQueueTest {
+    @Test public void replayRefusalDoesNotRefreshExpiryAndLaterSuccessConsumesOnlyThatRevision() {
+        var q = new DisconnectNotificationQueue<String>(1000, 5);
+        q.stage("a", "first", 100, false);
+        var first = q.snapshotForDelivery(200).get(0);
+        assertEquals(FAILED, q.deliverIfCurrent(first, 200, () -> false));
+        assertEquals(100, q.snapshotForDelivery(400).get(0).stagedAtElapsedMs());
+        assertEquals(ACCEPTED, q.deliverIfCurrent(first, 450, () -> true));
+        assertTrue(q.isEmpty(460));
+
+        q.stage("a", "second", 500, false);
+        var second = q.snapshotForDelivery(505).get(0);
+        assertEquals(FAILED, q.deliverIfCurrent(second, 510, () -> false));
+        assertEquals(991, q.nextExpiryDelay(510));
+        assertEquals(-1, q.nextExpiryDelay(1501));
+        assertEquals(GONE, q.deliverIfCurrent(second, 1501, () -> { throw new AssertionError(); }));
+    }
+
+    @Test public void failedOrCompletedDeliveryCannotResurrectDeletedOrSupersededMessage() {
+        var q = new DisconnectNotificationQueue<String>();
+        q.stage("a", "old", 100, false);
+        var first = q.snapshotForDelivery(200).get(0);
+        assertEquals(FAILED, q.deliverIfCurrent(first, 210, () -> { q.removeByKey("a"); return false; }));
+        assertTrue(q.isEmpty(220));
+
+        q.stage("a", "old", 230, false);
+        var second = q.snapshotForDelivery(240).get(0);
+        assertEquals(ACCEPTED, q.deliverIfCurrent(second, 250, () -> {
+            q.stage("a", "replacement", 251, false);
+            return true;
+        }));
+        assertEquals("replacement", q.snapshotForDelivery(260).get(0).payload());
+        assertEquals(GONE, q.deliverIfCurrent(second, 260, () -> { throw new AssertionError(); }));
+    }
+
     @Test public void interruptedBatchKeepsOnlyUnsentItemsWithOriginalTtl() {
         var q = new DisconnectNotificationQueue<String>();
         q.stage("a", "first", 1_000, false);

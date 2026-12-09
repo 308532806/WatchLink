@@ -19,6 +19,8 @@ public final class DisconnectNotificationQueue<T> {
     public static final long TTL_MS = 60_000L;
     public static final int MAX_STAGED = 5;
 
+    public enum Submission { GONE, ACCEPTED, FAILED }
+
     public record DeliveryItem<T>(
             String dedupKey,
             T payload,
@@ -202,6 +204,36 @@ public final class DisconnectNotificationQueue<T> {
                     e.originallySilent(), forceSilent, e.revision()));
         }
         return out;
+    }
+
+    /**
+     * Invoked by the single delivery worker. Keep the entry available to cancellation or
+     * replacement during the host call. Only a successful submission consumes its revision.
+     */
+    public Submission deliverIfCurrent(DeliveryItem<T> item, long nowElapsedMs,
+                                    java.util.function.BooleanSupplier submit) {
+        synchronized (this) {
+            pruneExpiredLocked(nowElapsedMs);
+            Entry<T> current = entries.get(item.dedupKey());
+            if (current == null || current.revision() != item.revision()) return Submission.GONE;
+        }
+        if (!submit.getAsBoolean()) return Submission.FAILED;
+        synchronized (this) {
+            Entry<T> current = entries.get(item.dedupKey());
+            if (current != null && current.revision() == item.revision()) entries.remove(item.dedupKey());
+        }
+        return Submission.ACCEPTED;
+    }
+
+    /** Drops expired payloads and returns the delay until the next one must be released. */
+    public synchronized long nextExpiryDelay(long nowElapsedMs) {
+        pruneExpiredLocked(nowElapsedMs);
+        long delay = Long.MAX_VALUE;
+        for (Entry<T> entry : entries.values()) {
+            long age = nowElapsedMs - entry.stagedAtElapsedMs();
+            delay = Math.min(delay, ttlMs - age + 1);
+        }
+        return entries.isEmpty() ? -1 : delay;
     }
 
     /** Atomically claims only the still-current item immediately before dispatch. */
