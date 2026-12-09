@@ -34,8 +34,8 @@ public final class CloudPolicyRuntime {
         try(var store=new CloudPolicyStore(app)){
             // Room's encrypt/account services exist only in SportDaemonService. Never initialize
             // its database factory from the UI process. Keep the UI gate closed until migration.
-            if(service){store.migrate(HostDatabase.ohealth(loader,app));store.finishMigration();}
-            else if(!store.migrated()&&!CloudPolicyStartup.canLoad(false,CloudPolicyStore.legacyAbsent(app)))return false;
+            if(service){var nativeDb=HostDatabase.ohealth(loader,app);store.migrate(nativeDb);store.finishMigration(nativeDb);}
+            else if(!store.migrated()&&(store.hasSleepExclusions()||!CloudPolicyStartup.canLoad(false,CloudPolicyStore.legacyAbsent(app))))return false;
             synchronized(CloudPolicy.class){List<CloudPolicy.Range> rows=new ArrayList<>(store.read());rows.addAll(CloudPolicy.snapshot());CloudPolicy.replace(rows);}
             // Wake an already running UI once migration is proven, including when sync is disabled.
             if(service)app.sendBroadcast(new Intent(ACTION).setPackage(app.getPackageName()).putExtra("reload",true)

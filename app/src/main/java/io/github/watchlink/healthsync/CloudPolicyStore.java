@@ -9,8 +9,35 @@ public final class CloudPolicyStore implements AutoCloseable {
     private final SQLiteDatabase db;
     public CloudPolicyStore(Context app){db=app.openOrCreateDatabase("watchlink_cloud_policy_v2.db",0,null);db.enableWriteAheadLogging();try(var c=db.rawQuery("PRAGMA busy_timeout=5000",null)){c.moveToFirst();}
         db.execSQL("CREATE TABLE IF NOT EXISTS exclusions(account TEXT NOT NULL,data_table TEXT NOT NULL,from_time INTEGER NOT NULL,until_time INTEGER NOT NULL,from_date INTEGER NOT NULL,until_date INTEGER NOT NULL,PRIMARY KEY(account,data_table,from_date,until_date,from_time,until_time))");}
-    public boolean migrated(){try(var c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_complete'",null)){return c.moveToFirst();}}
-    public void finishMigration(){db.execSQL("CREATE TABLE IF NOT EXISTS migration_complete(version INTEGER)");}
+    public boolean migrated(){try(var c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_complete'",null)){if(!c.moveToFirst())return false;}
+        try(var c=db.rawQuery("SELECT 1 FROM migration_complete WHERE version=2",null)){return c.moveToFirst();}}
+    boolean hasSleepExclusions() {
+        try (var cursor = db.rawQuery("SELECT 1 FROM exclusions WHERE data_table='DBSleepTable' LIMIT 1", null)) {
+            return cursor.moveToFirst();
+        }
+    }
+    void finishMigration(HostDatabase nativeDb) throws Exception {
+        if (migrated()) return;
+        // The old ledger kept timestamps but no source time zone. Recover the date actually
+        // written by the host, including previously imported standalone evening naps.
+        List<CloudPolicy.Range> additions = new ArrayList<>();
+        for (var range : read()) {
+            if (!range.table().equals("DBSleepTable")) continue;
+            try (var rows = nativeDb.query("SELECT date,sleep_in_timestamp,sleep_out_timestamp FROM DBSleepDayStat "
+                    + "WHERE ssoid=? AND device_unique_id GLOB 'WatchLink:*' AND length(device_unique_id)=74 "
+                    + "AND sleep_in_timestamp<=? AND sleep_out_timestamp>=?",
+                    range.account(), Long.toString(range.until()), Long.toString(range.from()))) {
+                while (rows.moveToNext()) {
+                    int day = rows.getInt(0);
+                    for (String table : CloudPolicy.SLEEP_DAY_TABLES)
+                        additions.add(new CloudPolicy.Range(range.account(), table, rows.getLong(1), rows.getLong(2), day, day));
+                }
+            }
+        }
+        if (!additions.isEmpty()) save(additions);
+        db.execSQL("CREATE TABLE IF NOT EXISTS migration_complete(version INTEGER)");
+        db.execSQL("INSERT INTO migration_complete(version) VALUES(2)");
+    }
     public void save(Collection<CloudPolicy.Range> values){db.beginTransaction();try{
         List<CloudPolicy.Range> all=read();all.addAll(values);
         // Rewrite our small external ledger atomically; compaction also upgrades old daily rows.

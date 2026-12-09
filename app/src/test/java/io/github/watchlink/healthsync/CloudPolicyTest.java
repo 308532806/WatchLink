@@ -7,6 +7,21 @@ import org.junit.After;
 import static org.junit.Assert.*;
 
 public class CloudPolicyTest {
+    @Test public void protectsActualNativeSleepDayAcrossEveningAndYearBoundary() {
+        long at = java.time.Instant.parse("2026-12-31T21:00:00Z").toEpochMilli();
+        long end = at + 3600000;
+        var stage = new SyncRecord(SyncRecord.SLEEP, at, end, 3, 0, 0, 0, "UTC");
+        var report = new SyncRecord(SyncRecord.SLEEP_WINDOW, at, end, 0, 0, 0, 0, "UTC");
+        var batch = new SyncBatch("a".repeat(64), at, end, List.of(stage, report));
+        CloudPolicy.replace(CloudPolicy.imported("owner", batch));
+        for (String table : List.of("DBSleepDataStatTable", "DBSleepDayStat", "DBSleepHeartRateStat", "DBPhysicalMentalStat")) {
+            String filter = CloudPolicy.adaptSql("SELECT * FROM " + table + " WHERE sync_status=0");
+            assertTrue(filter, filter.contains("BETWEEN 20270101 AND 20270101"));
+            assertFalse(filter, filter.contains("20261231"));
+        }
+        assertTrue(CloudPolicy.adaptSql("SELECT * FROM DBSleepTable WHERE sync_status=0")
+                .contains("BETWEEN " + at + " AND " + end));
+    }
     @Test public void sleepOnlyImportProtectsHeartAndWakingDayWithoutAdjacentDates(){
         long start=java.time.Instant.parse("2026-12-31T22:00:00Z").toEpochMilli(),end=java.time.Instant.parse("2027-01-01T06:00:00Z").toEpochMilli();
         var hr=new SyncRecord(SyncRecord.SLEEP_HEART,start,end,60,50,80,0,"UTC");

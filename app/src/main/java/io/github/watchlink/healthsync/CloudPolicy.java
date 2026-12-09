@@ -47,8 +47,17 @@ public final class CloudPolicy {
     public static void reset(){loaded=false;ranges=List.of();}
     public static boolean loaded(){return loaded;}
     public static List<Range> snapshot(){return ranges;}
+    static final List<String> SLEEP_DAY_TABLES = List.of(
+            "DBSleepDataStatTable", "DBSleepDayStat", "DBSleepHeartRateStat", "DBPhysicalMentalStat");
+
     public static List<Range> imported(String account,SyncBatch batch){
         Map<String,Map<Integer,long[]>> affected=new HashMap<>();
+        List<Range> result = new ArrayList<>();
+        // The writer groups main sleep and naps by the normalized session's 20:00-based day.
+        for (var night : SleepTimeline.normalize(batch.records())) {
+            for (String table : SLEEP_DAY_TABLES)
+                result.add(new Range(account, table, night.start(), night.end(), night.dateKey(), night.dateKey()));
+        }
         for(var r:batch.records()){
             String[] tables=switch(r.kind()){
                 case SyncRecord.ACTIVITY,SyncRecord.ACTIVITY_MINUTE -> new String[]{"DBSportDataDetail","DBSportDataStat"};
@@ -56,8 +65,8 @@ public final class CloudPolicy {
                 case SyncRecord.HEART -> new String[]{"DBHeartRate","DBHeartRateDataStatTable","DBPhysicalMentalStat"};
                 case SyncRecord.OXYGEN -> new String[]{"DBBloodOxygenSaturation","DBBloodOxygenSaturationDataStat"};
                 case SyncRecord.STRESS -> new String[]{"DBStressTable","DBStressDataStatTable"};
-                case SyncRecord.SLEEP_HEART -> new String[]{"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat","DBHeartRate","DBHeartRateDataStatTable"};
-                case SyncRecord.SLEEP,SyncRecord.SLEEP_WINDOW,SyncRecord.BREATH,SyncRecord.SLEEP_OXYGEN,SyncRecord.SLEEP_HRV -> new String[]{"DBSleepTable","DBSleepDataStatTable","DBSleepDayStat","DBSleepIndex","DBSleepHeartRateStat","DBPhysicalMentalStat"};
+                case SyncRecord.SLEEP_HEART -> new String[]{"DBSleepTable","DBSleepIndex","DBHeartRate","DBHeartRateDataStatTable"};
+                case SyncRecord.SLEEP,SyncRecord.SLEEP_WINDOW,SyncRecord.BREATH,SyncRecord.SLEEP_OXYGEN,SyncRecord.SLEEP_HRV -> new String[]{"DBSleepTable","DBSleepIndex"};
                 case SyncRecord.HRV -> new String[]{"DBPhysicalMentalStatus","DBPhysicalMentalStat"};
                 case SyncRecord.WRIST,SyncRecord.WRIST_NIGHT -> new String[]{"DBWristTemperature","DBWristTemperatureStat"};
                 default -> new String[0];};
@@ -74,7 +83,7 @@ public final class CloudPolicy {
         for(var r:batch.workouts())add(affected,new String[]{"DBOneTimeSport","DBOneTimeSportStat"},r.start(),r.end(),r.start(),ZoneId.of(r.zone()));
         for(var r:batch.scales())add(affected,new String[]{"DBWeightBodyFatTable"},r.time(),r.time(),r.time(),ZoneId.systemDefault());
         for(var r:batch.ecgs())add(affected,new String[]{"DBECGRecord"},r.start(),r.end(),r.start(),ZoneId.systemDefault());
-        List<Range> result=new ArrayList<>();affected.forEach((table,days)->days.forEach((date,span)->result.add(new Range(account,table,span[0],span[1],date,date))));return result;
+        affected.forEach((table,days)->days.forEach((date,span)->result.add(new Range(account,table,span[0],span[1],date,date))));return result;
     }
     private static void add(Map<String,Map<Integer,long[]>> affected,String[] tables,long from,long until,long stamp,ZoneId zone){
         LocalDate d=Instant.ofEpochMilli(stamp).atZone(zone).toLocalDate();int date=d.getYear()*10000+d.getMonthValue()*100+d.getDayOfMonth();
