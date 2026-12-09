@@ -26,4 +26,20 @@ public class HealthSyncConfigTest {
             assertEquals("Mask "+bits,before,HealthSyncConfig.mask(preferences(enabled)));
         }
     }
+    @Test public void theNextWriteChecksBothTheCurrentDomainAndMasterSwitch() throws Exception {
+        for (String disabled : List.of(HealthSyncConfig.ENABLED, HealthSyncConfig.HRV)) {
+            Set<String> enabled = new HashSet<>(List.of(HealthSyncConfig.ENABLED, HealthSyncConfig.HRV, HealthSyncConfig.HEART));
+            var prefs = preferences(enabled);
+            List<SyncRecord> points = new ArrayList<>();
+            for (int i = 1; i <= 257; i++) points.add(new SyncRecord(SyncRecord.HRV, i, i+1, 30, 0, 0, 0, "UTC"));
+            List<SyncRecord> committed = new ArrayList<>();
+            assertThrows(IllegalStateException.class, () -> HrvImport.write(points, t -> false, batch -> {
+                HealthSyncConfig.requireEnabled(prefs, 1 << SyncRecord.HRV);
+                committed.addAll(batch);
+                enabled.remove(disabled);
+            }));
+            assertEquals(256, committed.size());
+            if (disabled.equals(HealthSyncConfig.HRV)) HealthSyncConfig.requireEnabled(prefs, 1 << SyncRecord.HEART);
+        }
+    }
 }

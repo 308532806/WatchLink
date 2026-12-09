@@ -32,17 +32,31 @@ public final class HealthSyncConfig {
     public static int mask(android.content.Context context, android.content.SharedPreferences prefs) {
         return installed(context) ? mask(prefs) : 0;
     }
+    private record Metric(int mask, String key) {}
+    private static final List<Metric> METRICS = List.of(
+            new Metric(1 << SyncRecord.ACTIVITY, ACTIVITY), new Metric(1 << SyncRecord.HEART, HEART),
+            new Metric(1 << SyncRecord.OXYGEN, OXYGEN), new Metric(1 << SyncRecord.STRESS, STRESS),
+            new Metric((1 << SyncRecord.SLEEP) | (1 << SyncRecord.BREATH), SLEEP),
+            new Metric(1 << WORKOUT_BIT, WORKOUT), new Metric(1 << SyncRecord.HRV, HRV),
+            new Metric(1 << SCALE_BIT, SCALE), new Metric(1 << SyncRecord.WRIST, WRIST),
+            new Metric(1 << ECG_BIT, ECG));
+
     public static int mask(android.content.SharedPreferences prefs) {
+        return enabledMask(prefs, ~0);
+    }
+
+    private static int enabledMask(android.content.SharedPreferences prefs, int requested) {
         if (prefs == null || !prefs.getBoolean(ENABLED, false)) return 0;
-        int mask=0;
-        for (int i=1;i<=5;i++) if(prefs.getBoolean(KEYS.get(i),false)) mask|=1<<i;
-        if ((mask & (1<<SyncRecord.SLEEP))!=0) mask|=1<<SyncRecord.BREATH;
-        if(prefs.getBoolean(WORKOUT,false))mask|=1<<WORKOUT_BIT;
-        if(prefs.getBoolean(HRV,false))mask|=1<<SyncRecord.HRV;
-        if(prefs.getBoolean(SCALE,false))mask|=1<<SCALE_BIT;
-        if(prefs.getBoolean(WRIST,false))mask|=1<<SyncRecord.WRIST;
-        if(prefs.getBoolean(ECG,false))mask|=1<<ECG_BIT;
-        return mask;
+        int enabled = 0;
+        for (Metric metric : METRICS) {
+            if ((requested & metric.mask()) != 0 && prefs.getBoolean(metric.key(), false)) enabled |= metric.mask();
+        }
+        return enabled;
+    }
+
+    public static void requireEnabled(android.content.SharedPreferences prefs, int requested) {
+        if (requested == 0 || (enabledMask(prefs, requested) & requested) != requested)
+            throw new IllegalStateException("SYNC_DISABLED");
     }
     private HealthSyncConfig() {}
 }

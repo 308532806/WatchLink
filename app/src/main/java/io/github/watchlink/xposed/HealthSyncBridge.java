@@ -196,22 +196,23 @@ final class HealthSyncBridge implements AutoCloseable {
             String known = single ? "" : checkpoint.knownForPull(System.currentTimeMillis());
             try {
                 var result=session.pull(requested,window.from(),window.until(),known);
+                HealthSyncConfig.requireEnabled(settings, requested);
                 if (result.unchanged()) {
                     checkpoint.unchangedAt(System.currentTimeMillis()).save(prefs, key);
                     unchanged++;
                     continue;
                 }
                 if(!session.history().source().equals(result.batch().source()))throw new IllegalStateException("SOURCE_ACCOUNT_CHANGED");
-                if((HealthSyncConfig.mask(app,settings)&requested)!=requested)throw new IllegalStateException("SYNC_DISABLED");
                 if(single&&result.batch().records().isEmpty())continue;
                 if(result.batch().records().isEmpty()&&result.batch().workouts().isEmpty()&&result.batch().scales().isEmpty()&&result.batch().ecgs().isEmpty()) {
                     SyncWindowCheckpoint.verified(result.digest(), System.currentTimeMillis()).save(prefs, key);
                     unchanged++;
                     continue;
                 }
-                String detail=writer.write(result.batch(),single);outcomes.add(window.key()+"："+detail);
+                String detail=writer.write(result.batch(),single,requested);outcomes.add(window.key()+"："+detail);
                 if(writer.changed())changedMask|=requested;
                 if (writer.succeeded()) {
+                    HealthSyncConfig.requireEnabled(settings, requested);
                     // A single-heart diagnostic writes just one sample from the source window.
                     if (!single) SyncWindowCheckpoint.verified(result.digest(), System.currentTimeMillis()).save(prefs, key);
                     changed++;

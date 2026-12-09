@@ -27,6 +27,8 @@ public final class OHealthWriter {
     private final android.content.SharedPreferences progress;
     private final long deadline=android.os.SystemClock.elapsedRealtime()+8*60000;
     private String device;
+    // One writer runs on the target's serial worker. Account/widget checks outside a write use zero.
+    private int writingMask;
     private int inserted, unchanged;
     private final List<String> outcomes=new ArrayList<>();
     private int failures,skipped;
@@ -54,10 +56,21 @@ public final class OHealthWriter {
     private void guard() throws Exception {
         if(android.os.SystemClock.elapsedRealtime()>deadline) throw new IllegalStateException("BATCH_DEADLINE");
         if (Thread.currentThread().isInterrupted() || !enabled.getAsBoolean()) throw new IllegalStateException("SYNC_DISABLED");
+        if (writingMask != 0) HealthSyncConfig.requireEnabled(settings, writingMask);
         if (!account.equals(currentAccount())) throw new IllegalStateException("OPPO_ACCOUNT_CHANGED");
     }
     public void checkAccount()throws Exception{guard();}
-    public String write(SyncBatch batch, boolean singleHeart) throws Exception {
+    public String write(SyncBatch batch, boolean singleHeart, int requestedMask) throws Exception {
+        HealthSyncConfig.requireEnabled(settings, requestedMask);
+        writingMask = requestedMask;
+        try {
+            return writeWindow(batch, singleHeart);
+        } finally {
+            writingMask = 0;
+        }
+    }
+
+    private String writeWindow(SyncBatch batch, boolean singleHeart) throws Exception {
         inserted=unchanged=failures=skipped=0;outcomes.clear();
         guard(); device = "WatchLink:" + batch.source();
         if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true)) {
@@ -735,7 +748,7 @@ public final class OHealthWriter {
     private void inRoomTransaction(RoomTask task) throws Exception {
         Exception[] failure={null};
         HostDatabase.call(db.room,"runInTransaction",new Class<?>[]{Runnable.class},(Runnable)()-> {
-            try { task.run(); } catch(Exception e) { failure[0]=e; throw new IllegalStateException("ROOM_SYNC_ABORTED",e); }
+            try { guard(); task.run(); guard(); } catch(Exception e) { failure[0]=e; throw new IllegalStateException("ROOM_SYNC_ABORTED",e); }
         });
         if(failure[0]!=null) throw failure[0];
         db.notifyChanges();guard();
