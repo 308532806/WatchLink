@@ -19,6 +19,7 @@ import io.github.watchlink.healthsync.HostDatabase;
 import io.github.watchlink.healthsync.HuaweiHealthReader;
 import io.github.watchlink.healthsync.SyncBatch;
 import io.github.watchlink.healthsync.SyncWindowPlan;
+import io.github.watchlink.healthsync.SyncWindowCheckpoint;
 import io.github.watchlink.healthsync.SleepTimeline;
 import io.github.watchlink.healthsync.HealthSyncTransport;
 import io.github.watchlink.healthsync.OHealthWriter;
@@ -191,20 +192,30 @@ final class HealthSyncBridge implements AutoCloseable {
             final int requested=window.mask();if((HealthSyncConfig.mask(app,settings)&requested)!=requested)continue;
             // A new adapter release must revalidate old native rows even if Huawei is unchanged.
             String key=prefix+window.key();
-            String known=System.currentTimeMillis()-prefs.getLong(key+":verified",0)<86400000?prefs.getString(key,""):"";
-            if(single)known="";
+            var checkpoint = SyncWindowCheckpoint.read(prefs, key);
+            String known = single ? "" : checkpoint.knownForPull(System.currentTimeMillis());
             try {
                 var result=session.pull(requested,window.from(),window.until(),known);
-                if(result.unchanged()){prefs.edit().putLong(key+":verified",System.currentTimeMillis()).apply();unchanged++;continue;}
+                if (result.unchanged()) {
+                    checkpoint.unchangedAt(System.currentTimeMillis()).save(prefs, key);
+                    unchanged++;
+                    continue;
+                }
                 if(!session.history().source().equals(result.batch().source()))throw new IllegalStateException("SOURCE_ACCOUNT_CHANGED");
                 if((HealthSyncConfig.mask(app,settings)&requested)!=requested)throw new IllegalStateException("SYNC_DISABLED");
                 if(single&&result.batch().records().isEmpty())continue;
                 if(result.batch().records().isEmpty()&&result.batch().workouts().isEmpty()&&result.batch().scales().isEmpty()&&result.batch().ecgs().isEmpty()) {
-                    prefs.edit().putString(key,result.digest()).putLong(key+":verified",System.currentTimeMillis()).apply();unchanged++;continue;
+                    SyncWindowCheckpoint.verified(result.digest(), System.currentTimeMillis()).save(prefs, key);
+                    unchanged++;
+                    continue;
                 }
                 String detail=writer.write(result.batch(),single);outcomes.add(window.key()+"："+detail);
                 if(writer.changed())changedMask|=requested;
-                if(writer.succeeded()){prefs.edit().putString(key,result.digest()).putLong(key+":verified",System.currentTimeMillis()).apply();changed++;}else failed++;
+                if (writer.succeeded()) {
+                    // A single-heart diagnostic writes just one sample from the source window.
+                    if (!single) SyncWindowCheckpoint.verified(result.digest(), System.currentTimeMillis()).save(prefs, key);
+                    changed++;
+                } else failed++;
             }catch(Exception error){
                 String reason=code(error);if(reason.equals("OPPO_ACCOUNT_CHANGED")||reason.equals("SOURCE_ACCOUNT_CHANGED")||reason.equals("SYNC_DISABLED"))throw error;
                 if(java.util.Set.of("SOURCE_WINDOW_TOO_LARGE","BATCH_TOO_LARGE","WORKOUT_WINDOW_TOO_LARGE","ECG_WINDOW_TOO_LARGE","SCALE_WINDOW_TOO_LARGE","ACTIVITY_MINUTE_LIMIT").contains(reason)) {
@@ -243,7 +254,7 @@ final class HealthSyncBridge implements AutoCloseable {
     }
     private static boolean historyDone(SharedPreferences prefs,String prefix,io.github.watchlink.healthsync.SyncWindowPlan.Window w,long now) {
         String key=prefix+w.key();
-        if(io.github.watchlink.healthsync.SyncHistory.fresh(prefs.getLong(key+":verified",0),now))return true;
+        if(io.github.watchlink.healthsync.SyncHistory.fresh(prefs.getLong(key+":sourceChecked",0),now))return true;
         if(prefs.getBoolean(key+":split",false)) {
             var halves=w.split();if(!halves.isEmpty()&&halves.stream().allMatch(h->historyDone(prefs,prefix,h,now)))return true;
         }
