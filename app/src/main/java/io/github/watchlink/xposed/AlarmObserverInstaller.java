@@ -78,11 +78,12 @@ final class AlarmObserverInstaller {
         CalendarSymbolResolver.Symbols preScannedCalendar = null;
         try {
             Context context = readyApplication;
+            if (context == null && profile == TargetProfile.CLOCK) context = WatchLinkModule.currentHostApplication();
             if (context == null) {
                 String appGetter = profile == TargetProfile.CALENDAR ? "t" : "k";
                 if (profile == TargetProfile.CLOCK) {
                     preScannedClock = ClockSymbolResolver.scanApk(sources);
-                    if (preScannedClock != null) appGetter = preScannedClock.applicationGetter();
+                    appGetter = preScannedClock == null ? null : preScannedClock.applicationGetter();
                 } else if (profile == TargetProfile.CALENDAR) {
                     preScannedCalendar = CalendarSymbolResolver.scanApk(sources);
                     if (preScannedCalendar != null) appGetter = preScannedCalendar.applicationGetter();
@@ -117,36 +118,8 @@ final class AlarmObserverInstaller {
 
             boolean localControl = false;
             if (profile == TargetProfile.CLOCK) {
-                ApkSymbolCache symbolCache = new ApkSymbolCache(hostContext, "clock");
-                ClockSymbolResolver.Symbols symbols = preScannedClock != null
-                        ? preScannedClock : ClockSymbolResolver.resolve(symbolCache, sources);
-                if (symbols == null) {
-                    ProbeLog.info("CLOCK_SYMBOLS_RESOLVED source=CLOCK resolver=UNAVAILABLE");
-                    throw new NoSuchMethodException("Clock symbols unavailable");
-                }
-                if (preScannedClock != null) {
-                    symbolCache.write(ApkSymbolCache.fingerprint(ClockSymbolResolver.SCHEMA, sources), symbols.toMap());
-                }
-                ProbeLog.info("CLOCK_SYMBOLS_RESOLVED source=CLOCK resolver=" + symbols.source());
-
-                Class<?> occurrence = target(symbols.occurrenceClass());
-                Class<?> alarmModel = target(symbols.alarmModelClass());
-                Class<?> service = target(ClockSymbolResolver.SERVICE);
-                if (!android.app.Service.class.isAssignableFrom(service)) {
-                    throw new NoSuchMethodException("Clock service");
-                }
-                ClockNovemberLive live = new ClockNovemberLive(this, occurrence, alarmModel, service, symbols);
-                clockLive = live;
-                live.install(this, occurrence, service, symbols, earlyClock);
-                active.set(true);
-                if (live.actions != null) {
-                    localControl = symbols.actionContractVerified() && live.actions.actionsResolved();
-                    if (!localControl) {
-                        ProbeLog.info("REMINDER_CLOCK_ACTIONS_UNAVAILABLE");
-                    }
-                    live.actions.registerVerified(hostContext, settings, localControl, symbols.source());
-                }
-                live.attachEarly();
+                localControl = installClockAlarms(sources, settings, preScannedClock);
+                if (closed.get()) return;
                 clockTimer = new ClockCountdownBridge(hostContext, settings);
                 try { clockTimer.install(this, sources, earlyHost); }
                 catch (Exception | LinkageError unavailable) {
@@ -217,6 +190,50 @@ final class AlarmObserverInstaller {
         }
     }
 
+    private boolean installClockAlarms(String[] sources, HostSettings settings, ClockSymbolResolver.Symbols preScannedClock) {
+        try {
+            ApkSymbolCache symbolCache = new ApkSymbolCache(hostContext, "clock");
+            ClockSymbolResolver.Symbols symbols = preScannedClock != null
+                    ? preScannedClock : ClockSymbolResolver.resolve(symbolCache, sources);
+            if (symbols == null) {
+                ProbeLog.info("CLOCK_SYMBOLS_RESOLVED source=CLOCK resolver=UNAVAILABLE");
+                throw new NoSuchMethodException("Clock symbols unavailable");
+            }
+            if (preScannedClock != null) {
+                symbolCache.write(ApkSymbolCache.fingerprint(ClockSymbolResolver.SCHEMA, sources), symbols.toMap());
+            }
+            ProbeLog.info("CLOCK_SYMBOLS_RESOLVED source=CLOCK resolver=" + symbols.source());
+
+            Class<?> occurrence = target(symbols.occurrenceClass());
+            Class<?> alarmModel = target(symbols.alarmModelClass());
+            Class<?> service = target(ClockSymbolResolver.SERVICE);
+            if (!android.app.Service.class.isAssignableFrom(service)) {
+                throw new NoSuchMethodException("Clock service");
+            }
+            ClockNovemberLive live = new ClockNovemberLive(this, occurrence, alarmModel, service, symbols);
+            clockLive = live;
+            live.install(this, occurrence, service, symbols, earlyClock);
+            activate();
+            boolean localControl = false;
+            if (live.actions != null) {
+                localControl = symbols.actionContractVerified() && live.actions.actionsResolved();
+                if (!localControl) {
+                    ProbeLog.info("REMINDER_CLOCK_ACTIONS_UNAVAILABLE");
+                }
+                live.actions.registerVerified(hostContext, settings, localControl, symbols.source());
+            }
+            live.attachEarly();
+            return localControl;
+        } catch (Exception | LinkageError unavailable) {
+            // Only alarm hooks have been installed at this point. Timer capture owns its
+            // early hooks separately and still performs its own contract and URI checks.
+            rollbackHooks();
+            closeClockAlarms();
+            ProbeLog.failure("CLOCK_ALARM_UNAVAILABLE", unavailable);
+            return false;
+        }
+    }
+
     synchronized boolean isBusy() {
         return (earlyHost != null && earlyHost.busy()) || (earlyClock != null && earlyClock.busy())
                 || (clockTimer != null && clockTimer.busy()) || (clockLive != null && clockLive.hasActiveRing())
@@ -228,10 +245,7 @@ final class AlarmObserverInstaller {
         closed.set(true);
         active.set(false);
         if (earlyHost != null) { earlyHost.close(); earlyHost = null; }
-        if (earlyClock != null) {
-            earlyClock.close();
-            earlyClock = null;
-        }
+        closeClockAlarms();
         Context ctx = hostContext;
         if (unlockReceiver != null && ctx != null) {
             try { ctx.unregisterReceiver(unlockReceiver); } catch (RuntimeException ignored) {}
@@ -248,11 +262,6 @@ final class AlarmObserverInstaller {
         if (clockTimer != null) {
             clockTimer.close();
             clockTimer = null;
-        }
-        if (clockLive != null) {
-            try { clockLive.close(); }
-            catch (RuntimeException failure) { ProbeLog.failure("CLOCK_ACTION_UNREGISTER_FAILED", failure); }
-            clockLive = null;
         }
         if (calendarLive != null) {
             try { calendarLive.close(); } catch (RuntimeException ignored) {}
@@ -281,11 +290,23 @@ final class AlarmObserverInstaller {
         rollbackHooks();
     }
 
+    private synchronized void closeClockAlarms() {
+        if (earlyClock != null) {
+            earlyClock.close();
+            earlyClock = null;
+        }
+        if (clockLive != null) {
+            try { clockLive.close(); }
+            catch (RuntimeException failure) { ProbeLog.failure("CLOCK_ACTION_UNREGISTER_FAILED", failure); }
+            clockLive = null;
+        }
+    }
+
     private Context legacyApplicationContext(TargetProfile target, String appGetter)
             throws ReflectiveOperationException {
         ClockValueAccessor clockApplication = null;
         Method getter = null;
-        if (target == TargetProfile.CLOCK) {
+        if (target == TargetProfile.CLOCK && appGetter != null) {
             Class<?> application = target(ClockSymbolResolver.APPLICATION);
             if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Clock application");
             clockApplication = ClockValueAccessor.bind(application, appGetter, application, true);
@@ -296,13 +317,16 @@ final class AlarmObserverInstaller {
         } else if (target == TargetProfile.WIRELESS_SETTINGS || target == TargetProfile.UMS
                 || target == TargetProfile.MY_DEVICES) {
             return null;
-        } else {
+        } else if (target == TargetProfile.HEALTH) {
             getter = staticMethod(target("com.huawei.hwcommonmodel.application.BaseApplication"),
                     "getContext", Context.class);
         }
         for (int i = 0; i < 30; i++) {
             if (closed.get()) return null;
-            Context app = (Context) (clockApplication != null ? clockApplication.read(null) : getter.invoke(null));
+            Context app;
+            if (clockApplication != null) app = (Context) clockApplication.read(null);
+            else if (getter != null) app = (Context) getter.invoke(null);
+            else app = WatchLinkModule.currentHostApplication();
             if (app != null && app.getApplicationContext() != null) return app.getApplicationContext();
             try { Thread.sleep(i < 5 ? 10 : 200); }
             catch (InterruptedException interrupted) {

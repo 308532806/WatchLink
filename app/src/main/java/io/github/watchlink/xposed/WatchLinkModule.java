@@ -407,7 +407,7 @@ public final class WatchLinkModule extends XposedModule {
         return sources;
     }
 
-    private static Context currentHostApplication() {
+    static Context currentHostApplication() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object app = at.getMethod("currentApplication").invoke(null);
