@@ -22,6 +22,14 @@ public class MyDevicesPanelIdentityTest {
         assertNull(MyDevicesPanelIdentity.resolve(null, "AA:BB:CC:DD:EE:01", null));
     }
 
+    @Test public void nativeRouteStillMatchesAfterRestartWithoutAnAddressInTheCache() {
+        String address = "11:22:33:44:55:66";
+        String id = MyDevicesCardCodec.syntheticDeviceId(address, null);
+        var cached = new MyDevicesCardCodec.CardSnapshot(id, "Watch", "", false, 77, false, 10);
+        assertEquals(id, MyDevicesPanelIdentity.resolve("", address, cached));
+        assertNull(MyDevicesPanelIdentity.resolve("", "11:22:33:44:55:67", cached));
+    }
+
     @Test public void missingOrMalformedAddressesNeverMatchEachOther() {
         assertNull(MyDevicesPanelIdentity.resolve("native-device", "", watch("")));
         assertNull(MyDevicesPanelIdentity.resolve("native-device", "unknown", watch("unknown")));

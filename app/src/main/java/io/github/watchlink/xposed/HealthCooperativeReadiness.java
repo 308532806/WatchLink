@@ -176,16 +176,23 @@ final class HealthCooperativeReadiness {
     WatchDeviceInfo readWatchDeviceInfo() { return readWatchDeviceInfo(false, ""); }
 
     /** Bound-device metadata is for presentation only, never evidence of connection. */
-    WatchDeviceInfo readWatchDeviceInfo(boolean includeBound, String expectedKey) {
+    WatchDeviceInfo readWatchDeviceInfo(boolean includeBound, String expectedCardId) {
         try {
             List<?> devices = connectedDevices(mainDevices);
             boolean isConnected = devices != null && !devices.isEmpty();
             if (!isConnected && includeBound && boundDevices != null) {
                 devices = connectedDevices(boundDevices);
                 if (devices == null) return WatchDeviceInfo.DISCONNECTED;
-                if (expectedKey != null && !expectedKey.isBlank()) {
+                if (expectedCardId != null && !expectedCardId.isBlank()) {
                     java.util.ArrayList<Object> matching = new java.util.ArrayList<>();
-                    for(Object candidate:devices)if(candidate!=null&&expectedKey.equalsIgnoreCase((String)identify.invoke(candidate)))matching.add(candidate);
+                    for (Object candidate : devices) {
+                        if (candidate == null) continue;
+                        String address = (String) identify.invoke(candidate);
+                        if (address != null && !address.isEmpty() && expectedCardId.equals(
+                                io.github.watchlink.mydevices.MyDevicesCardCodec.syntheticDeviceId(address, null))) {
+                            matching.add(candidate);
+                        }
+                    }
                     devices=matching;
                 }
                 if (devices.size() != 1) return WatchDeviceInfo.DISCONNECTED;

@@ -460,7 +460,7 @@ final class MyDevicesWatchPanel implements AutoCloseable {
                     BuildConfig.APPLICATION_ID + ".mydevices_card_cache_v1", Context.MODE_PRIVATE);
             MyDevicesCardCodec.CardSnapshot snapshot = new MyDevicesCardCodec.CardSnapshot(
                     prefs.getString("deviceId", ""), prefs.getString("watchName", ""),
-                    prefs.getString("mac", ""), false, -1, false, prefs.getLong("updatedAt", 0));
+                    "", false, -1, false, prefs.getLong("updatedAt", 0));
             if (!closed && knownWatch == null && snapshot.valid()) knownWatch = snapshot;
         } catch (RuntimeException error) {
             ProbeLog.failure("MYDEVICES_PANEL_IDENTITY_CACHE_FAILED", error);

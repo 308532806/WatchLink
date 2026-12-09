@@ -284,7 +284,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         String name = MyDevicesCardCodec.sanitizeDisplayName(snap.watchName());
         String rawMac = snap.rawMac() == null ? "" : snap.rawMac();
         if (!snap.connected() && rawMac.isEmpty() && snap.watchName().isEmpty()) return;
-        String deviceId = MyDevicesCardCodec.syntheticDeviceId(rawMac, name);
+        String deviceId = snap.identity().cardId();
+        if (deviceId.isEmpty()) return;
         MyDevicesCardCodec.CardSnapshot card = new MyDevicesCardCodec.CardSnapshot(
                 deviceId, name, rawMac, snap.connected(),
                 snap.batteryPercent(), snap.charging(),

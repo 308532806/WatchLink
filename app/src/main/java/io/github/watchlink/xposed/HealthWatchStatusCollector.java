@@ -8,6 +8,8 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.mydevices.MyDevicesCardCodec;
+import io.github.watchlink.healthsync.HuaweiHealthReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -50,10 +52,25 @@ final class HealthWatchStatusCollector {
     private static final long BATTERY_QUERY_COOLDOWN_MS = 2_500L;
     private static final long BATTERY_QUERY_WAIT_MS = 1_200L;
 
+    record CachedIdentity(String cardId, String healthId) {
+        static final CachedIdentity EMPTY = new CachedIdentity("", "");
+
+        static CachedIdentity fromAddress(String address) {
+            if (address == null || address.isBlank()) return EMPTY;
+            try {
+                return new CachedIdentity(MyDevicesCardCodec.syntheticDeviceId(address, null),
+                        HuaweiHealthReader.hash("device:" + address));
+            } catch (Exception unavailable) {
+                throw new IllegalStateException("Cannot derive watch identity", unavailable);
+            }
+        }
+    }
+
     record WatchStatusSnapshot(
             boolean connected,
             String watchName,
             String rawMac,
+            CachedIdentity identity,
             int batteryPercent,
             boolean charging,
             long updatedAtMs,
@@ -62,7 +79,7 @@ final class HealthWatchStatusCollector {
             String deviceModel,
             String deviceSubModelId) {
         static final WatchStatusSnapshot DISCONNECTED =
-                new WatchStatusSnapshot(false, "", "", -1, false, 0L, -1, "", "", "");
+                new WatchStatusSnapshot(false, "", "", CachedIdentity.EMPTY, -1, false, 0L, -1, "", "", "");
 
         @Override public String toString() {
             return "WatchStatusSnapshot(connected=" + connected
@@ -82,6 +99,7 @@ final class HealthWatchStatusCollector {
     private volatile String lastKnownName = "";
     private volatile HealthCooperativeReadiness.WatchDeviceInfo appearance = HealthCooperativeReadiness.WatchDeviceInfo.DISCONNECTED;
     private volatile String lastKnownMac = "";
+    private volatile CachedIdentity identity = CachedIdentity.EMPTY;
     private volatile int cachedBattery = -1;
     private volatile boolean cachedCharging;
     private volatile long lastUpdatedAtMs;
@@ -181,29 +199,32 @@ final class HealthWatchStatusCollector {
     /** Refreshes watch status (call on worker thread). */
     WatchStatusSnapshot snapshot(boolean allowActiveQuery, boolean forceQuery) {
         HealthCooperativeReadiness.WatchDeviceInfo info = readiness != null
-                ? readiness.readWatchDeviceInfo(true, lastKnownMac)
+                ? readiness.readWatchDeviceInfo(true, identity.cardId())
                 : HealthCooperativeReadiness.WatchDeviceInfo.DISCONNECTED;
         if (!info.rawMac().isBlank()) {
             appearance = info;
-            if (!info.rawMac().equalsIgnoreCase(lastKnownMac)) { cachedBattery=-1;cachedCharging=false;lastUpdatedAtMs=0; }
-            lastKnownMac=info.rawMac();lastKnownName=info.deviceName();
+            if (!info.rawMac().equalsIgnoreCase(lastKnownMac)) {
+                CachedIdentity current = CachedIdentity.fromAddress(info.rawMac());
+                if (!current.cardId().equals(identity.cardId())) {
+                    cachedBattery = -1;
+                    cachedCharging = false;
+                    lastUpdatedAtMs = 0;
+                }
+                identity = current;
+                lastKnownMac = info.rawMac();
+                lastKnownName = info.deviceName();
+                persistCache();
+            } else if (!info.deviceName().isEmpty()) {
+                lastKnownName = info.deviceName();
+            }
         }
         if (!info.connected()) {
             var a=appearance;
-            return new WatchStatusSnapshot(false, lastKnownName, lastKnownMac, cachedBattery, false, lastUpdatedAtMs,
+            return new WatchStatusSnapshot(false, lastKnownName, lastKnownMac, identity, cachedBattery, false, lastUpdatedAtMs,
                     a.productType(), a.hiLinkDeviceId(), a.deviceModel(), a.deviceSubModelId());
         }
         String mac = info.rawMac();
         String name = info.deviceName();
-        boolean macChanged = mac != null && !mac.isEmpty()
-                && !lastKnownMac.isEmpty() && !mac.equalsIgnoreCase(lastKnownMac);
-        if (macChanged) {
-            cachedBattery = -1;
-            cachedCharging = false;
-            lastUpdatedAtMs = 0L;
-        }
-        if (mac != null && !mac.isEmpty()) lastKnownMac = mac;
-        if (name != null && !name.isEmpty()) lastKnownName = name;
 
         int battery = readBatteryFromCache(mac);
         if (battery >= 0 && battery <= 100) {
@@ -230,6 +251,7 @@ final class HealthWatchStatusCollector {
                 true,
                 name != null && !name.isEmpty() ? name : lastKnownName,
                 mac != null ? mac : "",
+                identity,
                 cachedBattery,
                 cachedCharging,
                 lastUpdatedAtMs,
@@ -385,13 +407,20 @@ final class HealthWatchStatusCollector {
         } catch (RuntimeException ignored) {}
     }
 
+    private boolean matchesKnownWatch(String mac) {
+        if (mac == null || mac.isEmpty()) return true;
+        if (!lastKnownMac.isEmpty()) return mac.equalsIgnoreCase(lastKnownMac);
+        return identity.cardId().isEmpty() || identity.cardId().equals(MyDevicesCardCodec.syntheticDeviceId(mac, null));
+    }
+
     private void onBatteryObserved(String mac, int level) {
-        if (mac != null && !mac.isEmpty() && !lastKnownMac.isEmpty() && !mac.equalsIgnoreCase(lastKnownMac)) {
+        if (!matchesKnownWatch(mac)) {
             // Re-verify primary device asynchronously before overwriting.
             try { worker.execute(() -> refreshAndNotify(false)); } catch (RuntimeException ignored) {}
             return;
         }
         if (mac != null && !mac.isEmpty() && lastKnownMac.isEmpty()) {
+            identity = CachedIdentity.fromAddress(mac);
             lastKnownMac = mac;
         }
         boolean changed = cachedBattery != level;
@@ -407,7 +436,7 @@ final class HealthWatchStatusCollector {
     }
 
     private void onChargeObserved(String mac, boolean charging) {
-        if (mac != null && !mac.isEmpty() && !lastKnownMac.isEmpty() && !mac.equalsIgnoreCase(lastKnownMac)) {
+        if (!matchesKnownWatch(mac)) {
             try { worker.execute(() -> refreshAndNotify(false)); } catch (RuntimeException ignored) {}
             return;
         }
@@ -423,12 +452,17 @@ final class HealthWatchStatusCollector {
     private void loadPersistedCache() {
         try {
             SharedPreferences sp = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
-            String mac = sp.getString(KEY_MAC, "");
+            if (sp.contains(KEY_MAC)) {
+                identity = CachedIdentity.fromAddress(sp.getString(KEY_MAC, ""));
+                sp.edit().remove(KEY_MAC).putString("cardId", identity.cardId())
+                        .putString("healthId", identity.healthId()).apply();
+            } else {
+                identity = new CachedIdentity(sp.getString("cardId", ""), sp.getString("healthId", ""));
+            }
             String name = sp.getString(KEY_NAME, "");
             int bat = sp.getInt(KEY_BATTERY, -1);
             boolean chg = sp.getBoolean(KEY_CHARGING, false);
             long at = sp.getLong(KEY_UPDATED_AT, 0L);
-            if (mac != null) lastKnownMac = mac;
             if (name != null) lastKnownName = name;
             if (bat >= 0 && bat <= 100) {
                 cachedBattery = bat;
@@ -442,7 +476,9 @@ final class HealthWatchStatusCollector {
         try {
             SharedPreferences sp = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
             sp.edit()
-                    .putString(KEY_MAC, lastKnownMac)
+                    .remove(KEY_MAC)
+                    .putString("cardId", identity.cardId())
+                    .putString("healthId", identity.healthId())
                     .putString(KEY_NAME, lastKnownName)
                     .putInt(KEY_BATTERY, cachedBattery)
                     .putBoolean(KEY_CHARGING, cachedCharging)

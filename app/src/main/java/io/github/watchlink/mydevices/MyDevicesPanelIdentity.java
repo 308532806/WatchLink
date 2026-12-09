@@ -8,7 +8,7 @@ public final class MyDevicesPanelIdentity {
                 && deviceId.length() <= 128) return deviceId;
         if (known == null || !known.valid()) return null;
         String address = normalizeMac(mac);
-        if (!address.isEmpty() && address.equals(normalizeMac(known.macAddress()))) return known.deviceId();
+        if (!address.isEmpty() && MyDevicesCardCodec.syntheticDeviceId(address, null).equals(known.deviceId())) return known.deviceId();
         return null;
     }
 

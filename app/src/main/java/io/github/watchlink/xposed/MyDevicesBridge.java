@@ -142,6 +142,7 @@ final class MyDevicesBridge {
         this.settings = hostSettings;
         installControlCenterRoute();
         this.cachePrefs = this.app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
+        if (cachePrefs.contains("mac")) cachePrefs.edit().remove("mac").apply();
         restoreCachedIconFile();
         if (latestSnapshot == null) {
             latestSnapshot = readCachedSnapshot();
@@ -905,7 +906,7 @@ final class MyDevicesBridge {
             String name = prefs.getString("watchName", "");
             if (id == null || id.isEmpty() || name == null || name.isEmpty()) return null;
             MyDevicesCardCodec.CardSnapshot snap = new MyDevicesCardCodec.CardSnapshot(
-                    id, name, prefs.getString("mac", ""),
+                    id, name, "",
                     false, prefs.getInt("battery", -1), false,
                     prefs.getLong("updatedAt", 0L));
             return snap.valid() ? snap : null;
@@ -921,7 +922,7 @@ final class MyDevicesBridge {
             prefs.edit()
                     .putString("deviceId", snap.deviceId())
                     .putString("watchName", snap.watchName())
-                    .putString("mac", snap.macAddress())
+                    .remove("mac")
                     .putInt("battery", snap.batteryPercent())
                     .putLong("updatedAt", snap.updatedAtMs())
                     .apply();
