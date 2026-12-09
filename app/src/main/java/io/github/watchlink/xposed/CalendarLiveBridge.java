@@ -438,6 +438,7 @@ final class CalendarLiveBridge implements CalendarDailyAlarms.ActionExecutor {
         CalendarDailyAlarms d = daily;
         daily = null;
         if (d != null) d.close();
-        worker.shutdownNow();
+        // Let the final END queued by daily.close() reach Health.
+        worker.shutdown();
     }
 }

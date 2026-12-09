@@ -57,7 +57,7 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
         final String run = UUID.randomUUID().toString();
         final long at, elapsed;
         final int minutes, id;
-        boolean acked, serviceReceived, outbound, closeOutbound;
+        boolean openSent, acked, serviceReceived, outbound, closeOutbound;
         volatile boolean answered;
 
         Active(String key, String title, int id, long at, long elapsed, int minutes) {
@@ -236,7 +236,7 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
                 if (active == next && !next.acked) {
                     delivery("HEALTH_UNANSWERED");
                     ProbeLog.info("DAILY_CALENDAR_HEALTH_UNANSWERED");
-                    finish(next, false);
+                    finish(next, true);
                 }
             }), ACK_TIMEOUT_MS);
             main.postDelayed(() -> enqueue(() -> {
@@ -258,6 +258,7 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
                 .putExtra("title", session.title)
                 .putExtra("snoozeMinutes", session.minutes)
                 .putExtra("openIdentifier", session.openIdentifier()));
+        session.openSent = true;
         ProbeLog.info("DAILY_CALENDAR_OPEN_SENT");
     }
 
@@ -364,9 +365,10 @@ final class CalendarDailyAlarms extends BroadcastReceiver {
     private void finish(Active current, boolean closeWatch) {
         if (active != current) return;
         active = null;
-        boolean shouldClose = closeWatch && current.acked && !current.closeOutbound;
+        boolean shouldClose = closeWatch && !current.closeOutbound;
         if ("SENDING".equals(ledger.getString("delivery", ""))) delivery("ENDED_BEFORE_OPEN");
-        if (current.acked || shouldClose) endHealth(current.run, current.id, shouldClose);
+        // An unacknowledged OPEN may already be buffered or dispatched by Health.
+        if (current.openSent) endHealth(current.run, current.id, shouldClose);
         ledger.edit().remove("activeId").apply();
     }
 }
