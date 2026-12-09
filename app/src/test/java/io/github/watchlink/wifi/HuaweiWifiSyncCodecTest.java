@@ -76,6 +76,14 @@ public class HuaweiWifiSyncCodecTest {
         assertFalse(HuaweiWifiSyncCodec.decodeAck(new byte[]{0x01, 0x2F}).valid());
     }
 
+    @Test public void usesNativeFirstStatusAndRejectsTruncatedReplies() {
+        byte[] conflicting = {1, 47, 1, 1, 7, 127, 4, 0, 1, (byte) 0x86, (byte) 0xa0};
+        assertEquals(7, HuaweiWifiSyncCodec.decodeAck(conflicting).code());
+        assertFalse(HuaweiWifiSyncCodec.decodeAck(conflicting).success());
+        byte[] truncated = {1, 47, 127, 4, 0, 1, (byte) 0x86, (byte) 0xa0, 1, (byte) 0x80};
+        assertFalse(HuaweiWifiSyncCodec.decodeAck(truncated).valid());
+    }
+
     @Test public void decodesExpandCapabilityBit241Accurately() {
         // 30 zero bytes (60 hex chars) + byte 30
         String prefix = "00".repeat(30);

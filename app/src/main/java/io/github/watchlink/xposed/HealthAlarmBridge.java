@@ -153,7 +153,14 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         settings.onDisabled(() -> worker.execute(() -> cancelActiveDailyFor(TargetProfile.CLOCK, false)));
         settings.onCalendarDisabled(() -> worker.execute(() -> cancelActiveDailyFor(TargetProfile.CALENDAR, false)));
 
-        HealthWifiBridge wifi = new HealthWifiBridge(app, ownerUid, settings, sender, readiness, sdkObserverReady);
+        HealthCooperativeReadiness wifiCatalog = readiness;
+        if (wifiCatalog == null) {
+            try { wifiCatalog = new HealthCooperativeReadiness(installer, symbols); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                ProbeLog.failure("WIFI_DEVICE_CATALOG_UNAVAILABLE", unavailable);
+            }
+        }
+        HealthWifiBridge wifi = new HealthWifiBridge(app, ownerUid, settings, sender, wifiCatalog, sdkObserverReady, worker);
         wifi.install(installer, symbols);
         wifiBridge = wifi;
 
@@ -347,7 +354,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                     symbols.sendFacadeClass());
             Method submit = ReminderMethodShape.packetMethod(channel, "sendCommand", 1, device, null);
             Method bytes = ReminderMethodShape.packetBytes(submit.getParameterTypes()[1]);
-            WatchIngressProbe.installSdk(installer, symbols, this::anySessionArmed,
+            WatchIngressProbe.installSdk(installer, symbols,
+                    () -> anySessionArmed() || (wifiBridge != null && wifiBridge.needsSdkAckFrames()),
                     (mac, frame) -> observeSdk(true, mac, frame),
                     (mac, frame) -> {
                         HealthWatchStatusCollector collector = watchStatusCollector;
@@ -679,7 +687,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         }
         HealthWifiBridge wifi = wifiBridge;
         if (wifi != null) {
-            wifi.observeSdkFrame(received, frame);
+            wifi.observeSdkFrame(received, device, frame);
         }
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
         DailyAlarmObservation.Evidence evidence = daily.observe(received, device, frame, wall, elapsed);

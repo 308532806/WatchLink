@@ -45,7 +45,7 @@ public final class WifiSyncWire {
     private static final int ACK_CODE = 1;
 
     private static final Set<String> SYNC_STATUSES = Set.of(
-            "ACK_OK", "SENT_NO_ACK_HOOK", "RECENT_UNCONFIRMED", "ACK_FAIL", "ACK_TIMEOUT", "SKIPPED_DUP",
+            "ACK_OK", "SENT_NO_ACK_HOOK", "RECENT_UNCONFIRMED", "ACK_FAIL", "ACK_TIMEOUT", "ACK_PENDING", "SKIPPED_DUP",
             "WATCH_DISCONNECTED", "UNSUPPORTED_WATCH", "UNSUPPORTED_NETWORK",
             "DIRECT_UNAVAILABLE", "HEALTH_UNREACHABLE", "FAILED");
 

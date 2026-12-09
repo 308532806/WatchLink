@@ -25,6 +25,9 @@ import io.github.watchlink.wifi.WifiSyncWire;
 import java.lang.reflect.Method;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,6 +46,7 @@ final class HealthWifiBridge {
     private static final String PREFS_HISTORY = BuildConfig.APPLICATION_ID + ".wifi_sync_history_v1";
     private static final String LEGACY_FINGERPRINTS = "fingerprints_v1";
     private static final String CONFIRMED_FINGERPRINTS = "confirmed_fingerprints_v2";
+    private static final String PENDING_DEVICES = "wifi_unanswered_devices_v1";
     private static final String ACTION_WATCH_STATE_CHANGED = "com.huawei.bone.action.CONNECTION_STATE_CHANGED";
     private static final long ACK_WAIT_MS = 3_500L;
     private static final long AUTO_DEBOUNCE_MS = 2_000L;
@@ -75,7 +79,8 @@ final class HealthWifiBridge {
 
     private volatile boolean installed;
     private volatile boolean wifiAckHookReady;
-    private volatile CompletableFuture<HuaweiWifiSyncCodec.Ack> pendingAck;
+    private final WifiAckTracker acks;
+    private final Executor ackWorker;
     private volatile boolean busy;
 
     private volatile String lastResult = "NONE";
@@ -91,7 +96,7 @@ final class HealthWifiBridge {
 
     HealthWifiBridge(Context app, int ownerUid, HostSettings settings,
                      HealthExternalSender sender, HealthCooperativeReadiness readiness,
-                     boolean sdkObserverReady) {
+                     boolean sdkObserverReady, Executor ackWorker) {
         this.app = app;
         this.ownerUid = ownerUid;
         this.settings = settings;
@@ -107,11 +112,15 @@ final class HealthWifiBridge {
             if (historyPrefs.contains(LEGACY_FINGERPRINTS)) historyPrefs.edit().remove(LEGACY_FINGERPRINTS).apply();
         } catch (RuntimeException ignored) {}
         history = new WifiSyncHistory(confirmed);
+        this.ackWorker = ackWorker;
+        acks = new WifiAckTracker(historyPrefs.getStringSet(PENDING_DEVICES, Set.of()),
+                devices -> historyPrefs.edit().putStringSet(PENDING_DEVICES, devices).commit());
     }
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
+        // One physical reply can traverse both hooks. Consume it at exactly one layer.
         wifiAckHookReady = installAckHook(installer, symbols);
-        ProbeLog.info((wifiAckHookReady ? "HEALTH_WIFI_ACK_HOOK_READY" : "HEALTH_WIFI_ACK_HOOK_DEGRADED"));
+        ProbeLog.info((ackObserverReady() ? "HEALTH_WIFI_ACK_HOOK_READY" : "HEALTH_WIFI_ACK_HOOK_DEGRADED"));
 
         syncOneReceiver = WifiSyncWire.registerHealthSyncOne(app, ownerUid, wifiWorker, this::handleUiSyncOne);
         registerCurrentReplyReceiver();
@@ -136,10 +145,12 @@ final class HealthWifiBridge {
         try {
             Class<?> mgrType = installer.target(symbols.wifiSyncMgrClass());
             Class<?> deviceInfo = installer.target("com.huawei.health.devicemgr.business.entity.DeviceInfo");
+            Method identify = installer.method(deviceInfo, "getDeviceIdentify", String.class, false);
             Method getResult = installer.method(mgrType, "getResult", void.class, false, deviceInfo, byte[].class);
             installer.observeAround("health.wifi.ack", getResult, chain -> {
                 byte[] frame = (byte[]) chain.getArg(1);
-                onWifiAckFrame(frame);
+                if (chain.getArg(0) != null && acks.needsFrames())
+                    onWifiAckFrame((String) identify.invoke(chain.getArg(0)), frame);
                 return null;
             }, (chain, token, result) -> {});
             return true;
@@ -148,27 +159,26 @@ final class HealthWifiBridge {
         }
     }
 
-    /** Secondary ACK source from WatchIngressProbe when 1/47 response arrives on raw SDK receive. */
-    void observeSdkFrame(boolean received, byte[] frame) {
-        if (!received || frame == null || frame.length < 4) return;
-        if ((frame[0] & 0xFF) == HuaweiWifiSyncCodec.SERVICE_ID
-                && (frame[1] & 0xFF) == HuaweiWifiSyncCodec.COMMAND_ID) {
-            onWifiAckFrame(frame);
-        }
+    void observeSdkFrame(boolean received, String device, byte[] frame) {
+        if (received && needsSdkAckFrames()) onWifiAckFrame(device, frame);
     }
 
-    private void onWifiAckFrame(byte[] frame) {
-        CompletableFuture<HuaweiWifiSyncCodec.Ack> waiter = pendingAck;
-        if (waiter == null || frame == null) return;
+    private void onWifiAckFrame(String device, byte[] frame) {
+        long atCapture = acks.latestGeneration();
+        if (device == null || device.isBlank()) return;
         HuaweiWifiSyncCodec.Ack ack = HuaweiWifiSyncCodec.decodeAck(frame);
-        if (ack.valid()) {
-            waiter.complete(ack);
-        }
+        if (!ack.valid()) return;
+        try {
+            ackWorker.execute(() -> {
+                try { acks.received(WifiAckTracker.deviceKey(device), ack, atCapture); }
+                catch (Exception failure) { ProbeLog.failure("WIFI_ACK_TRACKING_FAILED", failure); }
+            });
+        } catch (RejectedExecutionException ignored) { /* Host is shutting down. */ }
     }
 
-    boolean isAwaitingAck() {
-        return pendingAck != null;
-    }
+    boolean needsSdkAckFrames() { return !wifiAckHookReady && sdkObserverReady && acks.needsFrames(); }
+
+    boolean isAwaitingAck() { return acks.awaiting(); }
 
     boolean isBusy() {
         return busy;
@@ -251,9 +261,18 @@ final class HealthWifiBridge {
         }
 
         busy = true;
-        CompletableFuture<HuaweiWifiSyncCodec.Ack> ackWaiter = new CompletableFuture<>();
-        pendingAck = ackWaiter;
+        CompletableFuture<HuaweiWifiSyncCodec.Ack> ackWaiter = null;
         try {
+            String deviceKey = WifiAckTracker.deviceKey(snap.rawDevice());
+            if (ackObserverReady()) {
+                ackWaiter = acks.begin(deviceKey);
+                if (ackWaiter == null) {
+                    recordOutcome("ACK_PENDING", source);
+                    return new WifiSyncWire.SyncResult(true, "ACK_PENDING", -1);
+                }
+            } else {
+                acks.sendingWithoutObserver(deviceKey);
+            }
             boolean sent = sender.sendDeviceCommand(
                     snap.rawDevice(), HuaweiWifiSyncCodec.SERVICE_ID, HuaweiWifiSyncCodec.COMMAND_ID, payload);
             if (!sent) {
@@ -261,38 +280,37 @@ final class HealthWifiBridge {
                 ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=FAILED");
                 return new WifiSyncWire.SyncResult(true, "FAILED", -1);
             }
-            if (!ackObserverReady()) {
+            if (ackWaiter == null) {
                 history.sentWithoutAck(fingerprint, SystemClock.elapsedRealtime(), false);
                 recordOutcome("SENT_NO_ACK_HOOK", source);
                 ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=SENT");
                 return new WifiSyncWire.SyncResult(true, "SENT_NO_ACK_HOOK", -1);
             }
-            try {
-                HuaweiWifiSyncCodec.Ack ack = ackWaiter.get(ACK_WAIT_MS, TimeUnit.MILLISECONDS);
-                if (ack.success()) {
-                    markSynced(fingerprint);
-                    recordOutcome("ACK_OK", source);
-                    ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=VERIFIED");
-                    return new WifiSyncWire.SyncResult(true, "ACK_OK", ack.code());
-                }
-                recordOutcome("ACK_FAIL", source);
-                ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=REJECTED");
-                return new WifiSyncWire.SyncResult(true, "ACK_FAIL", ack.code());
-            } catch (TimeoutException timeout) {
-                history.sentWithoutAck(fingerprint, SystemClock.elapsedRealtime(), true);
-                recordOutcome("ACK_TIMEOUT", source);
-                ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=UNCERTAIN");
-                return new WifiSyncWire.SyncResult(true, "ACK_TIMEOUT", -1);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                recordOutcome("FAILED", source);
-                return new WifiSyncWire.SyncResult(true, "FAILED", -1);
-            } catch (Exception error) {
-                recordOutcome("FAILED", source);
-                return new WifiSyncWire.SyncResult(true, "FAILED", -1);
+            HuaweiWifiSyncCodec.Ack ack = ackWaiter.get(ACK_WAIT_MS, TimeUnit.MILLISECONDS);
+            if (ack.success()) {
+                markSynced(fingerprint);
+                recordOutcome("ACK_OK", source);
+                ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=VERIFIED");
+                return new WifiSyncWire.SyncResult(true, "ACK_OK", ack.code());
             }
+            recordOutcome("ACK_FAIL", source);
+            ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=REJECTED");
+            return new WifiSyncWire.SyncResult(true, "ACK_FAIL", ack.code());
+        } catch (TimeoutException timeout) {
+            history.sentWithoutAck(fingerprint, SystemClock.elapsedRealtime(), true);
+            recordOutcome("ACK_TIMEOUT", source);
+            ProbeLog.info("WIFI_SYNC_RESULT source=HEALTH result=UNCERTAIN");
+            return new WifiSyncWire.SyncResult(true, "ACK_TIMEOUT", -1);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            recordOutcome("FAILED", source);
+            return new WifiSyncWire.SyncResult(true, "FAILED", -1);
+        } catch (Exception failure) {
+            recordOutcome("FAILED", source);
+            ProbeLog.failure("WIFI_ACK_TRACKING_FAILED", failure);
+            return new WifiSyncWire.SyncResult(true, "FAILED", -1);
         } finally {
-            pendingAck = null;
+            acks.finish(ackWaiter);
             busy = false;
         }
     }
@@ -406,6 +424,14 @@ final class HealthWifiBridge {
         try {
             BroadcastReceiver watchReceiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
+                    if (installed && readiness != null) {
+                        try {
+                            ackWorker.execute(() -> {
+                                try { acks.forgetDisconnected(readiness::connectedWifiDeviceKeys); }
+                                catch (Exception unavailable) { /* Keep outstanding slots on a failed catalog read. */ }
+                            });
+                        } catch (RejectedExecutionException ignored) { /* Host is shutting down. */ }
+                    }
                     if (installed && settings.isWifiAutoSyncEnabled()) {
                         scheduleAutoQuery("WATCH_CONNECTED", false, AUTO_DEBOUNCE_MS);
                     }
@@ -503,9 +529,7 @@ final class HealthWifiBridge {
     void close() {
         installed = false;
         settings.onWifiAutoSyncChanged(null);
-        CompletableFuture<HuaweiWifiSyncCodec.Ack> waiter = pendingAck;
-        pendingAck = null;
-        if (waiter != null) waiter.cancel(true);
+        acks.close();
         for (PendingQuery q : pendingQueries.values()) {
             if (q.timeout() != null) q.timeout().cancel(false);
         }

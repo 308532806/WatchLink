@@ -117,11 +117,12 @@ internal class WifiBulkSession(
                         completedCount = completed,
                         successCount = succeeded,
                     )
-                    if (!res.reachable() || res.status() in setOf("WATCH_DISCONNECTED", "UNSUPPORTED_WATCH", "DIRECT_UNAVAILABLE")) {
+                    if (!res.reachable() || res.status() in setOf("WATCH_DISCONNECTED", "UNSUPPORTED_WATCH", "DIRECT_UNAVAILABLE", "ACK_PENDING", "ACK_TIMEOUT")) {
                         abortedReason = when (res.status()) {
                             "WATCH_DISCONNECTED" -> "手表已断开连接，批量同步已暂停。"
                             "UNSUPPORTED_WATCH" -> "当前手表未声明 Wi-Fi 同步能力，已停止。"
                             "DIRECT_UNAVAILABLE" -> "运动健康直发通道未就绪，请更新或重启运动健康。"
+                            "ACK_TIMEOUT", "ACK_PENDING" -> "上一项尚无回执，批量同步已暂停。收到回执或手表重新连接后可重试。"
                             else -> "运动健康 :PhoneService 未应答，批量同步已暂停。"
                         }
                         break

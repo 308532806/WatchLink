@@ -74,40 +74,28 @@ public final class HuaweiWifiSyncCodec {
             return Ack.INVALID;
         }
         int pos = 2;
-        int firstValue = -1;
-        boolean hasFirst = false;
+        Ack result = Ack.INVALID;
         while (pos < frame.length) {
-            int tag = frame[pos++] & 0xFF;
-            if (pos >= frame.length) return Ack.INVALID;
-            int len = 0;
-            int shift = 0;
-            while (pos < frame.length) {
-                int b = frame[pos++] & 0xFF;
-                len = (len << 7) | (b & 0x7F);
-                shift++;
-                if ((b & 0x80) == 0) break;
-                if (shift >= 3) return Ack.INVALID;
-            }
-            if (len < 0 || pos + len > frame.length) return Ack.INVALID;
-            if (len >= 1 && len <= 4) {
+            boolean first = pos == 2;
+            pos++;  // Health reads the first TLV value irrespective of its tag.
+            int length = 0;
+            int octets = 0;
+            int b;
+            do {
+                if (pos == frame.length || ++octets > 3) return Ack.INVALID;
+                b = frame[pos++] & 0xFF;
+                length = (length << 7) | (b & 0x7F);
+            } while ((b & 0x80) != 0);
+            if (length > frame.length - pos) return Ack.INVALID;
+            if (first) {
+                if (length < 1 || length > 4) return Ack.INVALID;
                 int value = 0;
-                for (int i = 0; i < len; i++) {
-                    value = (value << 8) | (frame[pos + i] & 0xFF);
-                }
-                if (tag == 0x7F) {
-                    return new Ack(true, value == ACK_SUCCESS, value);
-                }
-                if (!hasFirst) {
-                    firstValue = value;
-                    hasFirst = true;
-                }
+                for (int i = 0; i < length; i++) value = (value << 8) | (frame[pos + i] & 0xFF);
+                result = new Ack(true, value == ACK_SUCCESS, value);
             }
-            pos += len;
+            pos += length;
         }
-        if (hasFirst) {
-            return new Ack(true, firstValue == ACK_SUCCESS, firstValue);
-        }
-        return Ack.INVALID;
+        return result;
     }
 
     /**

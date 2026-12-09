@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Worker-only reads of the native cooperative reminder's device capability and switch. */
 final class HealthCooperativeReadiness {
@@ -113,9 +115,13 @@ final class HealthCooperativeReadiness {
     }
 
     private boolean onlyRouteMatches(String key) throws ReflectiveOperationException {
-        Object all = connected.getParameterTypes()[0].getField("CONNECTED_DEVICES").get(null);
-        List<?> routes = connectedDevices(all);
+        List<?> routes = allConnectedDevices();
         return routes != null && routes.size() == 1 && key != null && key.equals(identify.invoke(routes.get(0)));
+    }
+
+    private List<?> allConnectedDevices() throws ReflectiveOperationException {
+        Object all = connected.getParameterTypes()[0].getField("CONNECTED_DEVICES").get(null);
+        return connectedDevices(all);
     }
 
     /** Worker-only; require a unique route and native identity-aware notification deletion. */
@@ -239,6 +245,15 @@ final class HealthCooperativeReadiness {
         if (raw == null) return "";
         String cleaned = raw.replace('\n', ' ').replace('\r', ' ').trim();
         return cleaned.length() > 40 ? cleaned.substring(0, 40).trim() : cleaned;
+    }
+
+    /** A failed catalog lookup must not be interpreted as a disconnect. */
+    Set<String> connectedWifiDeviceKeys() throws Exception {
+        List<?> devices = allConnectedDevices();
+        if (devices == null) throw new IllegalStateException("WIFI_DEVICE_LIST_UNAVAILABLE");
+        Set<String> keys = new HashSet<>();
+        for (Object item : devices) keys.add(WifiAckTracker.deviceKey((String) identify.invoke(item)));
+        return keys;
     }
 
     /** Returns the connected primary wearable snapshot for Wi-Fi sync (including ExpandCapability bit 241). */
