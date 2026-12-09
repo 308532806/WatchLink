@@ -55,10 +55,13 @@ final class HealthWatchStatusCollector {
     record CachedIdentity(String cardId, String healthId) {
         static final CachedIdentity EMPTY = new CachedIdentity("", "");
 
-        static CachedIdentity fromAddress(String address) {
+        CachedIdentity forAddress(String address) {
             if (address == null || address.isBlank()) return EMPTY;
+            String observedCardId = MyDevicesCardCodec.syntheticDeviceId(address, null);
+            // Existing OHealth identities hash the original spelling of the MAC.
+            if (observedCardId.equals(cardId) && !healthId.isEmpty()) return this;
             try {
-                return new CachedIdentity(MyDevicesCardCodec.syntheticDeviceId(address, null),
+                return new CachedIdentity(observedCardId,
                         HuaweiHealthReader.hash("device:" + address));
             } catch (Exception unavailable) {
                 throw new IllegalStateException("Cannot derive watch identity", unavailable);
@@ -204,7 +207,7 @@ final class HealthWatchStatusCollector {
         if (!info.rawMac().isBlank()) {
             appearance = info;
             if (!info.rawMac().equalsIgnoreCase(lastKnownMac)) {
-                CachedIdentity current = CachedIdentity.fromAddress(info.rawMac());
+                CachedIdentity current = identity.forAddress(info.rawMac());
                 if (!current.cardId().equals(identity.cardId())) {
                     cachedBattery = -1;
                     cachedCharging = false;
@@ -420,7 +423,7 @@ final class HealthWatchStatusCollector {
             return;
         }
         if (mac != null && !mac.isEmpty() && lastKnownMac.isEmpty()) {
-            identity = CachedIdentity.fromAddress(mac);
+            identity = identity.forAddress(mac);
             lastKnownMac = mac;
         }
         boolean changed = cachedBattery != level;
@@ -452,12 +455,12 @@ final class HealthWatchStatusCollector {
     private void loadPersistedCache() {
         try {
             SharedPreferences sp = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
+            identity = new CachedIdentity(sp.getString("cardId", ""), sp.getString("healthId", ""));
             if (sp.contains(KEY_MAC)) {
-                identity = CachedIdentity.fromAddress(sp.getString(KEY_MAC, ""));
+                String legacyMac = sp.getString(KEY_MAC, "");
+                if (legacyMac != null && !legacyMac.isBlank()) identity = identity.forAddress(legacyMac);
                 sp.edit().remove(KEY_MAC).putString("cardId", identity.cardId())
                         .putString("healthId", identity.healthId()).apply();
-            } else {
-                identity = new CachedIdentity(sp.getString("cardId", ""), sp.getString("healthId", ""));
             }
             String name = sp.getString(KEY_NAME, "");
             int bat = sp.getInt(KEY_BATTERY, -1);

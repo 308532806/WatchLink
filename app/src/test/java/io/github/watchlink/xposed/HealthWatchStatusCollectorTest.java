@@ -2,11 +2,34 @@ package io.github.watchlink.xposed;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
+import io.github.watchlink.healthsync.HuaweiHealthReader;
 import org.junit.Test;
 
 public class HealthWatchStatusCollectorTest {
+    @Test
+    public void preservesMigratedHealthIdWhenAddressCaseChanges() throws Exception {
+        String legacyAddress = "aa:bb:cc:dd:ee:ff";
+        var migrated = HealthWatchStatusCollector.CachedIdentity.EMPTY.forAddress(legacyAddress);
+        assertEquals(HuaweiHealthReader.hash("device:" + legacyAddress), migrated.healthId());
+
+        var restored = new HealthWatchStatusCollector.CachedIdentity(migrated.cardId(), migrated.healthId());
+        assertEquals(migrated, restored.forAddress("AA:BB:CC:DD:EE:FF").forAddress(legacyAddress));
+    }
+
+    @Test
+    public void derivesBothIdsForReplacementWatchAndRepairsMissingHealthId() throws Exception {
+        var oldWatch = HealthWatchStatusCollector.CachedIdentity.EMPTY.forAddress("aa:bb:cc:dd:ee:ff");
+        String replacementAddress = "aa:bb:cc:dd:ee:01";
+        var replacement = oldWatch.forAddress(replacementAddress);
+        assertNotEquals(oldWatch.cardId(), replacement.cardId());
+        assertEquals(HuaweiHealthReader.hash("device:" + replacementAddress), replacement.healthId());
+        assertEquals(replacement, new HealthWatchStatusCollector.CachedIdentity(replacement.cardId(), "")
+                .forAddress(replacementAddress));
+    }
+
     @Test
     public void parsesStandardHuaweiBatteryResponseFrame() {
         // Service 1, Command 8, Tag 0x01, Len 0x01, Value 0x56 (86%)
