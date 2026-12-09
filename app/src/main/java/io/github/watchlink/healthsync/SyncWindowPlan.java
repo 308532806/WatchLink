@@ -31,6 +31,10 @@ public final class SyncWindowPlan {
                         Long.parseLong(parts[2]), parts[3]);
                 if (window.mask() <= 0 || window.from() <= 0 || window.until() <= window.from()
                         || window.until() > now) return List.of();
+                // Before the 20:00 boundary fix recent sleep keys started with the numeric mask.
+                // Replan those pending slices, including split children, using their new bounds.
+                if (window.mask() == ((1 << SyncRecord.SLEEP) | (1 << SyncRecord.BREATH))
+                        && window.key().startsWith(window.mask() + ":")) return List.of();
                 remaining.add(window);
             }
         } catch (NumberFormatException invalid) {
@@ -43,7 +47,12 @@ public final class SyncWindowPlan {
         LocalDate today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate();List<Window> result=new ArrayList<>();
         for(int kind:new int[]{SyncRecord.ACTIVITY,SyncRecord.HEART,SyncRecord.OXYGEN,SyncRecord.STRESS,SyncRecord.HRV})if((mask&(1<<kind))!=0)
             for(int ago=7;ago>=0;ago--)add(result,1<<kind,today.minusDays(ago),today.minusDays(ago).plusDays(1),now,zone);
-        if((mask&(1<<SyncRecord.SLEEP))!=0)add(result,(1<<SyncRecord.SLEEP)|(1<<SyncRecord.BREATH),today.minusDays(7),today.plusDays(1),now,zone);
+        if ((mask & (1 << SyncRecord.SLEEP)) != 0) {
+            LocalDate firstDay = today.minusDays(7);
+            int sleep = (1 << SyncRecord.SLEEP) | (1 << SyncRecord.BREATH);
+            result.add(new Window(sleep, SleepTimeline.dayStart(firstDay, zone), now,
+                    "sleep-day:" + firstDay + ":" + today));
+        }
         if((mask&(1<<SyncRecord.WRIST))!=0)add(result,1<<SyncRecord.WRIST,today.minusDays(365),today.plusDays(1),now,zone);
         for(int bit:new int[]{HealthSyncConfig.WORKOUT_BIT,HealthSyncConfig.SCALE_BIT,HealthSyncConfig.ECG_BIT})if((mask&(1<<bit))!=0)
             for(int ago=90;ago>=0;ago-=7)add(result,1<<bit,today.minusDays(ago),today.minusDays(ago).plusDays(7),now,zone);

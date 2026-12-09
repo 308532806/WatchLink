@@ -34,8 +34,8 @@ public record SyncHistory(String source, Map<Integer,Long> bounds) {
                 if(start.isBefore(first))start=first;
                 int domain=1<<bit;if(bit==SyncRecord.SLEEP)domain|=1<<SyncRecord.BREATH;
                 // Sleep's native day is previous 20:00 to current 20:00.
-                long from=bit==SyncRecord.SLEEP?start.minusDays(1).atTime(20,0).atZone(zone).toInstant().toEpochMilli():start.atStartOfDay(zone).toInstant().toEpochMilli();
-                long until=bit==SyncRecord.SLEEP?end.minusDays(1).atTime(20,0).atZone(zone).toInstant().toEpochMilli():end.atStartOfDay(zone).toInstant().toEpochMilli();
+                long from=bit==SyncRecord.SLEEP?SleepTimeline.dayStart(start,zone):start.atStartOfDay(zone).toInstant().toEpochMilli();
+                long until=bit==SyncRecord.SLEEP?SleepTimeline.dayStart(end,zone):end.atStartOfDay(zone).toInstant().toEpochMilli();
                 var w=new SyncWindowPlan.Window(domain,from,until,"history:"+domain+":"+start+":"+end);
                 if(!verified.test(w)){candidates.add(w);count++;}
                 end=start;

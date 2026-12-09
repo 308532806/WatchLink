@@ -31,5 +31,8 @@ public class SyncWindowPlanTest {
  @Test public void staleFutureOrUnreadableQueueRestartsPlanning() {
      assertTrue(SyncWindowPlan.loadRemaining("2 100 101 2:day",99).isEmpty());
      assertTrue(SyncWindowPlan.loadRemaining("damaged",200).isEmpty());
+     int sleep = (1 << SyncRecord.SLEEP) | (1 << SyncRecord.BREATH);
+     assertTrue(SyncWindowPlan.loadRemaining(sleep + " 100 101 " + sleep + ":2026-12-02:2026-12-10:L",200).isEmpty());
+     assertEquals(1, SyncWindowPlan.loadRemaining(sleep + " 100 101 history:" + sleep + ":2026-12-01:2026-12-02",200).size());
  }
 }

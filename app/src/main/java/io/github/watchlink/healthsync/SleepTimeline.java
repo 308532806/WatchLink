@@ -15,6 +15,10 @@ public final class SleepTimeline {
         ZonedDateTime time = Instant.ofEpochMilli(millis).atZone(zone);
         return time.getHour() >= 20 ? time.toLocalDate().plusDays(1) : time.toLocalDate();
     }
+    static long dayStart(LocalDate sleepDay, ZoneId zone) {
+        return sleepDay.minusDays(1).atTime(20, 0).atZone(zone).toInstant().toEpochMilli();
+    }
+
     public static long minuteOffset(long millis, ZoneId zone) {
         ZonedDateTime time = Instant.ofEpochMilli(millis).atZone(zone);
         return (time.getHour() < 20 ? time.getHour()+24 : time.getHour()) * 60L + time.getMinute();

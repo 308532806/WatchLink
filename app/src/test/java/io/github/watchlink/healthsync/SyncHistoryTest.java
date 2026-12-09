@@ -37,6 +37,20 @@ public class SyncHistoryTest {
         var y=history("2026-12-31T12:00:00Z").pending(1<<SyncRecord.ACTIVITY,now,ZoneOffset.UTC,w->false);
         assertEquals(y.get(1).until(),y.get(0).from());assertTrue(y.stream().anyMatch(w->w.key().contains("2026-12-31:2027-01-01")));
     }
+    @Test public void recentSleepStartsAtTheExactEndOfHistoricalSleep() {
+        var history = history("2026-01-01T01:00:00Z");
+        int mask = 1 << SyncRecord.SLEEP;
+        for (String date : List.of("2026-12-09T12:00:00Z", "2026-11-08T12:00:00Z")) {
+            long now = time(date);
+            for (ZoneId zone : List.of(ZoneOffset.UTC, ZoneId.of("America/New_York"), ZoneId.of("Asia/Shanghai"))) {
+                var recent = SyncWindowPlan.create(mask, now, zone).get(0);
+                var lastHistory = history.pending(mask, now, zone, w -> false).get(0);
+                assertEquals(lastHistory.until(), recent.from());
+                assertEquals(20, Instant.ofEpochMilli(recent.from()).atZone(zone).getHour());
+                assertEquals(now, recent.until());
+            }
+        }
+    }
     @Test public void sparseOldDomainDoesNotDelayRecentSleep(){
         var h=new SyncHistory("a".repeat(64),Map.of(SyncRecord.SLEEP,time("2026-10-01T00:00:00Z"),HealthSyncConfig.SCALE_BIT,time("2020-01-01T00:00:00Z")));
         var page=h.pending((1<<SyncRecord.SLEEP)|(1<<HealthSyncConfig.SCALE_BIT),time("2026-12-06T12:00:00Z"),ZoneOffset.UTC,w->false);
