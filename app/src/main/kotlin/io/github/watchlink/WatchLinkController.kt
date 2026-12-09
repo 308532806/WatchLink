@@ -42,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -1360,7 +1361,7 @@ internal object WatchLinkController {
 
     fun wifiBulkSession(pageScope: CoroutineScope) = WifiBulkSession(
         pageScope,
-        { withContext(Dispatchers.IO) { RootWifiConfigReader.readSavedNetworks() } },
+        { runInterruptible(Dispatchers.IO) { RootWifiConfigReader.readSavedNetworks() } },
         ::syncOneWifi,
         ::queryHosts,
     )

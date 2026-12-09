@@ -8,6 +8,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeoutException;
 
 /**
  * On-demand Root reader for Route 1A bulk initial Wi-Fi sync.
@@ -38,79 +41,91 @@ public final class RootWifiConfigReader {
     private RootWifiConfigReader() {}
 
     public static Result readSavedNetworks() {
-        Process process = null;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
         try {
-            process = new ProcessBuilder("su", "-c", "cat " + WIFI_CONFIG_STORE_PATH).start();
-            ByteArrayOutputStream stdout = new ByteArrayOutputStream(65_536);
-            ByteArrayOutputStream stderr = new ByteArrayOutputStream(1024);
+            Process process = new ProcessBuilder("su", "-c", "cat " + WIFI_CONFIG_STORE_PATH).start();
+            return readProcess(process, deadline);
+        } catch (IOException denied) {
+            return Result.error(Status.ROOT_DENIED);
+        }
+    }
 
-            Process proc = process;
-            Thread errReader = new Thread(() -> drainBounded(proc.getErrorStream(), stderr, 4096),
-                    "WatchLink-root-wifi-err");
-            errReader.setDaemon(true);
-            errReader.start();
-
-            boolean overflow = drainBounded(proc.getInputStream(), stdout, MAX_XML_BYTES);
-            boolean exited = proc.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!exited) {
-                proc.destroyForcibly();
+    static Result readProcess(Process process, long deadline) {
+        FutureTask<Result> output = new FutureTask<>(() -> parseOutput(process.getInputStream()));
+        FutureTask<Boolean> missingFile = new FutureTask<>(() -> {
+            try (InputStream input = process.getErrorStream(); WipingBuffer error = new WipingBuffer(1024)) {
+                error.capture(input, 4096);
+                String message = error.toString(StandardCharsets.UTF_8.name());
+                return message.contains("No such file") || message.contains("not found");
+            }
+        });
+        try {
+            startReader(output, "WatchLink-wifi-output");
+            startReader(missingFile, "WatchLink-wifi-error");
+            if (!process.waitFor(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
                 return Result.error(Status.TIMEOUT);
             }
-            errReader.join(1000L);
-            int code = proc.exitValue();
-            if (code != 0) {
-                String errText = new String(stderr.toByteArray(), StandardCharsets.UTF_8);
-                if (errText.contains("No such file") || errText.contains("not found")) {
-                    return Result.error(Status.FILE_UNAVAILABLE);
-                }
-                return Result.error(Status.ROOT_DENIED);
+            if (process.exitValue() != 0) {
+                boolean missing = missingFile.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                return Result.error(missing ? Status.FILE_UNAVAILABLE : Status.ROOT_DENIED);
             }
-            if (overflow || stdout.size() == 0) {
-                return Result.error(stdout.size() == 0 ? Status.FILE_UNAVAILABLE : Status.PARSE_ERROR);
-            }
-            byte[] xmlBytes = stdout.toByteArray();
-            List<WifiNetworkRecord> parsed;
-            try (ByteArrayInputStream in = new ByteArrayInputStream(xmlBytes)) {
-                parsed = WifiConfigStoreParser.parse(in);
-            } catch (IOException | RuntimeException parseError) {
-                return Result.error(Status.PARSE_ERROR);
-            } finally {
-                // Zero out the raw XML byte buffer immediately after parsing.
-                java.util.Arrays.fill(xmlBytes, (byte) 0);
-            }
-            if (parsed.isEmpty()) {
-                return Result.error(Status.EMPTY);
-            }
-            return new Result(Status.OK, Collections.unmodifiableList(parsed));
-        } catch (IOException io) {
-            return Result.error(Status.ROOT_DENIED);
+            return output.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return Result.error(Status.TIMEOUT);
+        } catch (TimeoutException timedOut) {
+            return Result.error(Status.TIMEOUT);
+        } catch (ExecutionException failed) {
+            return Result.error(Status.PARSE_ERROR);
         } finally {
-            if (process != null) {
-                process.destroy();
+            if (process.isAlive()) process.destroyForcibly();
+            output.cancel(true);
+            missingFile.cancel(true);
+        }
+    }
+
+    private static void startReader(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static Result parseOutput(InputStream stream) throws IOException {
+        try (InputStream input = stream; WipingBuffer data = new WipingBuffer(65_536)) {
+            if (!data.capture(input, MAX_XML_BYTES)) return Result.error(Status.PARSE_ERROR);
+            if (data.size() == 0) return Result.error(Status.FILE_UNAVAILABLE);
+            try (InputStream xml = data.inputStream()) {
+                List<WifiNetworkRecord> records = WifiConfigStoreParser.parse(xml);
+                return records.isEmpty() ? Result.error(Status.EMPTY)
+                        : new Result(Status.OK, Collections.unmodifiableList(records));
             }
         }
     }
 
-    private static boolean drainBounded(InputStream in, ByteArrayOutputStream out, int maxBytes) {
-        byte[] buf = new byte[8192];
-        int total = 0;
-        try {
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                if (total + n > maxBytes) {
-                    return true;
+    private static final class WipingBuffer extends ByteArrayOutputStream {
+        WipingBuffer(int initialSize) { super(initialSize); }
+
+        boolean capture(InputStream input, int limit) throws IOException {
+            byte[] chunk = new byte[8192];
+            boolean complete = true;
+            try {
+                int count;
+                while ((count = input.read(chunk)) != -1) {
+                    int kept = Math.min(count, limit - size());
+                    if (kept < count) complete = false;
+                    write(chunk, 0, kept);
                 }
-                out.write(buf, 0, n);
-                total += n;
+                return complete;
+            } finally {
+                java.util.Arrays.fill(chunk, (byte) 0);
             }
-        } catch (IOException ignored) {
-            // Stream closed on process exit.
-        } finally {
-            java.util.Arrays.fill(buf, (byte) 0);
         }
-        return false;
+
+        InputStream inputStream() { return new ByteArrayInputStream(buf, 0, count); }
+
+        @Override public void close() {
+            java.util.Arrays.fill(buf, (byte) 0);
+            reset();
+        }
     }
 }
