@@ -36,6 +36,66 @@ public class CloudPolicyTest {
         assertTrue(CloudPolicy.adaptSql("SELECT * FROM DBHeartRate WHERE sync_status=0").contains("GLOB 'WatchLink:*'"));
         assertTrue(CloudPolicy.adaptSql("SELECT * FROM DBHeartRateDataStatTable WHERE sync_status=0").contains("BETWEEN "+nativeDay+" AND "+nativeDay));
     }
+    @Test public void disablingUploadsBetweenWritesPublishesBeforeTheNextWriteAndStaysLocal() throws Exception {
+        var batch = new SyncBatch("a".repeat(64), 1, 2, List.of());
+        var superseded = new SyncBatch("a".repeat(64), 3, 4, List.of());
+        var session = new CloudWriteWindow(batch);
+        var protectedBatches = new ArrayList<SyncBatch>();
+        session.beforeWrite(true, null, protectedBatches::add);
+        assertTrue(protectedBatches.isEmpty());
+        assertThrows(IllegalStateException.class, () -> session.beforeWrite(false, null,
+                b -> { throw new IllegalStateException("publication failed"); }));
+        // Even if uploads are re-enabled while publication is retrying, admit this window only
+        // after its protection has reached the host, including any rows an update will retire.
+        session.beforeWrite(true, superseded, protectedBatches::add);
+        session.beforeWrite(false, null, protectedBatches::add);
+        assertEquals(List.of(batch, superseded), protectedBatches);
+    }
+    @Test public void optingOutWhileWaitingForRoomRollsBackBeforeFirstWrite() throws Exception {
+        assertRoomOptOut(true);
+    }
+
+    @Test public void optingOutDuringRoomWriteRollsBackBeforeCommit() throws Exception {
+        assertRoomOptOut(false);
+    }
+
+    private void assertRoomOptOut(boolean disableBeforeWrite) throws Exception {
+        var batch = new SyncBatch("a".repeat(64), 1, 2, List.of());
+        var superseded = new SyncBatch("a".repeat(64), 3, 4, List.of());
+        var session = new CloudWriteWindow(batch);
+        Object lock = new Object();
+        var allowed = new java.util.concurrent.atomic.AtomicBoolean(true);
+        List<SyncBatch> published = new ArrayList<>();
+        List<String> events = new ArrayList<>();
+
+        session.inTransaction(allowed::get, superseded, rows -> {
+            assertFalse(Thread.holdsLock(lock));
+            published.add(rows);
+            events.add("publish");
+        }, task -> {
+            synchronized (lock) {
+                if (disableBeforeWrite) allowed.set(false);
+                try {
+                    task.run();
+                    events.add("commit");
+                } catch (RuntimeException abort) {
+                    events.add("rollback");
+                    allowed.set(true); // Turning uploads back on cannot undo the observed opt-out.
+                    throw abort;
+                }
+            }
+        }, () -> {}, () -> {
+            assertTrue(Thread.holdsLock(lock));
+            events.add("write");
+            if (!disableBeforeWrite) allowed.set(false);
+        });
+
+        var expected = new ArrayList<String>();
+        if (!disableBeforeWrite) expected.add("write");
+        expected.addAll(List.of("rollback", "publish", "publish", "write", "commit"));
+        assertEquals(expected, events);
+        assertEquals(List.of(batch, superseded), published);
+    }
     @Test public void restingHeartProtectsNativePhysicalMentalDerivedStat(){
         long at=1_800_000_000_000L;var heart=new SyncRecord(SyncRecord.HEART,at,at+1,70,0,0,1,"Pacific/Honolulu");
         var ranges=CloudPolicy.imported("owner",new SyncBatch("a".repeat(64),at,at+1,List.of(heart)));

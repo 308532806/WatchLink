@@ -29,6 +29,7 @@ public final class OHealthWriter {
     private String device;
     // One writer runs on the target's serial worker. Account/widget checks outside a write use zero.
     private int writingMask;
+    private CloudWriteWindow cloudWindow;
     private int inserted, unchanged;
     private final List<String> outcomes=new ArrayList<>();
     private int failures,skipped;
@@ -63,20 +64,19 @@ public final class OHealthWriter {
     public String write(SyncBatch batch, boolean singleHeart, int requestedMask) throws Exception {
         HealthSyncConfig.requireEnabled(settings, requestedMask);
         writingMask = requestedMask;
+        cloudWindow = new CloudWriteWindow(batch);
         try {
             return writeWindow(batch, singleHeart);
         } finally {
+            cloudWindow = null;
             writingMask = 0;
         }
     }
 
     private String writeWindow(SyncBatch batch, boolean singleHeart) throws Exception {
         inserted=unchanged=failures=skipped=0;outcomes.clear();
-        guard(); device = "WatchLink:" + batch.source();
-        if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true)) {
-            if(!CloudPolicyRuntime.ready())throw new IllegalStateException("CLOUD_GUARD_UNAVAILABLE");
-            CloudPolicyRuntime.protect(app,account,batch);
-        }
+        device = "WatchLink:" + batch.source();
+        checkWritePolicy(null);
         List<SyncRecord> records = singleHeart ? batch.records().stream().filter(r -> r.kind() == SyncRecord.HEART)
                 .sorted(Comparator.comparingLong(SyncRecord::start).reversed()).limit(1).toList() : batch.records();
         List<SleepTimeline.Night> nights=new ArrayList<>();
@@ -127,8 +127,8 @@ public final class OHealthWriter {
             while(c.moveToNext()){if(old.size()>=30000)throw new IllegalStateException("SOURCE_WINDOW_TOO_LARGE");old.add(new SyncRecord(SyncRecord.HEART,c.getLong(0),c.getLong(0)+1,c.getLong(1),0,0,current.mode(),zone.getId()));}
         }
         if(old.isEmpty())return false;
-        if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true))CloudPolicyRuntime.protect(app,account,new SyncBatch(device.substring("WatchLink:".length()),from,until,old));
-        inRoomTransaction(()->db.execute("UPDATE DBHeartRate SET display=0,sync_status=0,updated=1 WHERE "+where,account,device,current.mode(),from,until,current.start()));
+        var affected = new SyncBatch(device.substring("WatchLink:".length()), from, until, old);
+        inRoomTransaction(affected, ()->db.execute("UPDATE DBHeartRate SET display=0,sync_status=0,updated=1 WHERE "+where,account,device,current.mode(),from,until,current.start()));
         inserted+=old.size();return true;
     }
     /** Retire only this bridge's pre-fix REST rows, never a native device's warning. */
@@ -142,10 +142,9 @@ public final class OHealthWriter {
         if(legacy.isEmpty())return;
         // Publish protection BEFORE marking any old row or merged day pending again. The
         // old timestamp/date can differ from the corrected source batch's current samples.
-        if(settings!=null&&!settings.getBoolean(HealthSyncConfig.CLOUD,true))
-            CloudPolicyRuntime.protect(app,account,new SyncBatch(device.substring("WatchLink:".length()),from,until,legacy));
+        var affected = new SyncBatch(device.substring("WatchLink:".length()), from, until, legacy);
         final int[] retired={0};
-        inRoomTransaction(()->{
+        inRoomTransaction(affected, ()->{
             retired[0]=db.execute("UPDATE DBHeartRate SET display=0,sync_status=0,updated=1 WHERE "+where,account,device,from,until);
             for(LocalDate day:days) {
                 long start=day.atStartOfDay(zone).toInstant().toEpochMilli(),end=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
@@ -607,14 +606,17 @@ public final class OHealthWriter {
     private void reconcileSleepMinutes(List<SleepTimeline.Night> nights,long from,long until) throws Exception {
         Set<Long> expected=new HashSet<>();
         for(var n:nights) for(var r:n.stages()) if(r.value()!=6) for(long t=r.start();t<r.end();t+=60000)expected.add(t);
+        int[] retired = {0};
         inRoomTransaction(()-> {
             List<Long> stale=new ArrayList<>();
             try(Cursor c=db.query("SELECT start_time FROM DBSleepTable WHERE ssoid=? AND device_unique_id=? AND sleep_type=0 AND display=1 AND start_time>=? AND start_time<?",account,device,Long.toString(from),Long.toString(until))) {
                 while(c.moveToNext())if(!expected.contains(c.getLong(0)))stale.add(c.getLong(0));
             }
             for(long start:stale)if(db.update("DBSleepTable",Map.of("display",0,"sync_status",0,"updated",1),"ssoid=? AND device_unique_id=? AND sleep_type=0 AND start_time=? AND display=1",account,device,start)!=1)throw new IllegalStateException("SLEEP_RECONCILE_FAILED");
-            inserted+=stale.size();if(!stale.isEmpty())ProbeLog.info("HEALTH_SYNC_SLEEP_REVISED count="+stale.size());
+            retired[0] = stale.size();
         });
+        inserted += retired[0];
+        if (retired[0] > 0) ProbeLog.info("HEALTH_SYNC_SLEEP_REVISED count=" + retired[0]);
     }
     private void writeSleepDay(int date, List<SleepTimeline.Night> sessions) throws Exception {
         StringBuilder plan=new StringBuilder("mapping-v4-oppo-score|");
@@ -744,15 +746,50 @@ public final class OHealthWriter {
             if(db.update("DBSleepDataStatTable",values,"ssoid=? AND device_unique_id=? AND date=?",account,device,date)!=1)throw new IllegalStateException("SLEEP_STAT_UPDATE_FAILED");
         });
     }
-    @FunctionalInterface private interface RoomTask { void run() throws Exception; }
-    private void inRoomTransaction(RoomTask task) throws Exception {
-        Exception[] failure={null};
-        HostDatabase.call(db.room,"runInTransaction",new Class<?>[]{Runnable.class},(Runnable)()-> {
-            try { guard(); task.run(); guard(); } catch(Exception e) { failure[0]=e; throw new IllegalStateException("ROOM_SYNC_ABORTED",e); }
-        });
-        if(failure[0]!=null) throw failure[0];
-        db.notifyChanges();guard();
+    private boolean uploadsAllowed() {
+        return settings.getBoolean(HealthSyncConfig.CLOUD, true);
     }
+
+    private void protect(SyncBatch rows) throws Exception {
+        CloudPolicyRuntime.protect(app, account, rows);
+        // The account or enabled metrics may change while another process acknowledges the policy.
+        guard();
+    }
+
+    private void checkWritePolicy(SyncBatch additionalRows) throws Exception {
+        guard();
+        if (cloudWindow != null) cloudWindow.beforeWrite(uploadsAllowed(), additionalRows, this::protect);
+    }
+
+    private void inRoomTransaction(CloudWriteWindow.Task task) throws Exception {
+        inRoomTransaction(null, task);
+    }
+
+    private void inRoomTransaction(SyncBatch additionalRows, CloudWriteWindow.Task task) throws Exception {
+        cloudWindow.inTransaction(this::uploadsAllowed, additionalRows, this::protect,
+                this::runRoomTransaction, this::guard, task);
+        db.notifyChanges();
+        guard();
+    }
+
+    private void runRoomTransaction(CloudWriteWindow.Task task) throws Exception {
+        try {
+            HostDatabase.call(db.room, "runInTransaction", new Class<?>[]{Runnable.class}, (Runnable) () -> {
+                try {
+                    task.run();
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IllegalStateException("ROOM_SYNC_ABORTED", e);
+                }
+            });
+        } catch (InvocationTargetException error) {
+            // Only the exception Room actually propagated can trigger a retry after rollback.
+            if (error.getCause() instanceof RuntimeException failure) throw failure;
+            throw error;
+        }
+    }
+
     private void sleepVitals(List<SyncRecord> records,List<SleepTimeline.Night> nights)throws Exception {
         Map<Long,Map<Integer,SyncRecord>> byEnd=new LinkedHashMap<>();
         for(var r:records)if(r.kind()==SyncRecord.BREATH||r.kind()>=SyncRecord.SLEEP_HEART&&r.kind()<=SyncRecord.SLEEP_HRV)byEnd.computeIfAbsent(r.end(),k->new HashMap<>()).put(r.kind(),r);
@@ -808,8 +845,9 @@ public final class OHealthWriter {
         }
     }
     private void insert(int table,List<Object> rows) throws Exception {
-        guard(); Object option=type("com.heytap.databaseengine.option.DataInsertOption").getConstructor().newInstance();
+        Object option=type("com.heytap.databaseengine.option.DataInsertOption").getConstructor().newInstance();
         set(option,"setDataTable",table); set(option,"setDatas",new ArrayList<>(rows));
+        checkWritePolicy(null);
         Object observable=HostDatabase.call(api,"insertSportHealthData",new Class<?>[]{option.getClass()},option);
         Object limited=HostDatabase.call(observable,"timeout",new Class<?>[]{long.class,TimeUnit.class},30L,TimeUnit.SECONDS);
         Object result=HostDatabase.call(limited,"blockingFirst");
