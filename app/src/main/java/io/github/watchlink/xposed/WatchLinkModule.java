@@ -47,7 +47,7 @@ public final class WatchLinkModule extends XposedModule {
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
-        if (Build.VERSION.SDK_INT < 34 || processName == null) return;
+        if (Build.VERSION.SDK_INT < 34 || !TargetProfile.hostsModule(processName)) return;
         if ("com.heytap.health".equals(param.getPackageName())) {
             ProbeLog.info("HEALTH_SYNC_PACKAGE_READY first="+param.isFirstPackage()+" process="+("com.heytap.health".equals(processName)?"main":"service"));
             if (!"com.heytap.health:SportDaemonService".equals(processName) && !"com.heytap.health".equals(processName)) return;
@@ -250,6 +250,7 @@ public final class WatchLinkModule extends XposedModule {
         }
         if (param.isSystemServer() || Build.VERSION.SDK_INT < 34) return;
         processName = param.getProcessName();
+        if (!TargetProfile.hostsModule(processName)) return;
 
         Object raw = param.getSavedInstanceState();
         String pkg = null;

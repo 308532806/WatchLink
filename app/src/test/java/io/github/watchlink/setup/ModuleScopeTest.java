@@ -135,6 +135,16 @@ public class ModuleScopeTest {
         assertEquals("UNSUPPORTED", ModuleScope.summarizeHotReload(Set.of("UNSUPPORTED", "SUCCEEDED")));
     }
 
+    @Test public void reloadRoutesIncludeOptionalAndAuxiliaryProcesses() {
+        for (String process : List.of("com.heytap.health", "com.heytap.health:SportDaemonService",
+                "com.heytap.mydevices:cards", "com.huawei.health:worker", "com.huawei.health:DaemonService")) {
+            assertTrue(process, TargetProfile.hostsModule(process));
+        }
+        assertFalse(TargetProfile.hostsModule("com.heytap.health:unrelated"));
+        assertFalse(TargetProfile.hostsModule("com.heytap.mydevices:unrelated"));
+        assertFalse(TargetProfile.hostsModule("com.android.systemui"));
+    }
+
     @Test public void scopeListContainsClockCalendarHealthWirelessUmsAndMyDevicesWithoutSystemUi() throws Exception {
         List<String> declared = Files.readAllLines(Path.of("src/main/resources/META-INF/xposed/scope.list"));
         String clock = TargetProfile.CLOCK.packageName;

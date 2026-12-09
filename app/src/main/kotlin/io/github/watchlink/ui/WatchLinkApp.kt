@@ -2094,6 +2094,15 @@ private fun LazyListScope.compatibilityPage(state: WatchLinkUiState, onRawComman
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(title = "运动健康进程", summary = ":PhoneService：${targetRuntimeText(scope, TargetProfile.HEALTH)}\n:DaemonService：${daemonRuntimeText(scope)}")
             HorizontalDivider()
+            if (scope != null && scope.runningProcesses().isNotEmpty()) {
+                BasicComponent(
+                    title = "已加载模块的宿主进程",
+                    summary = scope.runningProcesses().joinToString("\n") { process ->
+                        "${process.name()} (PID ${process.pid()}) · ${process.runtime().state()} · code${process.runtime().loadedVersionCode()}"
+                    }
+                )
+                HorizontalDivider()
+            }
             BasicComponent(title = "时钟适配", summary = clockResilienceText(clock))
             HorizontalDivider()
             BasicComponent(title = "日历适配", summary = calendarResilienceText(calendar))
