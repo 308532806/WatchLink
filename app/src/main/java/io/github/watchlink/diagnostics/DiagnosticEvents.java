@@ -104,7 +104,7 @@ final class DiagnosticEvents {
             + "video_result=STOP_MATCHED_SESSION video_result=STOP_FOREGROUND_TARGET video_result=STOP_SCREEN_ON_VIDEO video_result=STOP_ACTIVE_AUDIO_VIDEO video_result=SKIP_IN_CALL video_result=SKIP_NO_TARGET video_result=SKIP_COOLDOWN video_result=FAILED "
             + "dnd_result=ENABLE_DND dnd_result=DISABLE_DND dnd_result=SKIP_ALREADY_DND dnd_result=SKIP_ALREADY_OWNED "
             + "dnd_result=SKIP_NOT_OWNED dnd_result=SKIP_EXPIRED dnd_result=SKIP_ALREADY_OFF "
-            + "dnd_result=NO_POLICY_ACCESS dnd_result=DAEMON_FALLBACK dnd_result=FAILED "
+            + "dnd_result=NO_POLICY_ACCESS dnd_result=DAEMON_FALLBACK dnd_result=REQUESTED dnd_result=UNCONFIRMED dnd_result=FAILED "
             + "ui_mode=LOCK_SCREEN ui_mode=TOP_WINDOW ui_mode=FLUID_CARD ui_mode=LISTENER "
             + "api=101 api=102 "
             + "resolver=CACHE resolver=FAST_PATH resolver=DEX_SCAN resolver=DEGRADED resolver=UNAVAILABLE "

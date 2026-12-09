@@ -98,6 +98,7 @@ final class HealthSleepDndBridge {
     private volatile long lastVideoStopElapsedMs;
     private volatile String lastEvent = "NONE";
     private volatile long lastAt;
+    private long dndGeneration; // Accessed by the single Health worker.
     private volatile long lastFallAsleepAt;
     private volatile long lastWakeUpAt;
     private BroadcastReceiver screenOffRestoreReceiver;
@@ -333,41 +334,27 @@ final class HealthSleepDndBridge {
 
         boolean sleepEnableDnd = settings.isSleepAutoDndEnabled();
         boolean wakeExitDnd = settings.isWakeExitDndEnabled();
-        modeObserver.refreshDnd();
-        boolean phoneDndActive = modeObserver.isDndActive();
+        long generation = ++dndGeneration;
+        boolean previousRequestPending = "DND_REQUESTED".equals(lastEvent);
+        if (previousRequestPending) lastEvent = "DND_UNCONFIRMED";
+        // A previous request may still change the filter after this event.
+        Boolean phoneDndActive = previousRequestPending ? null : modeObserver.refreshDnd();
         SleepDndCoordinator.Decision decision = SleepDndCoordinator.onSleepAction(
                 sleepEnableDnd, wakeExitDnd, action, phoneDndActive);
         boolean dndUpdatedLastEvent = false;
         switch (decision) {
-            case ENABLE_DND -> {
-                String apply = applyDndFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY);
-                if ("APPLIED".equals(apply) || "DAEMON_FALLBACK".equals(apply)) {
-                    lastEvent = "FALL_ASLEEP_DND_ON";
-                    lastAt = nowWall;
-                    dndUpdatedLastEvent = true;
-                    ProbeLog.info("HEALTH_SLEEP_DND_APPLIED source=HEALTH dnd_result="
-                            + ("APPLIED".equals(apply) ? "ENABLE_DND" : "DAEMON_FALLBACK"));
+            case ENABLE_DND, DISABLE_DND -> {
+                boolean enable = decision == SleepDndCoordinator.Decision.ENABLE_DND;
+                int filter = enable ? NotificationManager.INTERRUPTION_FILTER_PRIORITY : NotificationManager.INTERRUPTION_FILTER_ALL;
+                lastAt = nowWall;
+                String result = applyDndFilter(filter);
+                if ("REQUESTED".equals(result)) {
+                    checkDndResult(generation, enable, 0);
                 } else {
-                    lastEvent = "NO_POLICY_ACCESS".equals(apply) ? "NO_POLICY_ACCESS" : "FAILED";
-                    lastAt = nowWall;
-                    dndUpdatedLastEvent = true;
-                    ProbeLog.info("HEALTH_SLEEP_DND_APPLIED source=HEALTH dnd_result=" + lastEvent);
+                    lastEvent = result;
+                    ProbeLog.info("HEALTH_SLEEP_DND_APPLIED source=HEALTH dnd_result=" + result);
                 }
-            }
-            case DISABLE_DND -> {
-                String apply = applyDndFilter(NotificationManager.INTERRUPTION_FILTER_ALL);
-                if ("APPLIED".equals(apply) || "DAEMON_FALLBACK".equals(apply)) {
-                    lastEvent = "WAKE_UP_DND_OFF";
-                    lastAt = nowWall;
-                    dndUpdatedLastEvent = true;
-                    ProbeLog.info("HEALTH_SLEEP_DND_APPLIED source=HEALTH dnd_result="
-                            + ("APPLIED".equals(apply) ? "DISABLE_DND" : "DAEMON_FALLBACK"));
-                } else {
-                    lastEvent = "NO_POLICY_ACCESS".equals(apply) ? "NO_POLICY_ACCESS" : "FAILED";
-                    lastAt = nowWall;
-                    dndUpdatedLastEvent = true;
-                    ProbeLog.info("HEALTH_SLEEP_DND_APPLIED source=HEALTH dnd_result=" + lastEvent);
-                }
+                dndUpdatedLastEvent = true;
             }
             case SKIP_ALREADY_DND -> {
                 lastEvent = "FALL_ASLEEP_SKIP_ALREADY_DND";
@@ -636,19 +623,33 @@ final class HealthSleepDndBridge {
         return dispatched;
     }
 
-    private String applyDndFilter(int filter) {
-        NotificationManager nm = app.getSystemService(NotificationManager.class);
-        if (nm != null && nm.isNotificationPolicyAccessGranted()) {
-            try {
-                nm.setInterruptionFilter(filter);
-                return "APPLIED";
-            } catch (SecurityException denied) {
-                return requestViaDaemon(filter) ? "DAEMON_FALLBACK" : "NO_POLICY_ACCESS";
-            } catch (RuntimeException err) {
-                return requestViaDaemon(filter) ? "DAEMON_FALLBACK" : "FAILED";
-            }
+    private void checkDndResult(long generation, boolean enable, int attempt) {
+        if (!installed || generation != dndGeneration) return;
+        String event = SleepDndCoordinator.requestStatus(enable, modeObserver.refreshDnd(), attempt == 2);
+        lastEvent = event;
+        if ("DND_REQUESTED".equals(event)) {
+            worker.schedule(() -> checkDndResult(generation, enable, attempt + 1),
+                    attempt == 0 ? 350L : 2_000L, TimeUnit.MILLISECONDS);
+            return;
         }
-        return requestViaDaemon(filter) ? "DAEMON_FALLBACK" : "NO_POLICY_ACCESS";
+        String result = "DND_UNCONFIRMED".equals(event) ? "UNCONFIRMED" : enable ? "ENABLE_DND" : "DISABLE_DND";
+        ProbeLog.info("HEALTH_SLEEP_DND_APPLIED source=HEALTH dnd_result=" + result);
+    }
+
+    private String applyDndFilter(int filter) {
+        String failure = "NO_POLICY_ACCESS";
+        try {
+            NotificationManager nm = app.getSystemService(NotificationManager.class);
+            if (nm != null && nm.isNotificationPolicyAccessGranted()) {
+                nm.setInterruptionFilter(filter);
+                return "REQUESTED";
+            }
+        } catch (SecurityException denied) {
+            // The listener in the daemon can still request a filter.
+        } catch (RuntimeException err) {
+            failure = "FAILED";
+        }
+        return requestViaDaemon(filter) ? "REQUESTED" : failure;
     }
 
     private boolean requestViaDaemon(int filter) {

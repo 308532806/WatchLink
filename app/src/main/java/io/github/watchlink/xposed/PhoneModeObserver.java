@@ -92,14 +92,18 @@ final class PhoneModeObserver {
         refreshGame();
     }
 
-    void refreshDnd() {
+    Boolean refreshDnd() {
         int filter = NotificationDndPolicy.INTERRUPTION_FILTER_UNKNOWN;
         try {
             NotificationManager nm = app.getSystemService(NotificationManager.class);
             if (nm != null) filter = nm.getCurrentInterruptionFilter();
         } catch (RuntimeException ignored) {}
-        int zenMode = readGlobalInt(KEY_ZEN_MODE);
+        int zenMode = -1;
+        try { zenMode = Settings.Global.getInt(app.getContentResolver(), KEY_ZEN_MODE, -1); }
+        catch (RuntimeException ignored) {}
+        if (filter == NotificationDndPolicy.INTERRUPTION_FILTER_UNKNOWN && zenMode < 0) return null;
         dndActive = NotificationDndPolicy.isPhoneDndActive(filter, zenMode);
+        return dndActive;
     }
 
     private void refreshScreen() {

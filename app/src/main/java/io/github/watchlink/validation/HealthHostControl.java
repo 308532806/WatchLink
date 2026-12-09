@@ -177,7 +177,7 @@ public final class HealthHostControl {
             "NONE", "FALL_ASLEEP_DND_ON", "FALL_ASLEEP_SKIP_ALREADY_DND", "FALL_ASLEEP_MEDIA_PAUSED",
             "FALL_ASLEEP_VIDEO_STOPPED",
             "WAKE_UP_DND_OFF", "WAKE_UP_SKIP_ALREADY_OFF", "WAKE_UP_SKIP_NOT_OWNED",
-            "NO_POLICY_ACCESS", "FAILED");
+            "DND_REQUESTED", "DND_UNCONFIRMED", "NO_POLICY_ACCESS", "FAILED");
 
     public record Reply(boolean reachable, boolean enabled, boolean calendarEnabled, boolean remotePrefs,
                         boolean serviceWitness, boolean sdkObserver, String symbolSource,

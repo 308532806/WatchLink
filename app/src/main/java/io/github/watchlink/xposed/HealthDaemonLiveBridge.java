@@ -414,8 +414,7 @@ final class HealthDaemonLiveBridge {
             listener.requestInterruptionFilter(filter);
             PhoneModeObserver observer = modeObserver;
             if (observer != null) observer.refreshDnd();
-            ProbeLog.info("DAEMON_DND_REQUEST source=DAEMON dnd_result="
-                    + (filter == NotificationManager.INTERRUPTION_FILTER_PRIORITY ? "ENABLE_DND" : "DISABLE_DND"));
+            ProbeLog.info("DAEMON_DND_REQUEST source=DAEMON dnd_result=REQUESTED");
         } catch (RuntimeException err) {
             ProbeLog.failure("DAEMON_DND_REQUEST", err);
         }

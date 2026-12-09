@@ -2566,6 +2566,8 @@ private fun sleepDndDiagnosticsText(health: HealthHostControl.Reply?): String {
         "WAKE_UP_DND_OFF" -> "醒来已退出手机免打扰"
         "WAKE_UP_SKIP_ALREADY_OFF" -> "醒来时手机未开免打扰（已跳过）"
         "WAKE_UP_SKIP_NOT_OWNED" -> "醒来已跳过"
+        "DND_REQUESTED" -> "已请求切换免打扰，正在核对手机状态"
+        "DND_UNCONFIRMED" -> "未能确认手机已切换免打扰"
         "NO_POLICY_ACCESS" -> "缺少免打扰权限"
         "FAILED" -> "切换免打扰失败"
         else -> ""

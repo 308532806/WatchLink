@@ -4,6 +4,17 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SleepDndCoordinatorTest {
+    @Test public void aRequestOnlySucceedsAfterTheSystemReportsTheRequestedState() {
+        assertEquals("DND_REQUESTED", SleepDndCoordinator.requestStatus(true, false, false));
+        assertEquals("DND_REQUESTED", SleepDndCoordinator.requestStatus(false, null, false));
+        assertEquals("DND_UNCONFIRMED", SleepDndCoordinator.requestStatus(true, false, true));
+        assertEquals("DND_UNCONFIRMED", SleepDndCoordinator.requestStatus(false, null, true));
+        assertEquals("FALL_ASLEEP_DND_ON", SleepDndCoordinator.requestStatus(true, true, false));
+        assertEquals("WAKE_UP_DND_OFF", SleepDndCoordinator.requestStatus(false, false, true));
+        assertEquals(SleepDndCoordinator.Decision.DISABLE_DND,
+                SleepDndCoordinator.onSleepAction(false, true, SleepDndCoordinator.ACTION_WAKE_UP, null));
+    }
+
     @Test public void fallAsleepSwitchOperatesIndependently() {
         assertEquals(SleepDndCoordinator.Decision.DISABLED,
                 SleepDndCoordinator.onSleepAction(false, true, SleepDndCoordinator.ACTION_FALL_ASLEEP, false));

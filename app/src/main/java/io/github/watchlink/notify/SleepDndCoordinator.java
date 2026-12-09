@@ -35,15 +35,25 @@ public final class SleepDndCoordinator {
 
     public static Decision onSleepAction(
             boolean sleepEnableDnd, boolean wakeExitDnd, int action, boolean phoneDndActive) {
+        return onSleepAction(sleepEnableDnd, wakeExitDnd, action, Boolean.valueOf(phoneDndActive));
+    }
+
+    public static Decision onSleepAction(
+            boolean sleepEnableDnd, boolean wakeExitDnd, int action, Boolean phoneDndActive) {
         if (action == ACTION_FALL_ASLEEP) {
             if (!sleepEnableDnd) return Decision.DISABLED;
-            return phoneDndActive ? Decision.SKIP_ALREADY_DND : Decision.ENABLE_DND;
+            return Boolean.TRUE.equals(phoneDndActive) ? Decision.SKIP_ALREADY_DND : Decision.ENABLE_DND;
         }
         if (action == ACTION_WAKE_UP) {
             if (!wakeExitDnd) return Decision.DISABLED;
-            return phoneDndActive ? Decision.DISABLE_DND : Decision.SKIP_ALREADY_OFF;
+            return Boolean.FALSE.equals(phoneDndActive) ? Decision.SKIP_ALREADY_OFF : Decision.DISABLE_DND;
         }
         return Decision.IGNORE_ACTION;
+    }
+
+    public static String requestStatus(boolean enable, Boolean observed, boolean finalCheck) {
+        if (Boolean.valueOf(enable).equals(observed)) return enable ? "FALL_ASLEEP_DND_ON" : "WAKE_UP_DND_OFF";
+        return finalCheck ? "DND_UNCONFIRMED" : "DND_REQUESTED";
     }
 
     /**
