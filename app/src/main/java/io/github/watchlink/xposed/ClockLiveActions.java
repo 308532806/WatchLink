@@ -186,6 +186,19 @@ final class ClockLiveActions {
                 && (Integer) state.read(ring.instance) == 2;
     }
 
+    int snoozeMinutes(ClockNovemberOccurrence occurrence, int configured) {
+        Ring ring = current;
+        if (!localContractVerified || !PhoneRingWire.validSnooze(configured)
+                || ring == null || ring.occurrence != occurrence) return 0;
+        try {
+            if (ringingInstance(ring) && Boolean.TRUE.equals(canSnooze.invoke(ring.instance, model.read(ring.instance))))
+                return configured;
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            ProbeLog.failure("CLOCK_SNOOZE_CHECK_UNAVAILABLE", unavailable);
+        }
+        return 0;
+    }
+
     /** Reads only the bound parent title on the Clock worker. Never logs or persists raw alarm labels. */
     String displayTitle(PhoneRingWire.Event event) {
         Ring ring = current;

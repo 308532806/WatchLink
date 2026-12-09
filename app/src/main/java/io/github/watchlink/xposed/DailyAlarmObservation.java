@@ -46,7 +46,7 @@ final class DailyAlarmObservation {
         final long wall, elapsed;
         final String openIdentifier;
         final CooperativeSessionMatch open, close;
-        final boolean sdkAvailable;
+        final boolean sdkAvailable, snoozeOffered;
         long end;
         boolean ending, closed, serviceReceived, directDispatched, outbound;
         String answeredAction;
@@ -59,6 +59,7 @@ final class DailyAlarmObservation {
             this.run = run;
             this.reminder = reminder;
             this.openIdentifier = openIdentifier;
+            this.snoozeOffered = !openIdentifier.equals(HuaweiReminderService.dailyIdentifier(run, reminder, 0));
             this.wall = wall;
             this.elapsed = elapsed;
             this.end = elapsed + WINDOW;
@@ -227,7 +228,7 @@ final class DailyAlarmObservation {
             return null;
         }
         String action = actionCode == 1 ? "SNOOZE" : actionCode == 2 ? "DISMISS" : null;
-        if (action == null) return null;
+        if (action == null || (actionCode == 1 && !current.snoozeOffered)) return null;
         if (current.answeredAction != null) {
             if (!current.intentAnswered && current.sdkAnswered && action.equals(current.answeredAction)) {
                 current.intentAnswered = true;
@@ -253,6 +254,7 @@ final class DailyAlarmObservation {
             return new Evidence(current.source, current.run, current.reminder, closeKind, wall, elapsed);
         }
         if (current.ending || current.closed) return null;
+        if (received && !current.snoozeOffered && WatchCooperativeReport.action(frame) == 1) return null;
         String kind = current.open.observe(received, device, frame);
         if (kind == null) return null;
         if ("OUTBOUND".equals(kind)) {

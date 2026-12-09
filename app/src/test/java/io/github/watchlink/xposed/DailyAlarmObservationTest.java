@@ -46,6 +46,16 @@ public class DailyAlarmObservationTest {
         }
     }
 
+    @Test public void unofferedSnoozeDoesNotConsumeDismissOnEitherReplyPath() {
+        String identifier = HuaweiReminderService.dailyIdentifier("first", 7, 0);
+        assertEquals("READY", windows.arm("first", 7, 1000, 500, "watch", identifier, 1000, 500, true));
+        assertNotNull(windows.serviceReceived(7, identifier, 1001, 501));
+        assertNotNull(windows.observe(false, "watch", OPEN, 1002, 502));
+        assertNull(windows.observe(true, "watch", SNOOZE, 1003, 503));
+        assertNull(windows.serviceAction(7, 1, 1004, 504));
+        assertEquals("DISMISS", windows.observe(true, "watch", DISMISS, 1005, 505).kind());
+    }
+
     @Test public void degradedSdkModeDeliversActionFromExternalPhoneServiceIntentDirectly() {
         DailyAlarmObservation session = new DailyAlarmObservation();
         assertEquals("READY", session.arm("degraded", 7, 1000, 500, null, id("degraded", 7), 1001, 501, false));
