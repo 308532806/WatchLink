@@ -41,6 +41,14 @@ public final class DisconnectNotificationQueue<T> {
     private final LinkedHashMap<String, Entry<T>> entries = new LinkedHashMap<>();
     private long revision;
     private String inFlightKey;
+    private boolean frozen;
+
+    /** Seal an empty queue as the final reload check so a racing push can take the native path. */
+    public synchronized boolean freezeIfEmpty(long now) {
+        if (hasPendingDelivery(now)) return false;
+        frozen = true;
+        return true;
+    }
 
     public DisconnectNotificationQueue() {
         this(TTL_MS, MAX_STAGED);
@@ -100,7 +108,7 @@ public final class DisconnectNotificationQueue<T> {
      * {@code maxStaged}, evicts the oldest entry.
      */
     public synchronized int stage(String dedupKey, T payload, long nowElapsedMs, boolean originallySilent) {
-        if (dedupKey == null || dedupKey.isEmpty() || payload == null) return entries.size();
+        if (frozen || dedupKey == null || dedupKey.isEmpty() || payload == null) return entries.size();
         pruneExpiredLocked(nowElapsedMs);
         entries.remove(dedupKey);
         entries.put(dedupKey, new Entry<>(dedupKey, payload, nowElapsedMs, originallySilent, ++revision));
@@ -133,7 +141,7 @@ public final class DisconnectNotificationQueue<T> {
      */
     public synchronized boolean restageIfFresh(
             String dedupKey, T payload, long originalStagedAtElapsedMs, boolean originallySilent, long nowElapsedMs) {
-        if (dedupKey == null || dedupKey.isEmpty() || payload == null) return false;
+        if (frozen || dedupKey == null || dedupKey.isEmpty() || payload == null) return false;
         pruneExpiredLocked(nowElapsedMs);
         if (isExpired(originalStagedAtElapsedMs, nowElapsedMs)) return false;
         if (entries.containsKey(dedupKey)) return false;

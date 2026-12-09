@@ -165,6 +165,10 @@ final class HealthDisconnectNotificationBridge {
         }
     }
 
+    boolean prepareHotReload() {
+        return queue.freezeIfEmpty(SystemClock.elapsedRealtime());
+    }
+
     boolean isSyntheticReady() { return installed && hookReady && receiverOnReceive != null; }
 
     boolean isWatchConnected() {
@@ -222,10 +226,7 @@ final class HealthDisconnectNotificationBridge {
     /** Continue the original native method on the worker without counting burst policy twice. */
     void resumeNativeNotification(Bundle extras, Runnable resume) {
         boolean stage = installed && settings.isNotifyDisconnectStageEnabled() && isEligibleBundle(extras);
-        if (stage && (!watchConnected || !bluetoothEnabled)) {
-            stageBundle(extras);
-            return;
-        }
+        if (stage && (!watchConnected || !bluetoothEnabled) && stageBundle(extras)) return;
         // The native command race guard must still see its source Bundle on this worker thread.
         Bundle previous = inflightBundle.get();
         if (stage) inflightBundle.set(extras);
@@ -328,8 +329,7 @@ final class HealthDisconnectNotificationBridge {
                 }
                 boolean stageEnabled = settings.isNotifyDisconnectStageEnabled();
                 boolean eligibleForStage = stageEnabled && isEligibleBundle(extras);
-                if (eligibleForStage && (!watchConnected || !bluetoothEnabled)) {
-                    stageBundle(extras);
+                if (eligibleForStage && (!watchConnected || !bluetoothEnabled) && stageBundle(extras)) {
                     return null;
                 }
                 if (watchConnected && bluetoothEnabled) {
@@ -569,18 +569,19 @@ final class HealthDisconnectNotificationBridge {
         return true;
     }
 
-    private void stageBundle(Bundle extras) {
-        if (!removalAllows(extras)) return;
+    private boolean stageBundle(Bundle extras) {
+        if (!removalAllows(extras)) return true;
         try {
             Bundle copy = new Bundle(extras);
             copy.remove(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST);
             synchronized (this) {
-                if (!installed || !settings.isNotifyDisconnectStageEnabled()) return;
-                queue.stage(stagingKey(copy), copy, SystemClock.elapsedRealtime(), originallySilent(copy));
+                if (!installed || !settings.isNotifyDisconnectStageEnabled()) return false;
+                if (queue.stage(stagingKey(copy), copy, SystemClock.elapsedRealtime(), originallySilent(copy)) == 0) return false;
                 if (expiry == null) scheduleExpiryLocked();
             }
             ProbeLog.info("HEALTH_NOTIFY_DISCONNECT_STAGED source=HEALTH");
-        } catch (RuntimeException ignored) {}
+            return true;
+        } catch (RuntimeException ignored) { return false; }
     }
 
     private synchronized void scheduleFlushLocked() {

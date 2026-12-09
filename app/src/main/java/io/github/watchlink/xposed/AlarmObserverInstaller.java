@@ -234,11 +234,11 @@ final class AlarmObserverInstaller {
         }
     }
 
-    synchronized boolean isBusy() {
+    synchronized boolean deferHotReload() {
         return (earlyHost != null && earlyHost.busy()) || (earlyClock != null && earlyClock.busy())
                 || (clockTimer != null && clockTimer.busy()) || (clockLive != null && clockLive.hasActiveRing())
                 || (calendarLive != null && calendarLive.hasActiveRing())
-                || (healthBridge != null && healthBridge.hasActiveSession());
+                || (healthBridge != null && healthBridge.deferHotReload());
     }
 
     synchronized void close() {

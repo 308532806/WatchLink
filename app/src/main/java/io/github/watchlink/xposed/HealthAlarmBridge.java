@@ -379,7 +379,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         }
     }
 
-    boolean hasActiveSession() {
+    boolean deferHotReload() {
         HealthWifiBridge wifi = wifiBridge;
         HealthLiveWindowBridge live = liveBridge;
         HealthRawCommandBridge raw = rawCommandBridge;
@@ -387,7 +387,8 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 || (wifi != null && wifi.isBusy())
                 || (live != null && live.isBusy())
                 || (raw != null && raw.isCapturing())
-                || (notificationRemovalBridge != null && notificationRemovalBridge.isAwaitingResponse());
+                || (notificationRemovalBridge != null && notificationRemovalBridge.isAwaitingResponse())
+                || (disconnectNotifyBridge != null && !disconnectNotifyBridge.prepareHotReload());
     }
 
     private boolean anySessionArmed() {

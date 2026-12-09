@@ -50,11 +50,24 @@ public class DisconnectNotificationQueueTest {
         var replay = q.snapshotForDelivery(1_099).get(0);
         assertEquals(ACCEPTED, q.deliverIfCurrent(replay, 1_099, () -> {
             assertTrue(q.hasPendingDelivery(1_101));
+            assertFalse(q.freezeIfEmpty(1_101));
             return q.replacePending("key", "new", 1_101, true);
         }));
         var next = q.snapshotForDelivery(1_102).get(0);
         assertEquals("new", next.payload());
         assertTrue(next.forceSilent());
+    }
+
+    @Test public void hotReloadWaitsForLivePayloadsThenSealsTheEmptyQueue() {
+        var q = new DisconnectNotificationQueue<String>(100, 5);
+        q.stage("key", "offline", 0, false);
+        assertFalse(q.freezeIfEmpty(70));
+        assertTrue(q.replacePending("key", "replacement", 80, false));
+        assertFalse(q.freezeIfEmpty(180));
+        assertTrue(q.freezeIfEmpty(181));
+        assertEquals(0, q.stage("late", "native", 182, false));
+        assertFalse(q.restageIfFresh("late", "native", 182, false, 183));
+        assertTrue(q.isEmpty(183));
     }
 
     @Test public void onlineUpdatesSupersedeQueuedAndInFlightReplays() {

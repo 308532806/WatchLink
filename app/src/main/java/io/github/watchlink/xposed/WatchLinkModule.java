@@ -179,7 +179,7 @@ public final class WatchLinkModule extends XposedModule {
         AlarmObserverInstaller installer = currentInstaller;
         if ((purificationBridge != null && purificationBridge.busy())
                 || (earlyHostCapture != null && earlyHostCapture.busy())
-                || (earlyClockCapture != null && earlyClockCapture.busy()) || (installer != null && installer.isBusy())) {
+                || (earlyClockCapture != null && earlyClockCapture.busy()) || (installer != null && installer.deferHotReload())) {
             ProbeLog.info("MODULE_HOT_RELOAD_DEFERRED" + (activeProfile != null ? " source=" + activeProfile : ""));
             return false;
         }
