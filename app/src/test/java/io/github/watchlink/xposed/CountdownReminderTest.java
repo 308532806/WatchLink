@@ -50,6 +50,14 @@ public class CountdownReminderTest {
         assertTrue(ring.accepts("TIMER", stop.run(), stop.reminder(), stop.wall(), stop.elapsed(), 61_012, 60_162));
     }
 
+    @Test public void restartedHealthCannotReopenEvenWhenTheFirstReceiptWasLost() {
+        var prefs = new ClockSymbolResolverTest.MemoryPrefs();
+        assertTrue(TimerDispatchHistory.claim(prefs, "original", 500));
+        assertTrue(TimerDispatchHistory.claim(prefs, "another", 510));
+        assertFalse(TimerDispatchHistory.claim(prefs, "original", 520));
+        assertFalse(TimerDispatchHistory.claim(prefs, "original", 90_500));
+    }
+
     @Test public void timerAndAlarmCannotClaimEachOthersActionsOrEnd() {
         var ring = TimerRing.start(2, 22, 1000, 500);
         var health = new DailyAlarmObservation();

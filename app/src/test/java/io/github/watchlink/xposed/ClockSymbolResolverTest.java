@@ -175,7 +175,7 @@ public class ClockSymbolResolverTest {
                 @Override public Editor putString(String k, String v) { staged.put(k, v); return this; }
                 @Override public Editor putStringSet(String k, Set<String> v) { return this; }
                 @Override public Editor putInt(String k, int v) { return this; }
-                @Override public Editor putLong(String k, long v) { return this; }
+                @Override public Editor putLong(String k, long v) { staged.put(k, v); return this; }
                 @Override public Editor putFloat(String k, float v) { return this; }
                 @Override public Editor putBoolean(String k, boolean v) { return this; }
                 @Override public Editor remove(String k) { staged.remove(k); return this; }

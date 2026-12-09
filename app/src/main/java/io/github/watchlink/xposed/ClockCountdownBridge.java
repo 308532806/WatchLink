@@ -56,6 +56,7 @@ final class ClockCountdownBridge extends BroadcastReceiver {
     private static final class Ring {
         final TimerRing event;
         final WeakReference<Object> service;
+        boolean acknowledged; // worker only
         boolean actionTaken; // main thread only
         volatile boolean stopping;
         Ring(TimerRing event, Object service) {
@@ -188,7 +189,7 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         TimerRing event = ring.event;
         int snooze = restartVerified && settings.isTimerRestartEnabled() ? HuaweiReminderService.SNOOZE_MINUTES : 0;
         sendDaily(message(DailyAlarmWire.OPEN, event)
-                .putExtra("at", System.currentTimeMillis()).putExtra("elapsed", SystemClock.elapsedRealtime())
+                .putExtra("at", event.wall()).putExtra("elapsed", event.elapsed())
                 .putExtra("title", "倒计时").putExtra("snoozeMinutes", snooze)
                 .putExtra("openIdentifier", HuaweiReminderService.dailyIdentifier(event.run(), event.reminder(), snooze / 5)));
     }
@@ -225,18 +226,24 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         Ring ring = dispatched;
         if (DailyAlarmWire.HEALTH_READY.equals(intent.getAction())) {
             if (observer != null) refresh(true);
-            if (ring != null && current == ring && DailyAlarmWire.inWindow(ring.event.wall(), ring.event.elapsed(),
-                    DailyAlarmWire.MAX_WINDOW)) open(ring);
+            if (ring != null && current == ring && !ring.acknowledged && !ring.stopping
+                    && io.github.watchlink.validation.PhoneRingWire.fresh(ring.event.wall(), ring.event.elapsed(),
+                            System.currentTimeMillis(), SystemClock.elapsedRealtime())) open(ring);
             return;
         }
-        if (!DailyAlarmWire.STATUS.equals(intent.getAction()) || ring == null || current != ring || nativeStop == null) return;
+        if (!DailyAlarmWire.STATUS.equals(intent.getAction()) || ring == null || current != ring) return;
         String action = intent.getStringExtra("kind");
-        boolean repeat = "SNOOZE".equals(action);
-        if (!(repeat || "DISMISS".equals(action))) return;
         String type = intent.getStringExtra(TimerRing.TYPE_EXTRA), run = intent.getStringExtra("run");
         int reminder = intent.getIntExtra("reminder", 0);
         long at = intent.getLongExtra("at", 0), seen = intent.getLongExtra("elapsed", -1);
         if (!ring.event.accepts(type, run, reminder, at, seen, System.currentTimeMillis(), SystemClock.elapsedRealtime())) return;
+        if ("SENT".equals(action) || "SENT_DIRECT".equals(action) || "OUTBOUND".equals(action)
+                || "SERVICE_RECEIVED".equals(action) || "DISPATCH_UNCONFIRMED".equals(action)) {
+            ring.acknowledged = true;
+            return;
+        }
+        boolean repeat = "SNOOZE".equals(action);
+        if (nativeStop == null || !(repeat || "DISMISS".equals(action))) return;
         // RESTART_TIMER uses the database ID alone. Reject a removed or reused row before invoking it.
         if (repeat && (!settings.isTimerRestartEnabled() || !restartVerified || !sameStoredOccurrence(ring.event))) return;
         main.post(() -> {

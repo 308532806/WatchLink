@@ -567,6 +567,14 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             return;
         }
 
+        // Commit before entering either dispatch path. A crash can otherwise lose both the
+        // in-memory session and its acknowledgement while the watch has already received OPEN.
+        if (timer && !claimTimerDispatch(run, elapsed)) {
+            daily.abort(run, reminder);
+            dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, "DISPATCH_UNCONFIRMED", wall, elapsed), "");
+            return;
+        }
+
         activeDailySource = source;
         activeDailyRun = run;
         activeDailyReminder = reminder;
@@ -597,6 +605,16 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         daily.dispatched(run, reminder, sentKind);
         dailyReport(new DailyAlarmObservation.Evidence(source, run, reminder, sentKind,
                 System.currentTimeMillis(), SystemClock.elapsedRealtime()), dispatch.mode());
+    }
+
+    private boolean claimTimerDispatch(String run, long elapsed) {
+        try {
+            return TimerDispatchHistory.claim(app.getSharedPreferences("watchlink_timer_dispatch_v1", Context.MODE_PRIVATE),
+                    run, elapsed);
+        } catch (RuntimeException unavailable) {
+            ProbeLog.failure("TIMER_HISTORY_UNAVAILABLE", unavailable);
+            return false;
+        }
     }
 
     private void scheduleDailyTimeout(TargetProfile source, String run, int reminder, String deviceMac) {
