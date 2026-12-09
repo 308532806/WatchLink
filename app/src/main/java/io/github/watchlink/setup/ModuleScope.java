@@ -16,12 +16,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /** Owner UI only. Manages LSPosed API 102 scope, running-target inspection, hot reload, and RemotePreferences. */
@@ -722,73 +722,99 @@ public final class ModuleScope {
         });
     }
 
-    public static void hotReloadTargets(Context owner, boolean onlyStale, Consumer<String> callback) {
+    public record HotReloadResult(String status, Map<String,String> processes) {}
+
+    /** Worker-thread state. A timeout reports each unanswered process independently. */
+    static final class ReloadBatch {
+        private final Map<String,String> outcomes = new LinkedHashMap<>();
+
+        ReloadBatch(List<String> targets) {
+            for (String target : targets) outcomes.put(target, "PENDING");
+        }
+
+        boolean reply(String target, String status) {
+            if (!"PENDING".equals(outcomes.get(target))) return false;
+            outcomes.put(target, status);
+            return !outcomes.containsValue("PENDING");
+        }
+
+        HotReloadResult result() {
+            Map<String,String> snapshot = new LinkedHashMap<>(outcomes);
+            snapshot.replaceAll((key, value) -> "PENDING".equals(value) ? "TIMED_OUT" : value);
+            return new HotReloadResult(summarizeHotReload(new HashSet<>(snapshot.values())),
+                    Collections.unmodifiableMap(snapshot));
+        }
+    }
+
+    public static void hotReloadTargets(Context owner, boolean onlyStale, Consumer<HotReloadResult> callback) {
         Context app = owner.getApplicationContext();
         worker.execute(() -> {
             listen();
             readFrameworkState();
             XposedService service = framework;
             if (service == null || service.getApiVersion() < XposedService.API_102) {
-                postResult(callback, "UNSUPPORTED");
+                postReloadResult(callback, new HotReloadResult("UNSUPPORTED", Collections.emptyMap()));
                 return;
             }
             hotReloadApi102(app, service, onlyStale, callback);
         });
     }
 
-    private static void hotReloadApi102(Context app, XposedService service, boolean onlyStale, Consumer<String> callback) {
-        if (service.getApiVersion() >= XposedService.API_102) {
-            List<HookedTarget> candidates = new ArrayList<>();
-            for (HookedTarget target : runningTargets) {
-                HookedTarget.State state = target.getState();
-                boolean stale = state == HookedTarget.State.STALE || state == HookedTarget.State.FAILED;
-                if (!onlyStale || stale) candidates.add(target);
-            }
-            if (candidates.isEmpty()) {
-                postResult(callback, "NO_TARGETS");
-                return;
-            }
-            ProbeLog.info("HOT_RELOAD_REQUESTED");
-            AtomicInteger remaining = new AtomicInteger(candidates.size());
-            AtomicBoolean finished = new AtomicBoolean();
-            Set<String> outcomes = Collections.synchronizedSet(new HashSet<>());
-            Runnable finish = () -> {
-                if (!finished.compareAndSet(false, true)) return;
-                String summary = summarizeHotReload(outcomes);
-                ProbeLog.info("HOT_RELOAD_RESULT result=" + summary);
-                refresh(app, true);
-                postResult(callback, summary);
-            };
-            worker.schedule(finish, HOT_RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            for (HookedTarget target : candidates) {
-                try {
-                    service.hotReloadModule(target, null, (reloaded, res) -> worker.execute(() -> {
-                        String code = res == null || res.status() == null ? "FAILED" : res.status().name();
-                        outcomes.add(code);
-                        if (remaining.decrementAndGet() == 0) finish.run();
-                    }));
-                } catch (RuntimeException error) {
-                    outcomes.add("FAILED");
-                    if (remaining.decrementAndGet() == 0) finish.run();
-                }
-            }
-        } else {
-            postResult(callback, "UNSUPPORTED");
+    private static void hotReloadApi102(Context app, XposedService service, boolean onlyStale, Consumer<HotReloadResult> callback) {
+        if (service.getApiVersion() < XposedService.API_102) {
+            postReloadResult(callback, new HotReloadResult("UNSUPPORTED", Collections.emptyMap()));
+            return;
         }
+        Map<String, HookedTarget> candidates = new LinkedHashMap<>();
+        for (HookedTarget target : runningTargets) {
+            HookedTarget.State state = target.getState();
+            boolean stale = state == HookedTarget.State.STALE || state == HookedTarget.State.FAILED;
+            if (!onlyStale || stale) candidates.put(target.getProcessName() + " (PID " + target.getPid() + ")", target);
+        }
+        if (candidates.isEmpty()) {
+            postReloadResult(callback, new HotReloadResult("NO_TARGETS", Collections.emptyMap()));
+            return;
+        }
+
+        ProbeLog.info("HOT_RELOAD_REQUESTED");
+        ReloadBatch batch = new ReloadBatch(new ArrayList<>(candidates.keySet()));
+        AtomicBoolean finished = new AtomicBoolean();
+        Runnable finish = () -> {
+            if (!finished.compareAndSet(false, true)) return;
+            HotReloadResult report = batch.result();
+            ProbeLog.info("HOT_RELOAD_RESULT result=" + report.status());
+            refresh(app, true);
+            postReloadResult(callback, report);
+        };
+        var timeout = worker.schedule(finish, HOT_RELOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        java.util.function.BiConsumer<String,String> onResult = (key, status) -> {
+            if (!finished.get() && batch.reply(key, status)) {
+                timeout.cancel(false);
+                finish.run();
+            }
+        };
+        candidates.forEach((key, target) -> {
+            try {
+                service.hotReloadModule(target, null, (reloaded, res) -> worker.execute(() ->
+                        onResult.accept(key, res == null || res.status() == null ? "FAILED" : res.status().name())));
+            } catch (RuntimeException error) {
+                onResult.accept(key, "FAILED");
+            }
+        });
     }
 
     static String summarizeHotReload(Set<String> outcomes) {
         if (outcomes == null || outcomes.isEmpty()) return "FAILED";
+        if (outcomes.contains("TIMED_OUT")) return "TIMED_OUT";
         if (outcomes.contains("UNSUPPORTED")) return "UNSUPPORTED";
         if (outcomes.contains("FAILED")) return "FAILED";
         if (outcomes.contains("IN_PROGRESS")) return "IN_PROGRESS";
         if (outcomes.contains("PROCESS_DIED")) return "PROCESS_DIED";
-        if (outcomes.contains("SUCCEEDED")) return "SUCCEEDED";
-        return "FAILED";
+        return outcomes.size() == 1 && outcomes.contains("SUCCEEDED") ? "SUCCEEDED" : "FAILED";
     }
 
-    private static void postResult(Consumer<String> callback, String status) {
-        new Handler(Looper.getMainLooper()).post(() -> callback.accept(status));
+    private static void postReloadResult(Consumer<HotReloadResult> callback, HotReloadResult result) {
+        new Handler(Looper.getMainLooper()).post(() -> callback.accept(result));
     }
 
     /** Prompts LSPosed only for missing core Clock/Health scopes declared in scope.list. */

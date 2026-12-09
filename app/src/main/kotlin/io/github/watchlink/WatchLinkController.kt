@@ -391,7 +391,7 @@ internal object WatchLinkController {
             }
         }
 
-    private suspend fun hotReloadTargets(onlyStale: Boolean): String =
+    private suspend fun hotReloadTargets(onlyStale: Boolean): ModuleScope.HotReloadResult =
         suspendCancellableCoroutine { continuation ->
             ModuleScope.hotReloadTargets(appContext, onlyStale) { outcome ->
                 if (continuation.isActive) continuation.resume(outcome)
@@ -1507,13 +1507,24 @@ internal object WatchLinkController {
             refreshAll(forceScope = true)
             ui = ui.copy(
                 reloading = false,
-                message = when (outcome) {
+                message = when (outcome.status()) {
+                    "TIMED_OUT" -> "部分宿主未在 8 秒内回应，请刷新查看运行版本。"
                     "SUCCEEDED" -> "宿主已完成热重载，新版本模块已生效。"
                     "IN_PROGRESS" -> "宿主正在热重载，请稍后刷新查看结果。"
                     "UNSUPPORTED" -> "当前框架不支持热重载，请手动重启目标宿主应用。"
                     "NO_TARGETS" -> "当前没有需要热重载的运行中宿主。"
                     "PROCESS_DIED" -> "宿主进程已重启，请稍后刷新确认生效状态。"
-                    else -> "热重载未完成（可能正在响铃保护或被框架拒绝），可稍后重试或手动重启宿主。"
+                    else -> "热重载未完成，可稍后重试或手动重启宿主。"
+                } + outcome.processes().entries.joinToString("") { (process, status) ->
+                    val label = when (status) {
+                        "SUCCEEDED" -> "已完成"
+                        "TIMED_OUT" -> "未回应"
+                        "IN_PROGRESS" -> "进行中"
+                        "PROCESS_DIED" -> "进程已退出"
+                        "UNSUPPORTED" -> "不支持"
+                        else -> "未完成（$status）"
+                    }
+                    "\n$process · $label"
                 }
             )
         }

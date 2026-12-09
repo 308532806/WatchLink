@@ -135,6 +135,18 @@ public class ModuleScopeTest {
         assertEquals("UNSUPPORTED", ModuleScope.summarizeHotReload(Set.of("UNSUPPORTED", "SUCCEEDED")));
     }
 
+    @Test public void partialReloadTimeoutKeepsMissingProcessInTheReport() {
+        var batch = new ModuleScope.ReloadBatch(List.of("health", "cards"));
+        assertFalse(batch.reply("health", "SUCCEEDED"));
+        assertFalse(batch.reply("health", "SUCCEEDED"));
+        var partial = batch.result();
+        assertEquals("TIMED_OUT", partial.status());
+        assertEquals("TIMED_OUT", partial.processes().get("cards"));
+        assertTrue(batch.reply("cards", "SUCCEEDED"));
+        assertEquals("SUCCEEDED", batch.result().status());
+        assertEquals("TIMED_OUT", partial.processes().get("cards"));
+    }
+
     @Test public void reloadRoutesIncludeOptionalAndAuxiliaryProcesses() {
         for (String process : List.of("com.heytap.health", "com.heytap.health:SportDaemonService",
                 "com.heytap.mydevices:cards", "com.huawei.health:worker", "com.huawei.health:DaemonService")) {
