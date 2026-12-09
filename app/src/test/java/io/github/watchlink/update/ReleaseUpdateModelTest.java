@@ -12,6 +12,15 @@ import org.junit.Test;
 public class ReleaseUpdateModelTest {
 
     @Test
+    public void acceptsOnlyTheSelectedReleaseAndAnIncreasingCode() {
+        assertTrue(ReleaseUpdateModel.matchesUpgrade("0.81.4", "0.81.4", 193, 192));
+        assertFalse(ReleaseUpdateModel.matchesUpgrade("0.81.4", "0.81.3", 193, 192));
+        assertFalse(ReleaseUpdateModel.matchesUpgrade("0.81.4", "0.81.4-rc1", 193, 192));
+        assertFalse(ReleaseUpdateModel.matchesUpgrade("0.81.4", "0.81.4", 192, 192));
+        assertFalse(ReleaseUpdateModel.matchesUpgrade("0.81.4", null, 193, 192));
+    }
+
+    @Test
     public void comparesSemanticVersionsAndTagsCorrectly() {
         assertEquals("0.67.0", ReleaseUpdateModel.normalizeVersion("v0.67.0"));
         assertEquals("0.67.0", ReleaseUpdateModel.normalizeVersion("WatchLink_0.67.0"));

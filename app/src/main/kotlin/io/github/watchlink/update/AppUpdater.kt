@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
 import io.github.watchlink.BuildConfig
 import java.io.ByteArrayOutputStream
@@ -174,7 +175,7 @@ internal object AppUpdater {
                         throw IOException("SHA-256 校验未通过")
                     }
                 }
-                verifyDownloadedApkSignature(context, partFile)
+                verifyDownloadedApk(context, partFile, release.versionName())
 
                 onProgress(downloaded, downloaded, candidate.label())
                 if (finalFile.exists()) finalFile.delete()
@@ -266,7 +267,7 @@ internal object AppUpdater {
     private suspend fun fetchExpectedSha256(release: ReleaseUpdateModel.ReleaseInfo): String? {
         val shaUrl = release.sha256Url()
         if (shaUrl.isNullOrEmpty() || release.apkName().isNullOrEmpty()) return null
-        val candidates = ReleaseUpdateModel.buildDownloadCandidates(shaUrl).take(3)
+        val candidates = ReleaseUpdateModel.buildDownloadCandidates(shaUrl)
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
             try {
@@ -277,10 +278,10 @@ internal object AppUpdater {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Best-effort checksum lookup; APK signing-cert check still enforces authenticity.
+                // The published checksum may still be available from the next mirror.
             }
         }
-        return null
+        throw IOException("无法验证此版本发布的 SHA-256 清单，请稍后重试")
     }
 
     private suspend fun fetchSmallText(
@@ -353,7 +354,7 @@ internal object AppUpdater {
         throw IOException("重定向次数过多")
     }
 
-    private fun verifyDownloadedApkSignature(context: Context, apkFile: File) {
+    private fun verifyDownloadedApk(context: Context, apkFile: File, releaseVersion: String) {
         val pm = context.packageManager
         val archiveInfo = readPackageArchiveInfo(pm, apkFile.absolutePath)
             ?: throw IOException("安装包解析失败或已损坏")
@@ -362,6 +363,10 @@ internal object AppUpdater {
         }
         val installedInfo = readInstalledPackageInfo(pm, context.packageName)
             ?: throw IOException("无法读取当前应用签名")
+        if (!ReleaseUpdateModel.matchesUpgrade(releaseVersion, archiveInfo.versionName,
+                PackageInfoCompat.getLongVersionCode(archiveInfo), PackageInfoCompat.getLongVersionCode(installedInfo))) {
+            throw IOException("安装包版本与所选更新不符，或版本号未递增")
+        }
         val installedDigests = extractSigningDigests(installedInfo)
         val archiveDigests = extractSigningDigests(archiveInfo)
         if (installedDigests.isEmpty() || archiveDigests.isEmpty() || installedDigests != archiveDigests) {

@@ -303,6 +303,12 @@ public final class ReleaseUpdateModel {
         return compareVersions(remoteVersion, currentVersion) > 0;
     }
 
+    /** Release metadata already normalized the tag. The manifest must identify that exact build version. */
+    public static boolean matchesUpgrade(String releaseVersion, String archiveVersion, long archiveCode, long installedCode) {
+        return releaseVersion != null && !releaseVersion.isEmpty() && releaseVersion.equals(archiveVersion)
+                && archiveCode > installedCode;
+    }
+
     public static String formatBytes(long bytes) {
         if (bytes < 0L) return "";
         if (bytes < 1024L) return bytes + " B";
