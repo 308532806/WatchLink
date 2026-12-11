@@ -44,7 +44,7 @@ class HomeChecksTest {
 
     private val active = scopeView()
     private val ready = HomeChecks(
-        clockVersion = VERIFIED_CLOCK,
+        clockVersion = "test-clock",
         clockTrusted = true,
         healthVersion = VERIFIED_HEALTH,
         health = HuaweiReminderService.HealthEndpoint(true, true, false),

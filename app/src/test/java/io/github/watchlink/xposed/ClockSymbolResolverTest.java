@@ -6,13 +6,8 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef;
 import com.android.tools.smali.dexlib2.immutable.ImmutableField;
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod;
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation;
-import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11n;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11x;
-import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22b;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22c;
-import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
-import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc;
-import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference;
 import java.io.File;
 import java.util.HashMap;
 import java.util.List;
@@ -23,25 +18,6 @@ import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
 public class ClockSymbolResolverTest {
-    private static final ImmutableMethodReference TARGET = new ImmutableMethodReference(
-            "LService;", "stop", List.of("Landroid/content/Context;", "J", "Z"), "V");
-
-    @Test public void readsBooleanFromTheActualFourthArgument() {
-        var call = new ImmutableInstruction35c(Opcode.INVOKE_STATIC, 4, 5, 2, 3, 7, 0, TARGET);
-        var snooze = new ImmutableInstruction11n(Opcode.CONST_4, 7, 0);
-        assertTrue(ClockSymbolResolver.passesStopFlag(snooze, call, 0));
-        assertFalse(ClockSymbolResolver.passesStopFlag(snooze, call, 1));
-        assertFalse(ClockSymbolResolver.passesStopFlag(new ImmutableInstruction11n(Opcode.CONST_4, 5, 0), call, 0));
-        assertFalse(ClockSymbolResolver.passesStopFlag(new ImmutableInstruction22b(Opcode.ADD_INT_LIT8, 7, 5, 0), call, 0));
-    }
-
-    @Test public void handlesRenumberedRangeInvocationsAndRejectsAnUnprovenFlag() {
-        var call = new ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 8, 4, TARGET);
-        assertTrue(ClockSymbolResolver.passesStopFlag(new ImmutableInstruction11n(Opcode.CONST_4, 11, 1), call, 1));
-        assertFalse(ClockSymbolResolver.passesStopFlag(new ImmutableInstruction11n(Opcode.CONST_4, 10, 1), call, 1));
-        assertFalse(ClockSymbolResolver.passesStopFlag(null, call, 1));
-    }
-
     @Test public void symbolsRoundTripThroughApkSymbolCacheAndInvalidateOnChange() {
         ClockSymbolResolver.Symbols scanned = new ClockSymbolResolver.Symbols(
                 "com.oplus.alarmclock.alarmclock.g2",
@@ -138,7 +114,7 @@ public class ClockSymbolResolverTest {
         oldSymbols.put("snoozeMethod", "");
         oldSymbols.put("actionContractVerified", "false");
         var cache = new ApkSymbolCache(new MemoryPrefs());
-        cache.write(ApkSymbolCache.fingerprint("clock-v3", sources), oldSymbols);
+        cache.write(ApkSymbolCache.fingerprint("clock-v4", sources), oldSymbols);
 
         assertEquals(expected, ClockSymbolResolver.resolve(cache, sources));
         var cached = ClockSymbolResolver.resolve(cache, sources);
@@ -160,15 +136,17 @@ public class ClockSymbolResolverTest {
         assertNull(ClockSymbolResolver.findReader(type, foreign, "J"));
     }
 
-    @Test public void legacyTwoInstructionGetterHasPriorityOverThePublicField() {
+    @Test public void prefersALegacyGetterOnlyWhenItReturnsTheLoadedField() {
         var schedule = new ImmutableField("LOccurrence;", "c", "J", 1, null, List.of(), Set.of());
-        var body = new ImmutableMethodImplementation(3, List.of(
-                new ImmutableInstruction22c(Opcode.IGET_WIDE, 0, 2, schedule),
-                new ImmutableInstruction11x(Opcode.RETURN_WIDE, 0)), List.of(), List.of());
-        var getter = new ImmutableMethod("LOccurrence;", "p", List.of(), "J", 1, Set.of(), Set.of(), body);
-        var type = new ImmutableClassDef("LOccurrence;", 1, "Ljava/lang/Object;", List.of(), null,
-                List.of(), List.of(schedule), List.of(getter));
-        assertEquals("p", ClockSymbolResolver.findReader(type, schedule, "J"));
+        for (int returned : new int[]{0, 2}) {
+            var body = new ImmutableMethodImplementation(5, List.of(
+                    new ImmutableInstruction22c(Opcode.IGET_WIDE, 0, 4, schedule),
+                    new ImmutableInstruction11x(Opcode.RETURN_WIDE, returned)), List.of(), List.of());
+            var getter = new ImmutableMethod("LOccurrence;", "p", List.of(), "J", 1, Set.of(), Set.of(), body);
+            var type = new ImmutableClassDef("LOccurrence;", 1, "Ljava/lang/Object;", List.of(), null,
+                    List.of(), List.of(schedule), List.of(getter));
+            assertEquals(returned == 0 ? "p" : "field:c", ClockSymbolResolver.findReader(type, schedule, "J"));
+        }
     }
 
     static final class MemoryPrefs implements SharedPreferences {

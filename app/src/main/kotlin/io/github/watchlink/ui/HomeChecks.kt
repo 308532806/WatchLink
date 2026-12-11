@@ -6,7 +6,6 @@ import io.github.watchlink.validation.ClockHostControl
 import io.github.watchlink.validation.HealthHostControl
 import io.github.watchlink.validation.HuaweiReminderService
 
-internal const val VERIFIED_CLOCK = "17.6.100"
 internal const val VERIFIED_CALENDAR = "17.6.30"
 internal const val VERIFIED_HEALTH = "17.0.10.330"
 internal const val VERIFIED_WIRELESS = "17.6.5"

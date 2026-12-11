@@ -71,18 +71,19 @@ final class ClockLiveActions {
 
         Method resolvedDismiss = null, resolvedSnooze = null, resolvedCanSnooze = null;
         boolean resolved = false;
-        if (symbols.actionContractVerified()) {
-            try {
+        try {
+            if (!symbols.canSnoozeMethod().isEmpty())
                 resolvedCanSnooze = i.method(instance, symbols.canSnoozeMethod(), boolean.class, false, alarm);
+            if (symbols.actionContractVerified() && resolvedCanSnooze != null) {
                 Class<?> manager = i.target(ClockSymbolResolver.STATE_MANAGER);
                 resolvedDismiss = i.staticMethod(manager, symbols.dismissMethod(), void.class, Context.class, instance);
                 resolvedSnooze = i.staticMethod(manager, symbols.snoozeMethod(), void.class, Context.class, instance);
                 guardTransition(i, "clock.state.dismiss", resolvedDismiss, "DISMISS");
                 guardTransition(i, "clock.state.snooze", resolvedSnooze, "SNOOZE");
                 resolved = true;
-            } catch (ReflectiveOperationException unavailable) {
-                ProbeLog.failure("REMINDER_CLOCK_ACTION_SHAPE_UNAVAILABLE", unavailable);
             }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            ProbeLog.failure("REMINDER_CLOCK_ACTION_SHAPE_UNAVAILABLE", unavailable);
         }
         this.dismissAction = resolvedDismiss;
         this.snoozeAction = resolvedSnooze;
@@ -92,6 +93,7 @@ final class ClockLiveActions {
 
     private void guardTransition(AlarmObserverInstaller i, String hookId, Method transition, String action) {
         i.guard(hookId, transition, chain -> {
+            if (!actionsResolved) return chain.proceed();
             Command remote = ClockLiveClaim.takeDispatch(dispatching);
             Ring ring = current;
             boolean matches = false;
@@ -193,7 +195,7 @@ final class ClockLiveActions {
     /** A missing verdict must not be mistaken for the Clock explicitly reaching its repeat limit. */
     Boolean nativeAllowsSnooze(ClockNovemberOccurrence occurrence, int configured) {
         Ring ring = current;
-        if (!localContractVerified || !PhoneRingWire.validSnooze(configured)
+        if (canSnooze == null || !PhoneRingWire.validSnooze(configured)
                 || ring == null || ring.occurrence != occurrence) return null;
         try {
             if (ringingInstance(ring))

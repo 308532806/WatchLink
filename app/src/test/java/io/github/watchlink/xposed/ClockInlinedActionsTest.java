@@ -18,30 +18,36 @@ import com.android.tools.smali.dexlib2.iface.reference.StringReference;
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableFieldReference;
 import java.io.BufferedInputStream;
 import java.io.File;
-import java.io.RandomAccessFile;
+import java.io.InputStream;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class ClockInlinedActionsTest {
     private static final String SERVICE = "Lcom/oplus/alarmclock/alert/AlarmService;";
     private static final String CONTEXT = "Landroid/content/Context;";
 
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     @Test public void clock178ActionsOperateOnTheSameScheduleWithOppositeStopFlags() throws Exception {
-        verifyReviewedActions(Clock178RingPathTest.clockApk(), "Lr7;", "Lh3;");
+        verifyResolvedActions(Clock178RingPathTest.clockApk(), "Lr7;", "Lh3;");
     }
 
     @Test public void clock179ActionsOperateOnTheSameScheduleWithOppositeStopFlags() throws Exception {
-        verifyReviewedActions(Clock178RingPathTest.clock179Apk(), "Lt7;", "Li3;");
+        verifyResolvedActions(Clock178RingPathTest.clock179Apk(), "Lt7;", "Li3;");
     }
 
-    private static void verifyReviewedActions(File apk, String occurrence, String model) throws Exception {
-        assertTrue(ClockInlinedActions.reviewedApk(new String[]{apk.getPath()}, occurrence));
+    private static void verifyResolvedActions(File apk, String occurrence, String model) throws Exception {
+        var symbols = ClockSymbolResolver.scanApk(apk.getPath());
+        assertNotNull(symbols);
+        assertTrue(symbols.actionContractVerified());
         try (ZipFile archive = new ZipFile(apk)) {
             for (var entry : java.util.Collections.list(archive.entries())) {
                 if (!entry.getName().matches("classes(?:[0-9]+)?\\.dex")) continue;
@@ -49,12 +55,9 @@ public class ClockInlinedActionsTest {
                     var dex = DexBackedDexFile.fromInputStream(null, input);
                     for (ClassDef type : dex.getClasses()) {
                         if (!type.getType().equals("Lcom/oplus/alarmclock/alarmclock/AlarmStateManager;")) continue;
-                        Method finish = ClockInlinedActions.transition(type, "A", occurrence);
-                        Method snooze = ClockInlinedActions.transition(type, ClockInlinedActions.SNOOZE, occurrence);
-                        Method dismiss = ClockInlinedActions.transition(type, ClockInlinedActions.DISMISS, occurrence);
-                        assertNotNull(finish);
-                        assertNotNull(snooze);
-                        assertNotNull(dismiss);
+                        Method finish = nativeTransition(type, "A", occurrence);
+                        Method snooze = nativeTransition(type, symbols.snoozeMethod(), occurrence);
+                        Method dismiss = nativeTransition(type, symbols.dismissMethod(), occurrence);
                         assertTrue(verifiedDismiss(dismiss, finish, snooze));
                         var schedule = new ImmutableFieldReference(occurrence, "c", "J");
                         var snoozes = new ImmutableFieldReference(occurrence, "n", "I");
@@ -69,6 +72,14 @@ public class ClockInlinedActionsTest {
             }
         }
         fail("Missing native AlarmStateManager");
+    }
+
+    private static Method nativeTransition(ClassDef manager, String name, String occurrence) {
+        for (Method method : manager.getDirectMethods()) {
+            if (name.equals(method.getName()) && method.getParameterTypes().equals(List.of(CONTEXT, occurrence))
+                    && "V".equals(method.getReturnType())) return method;
+        }
+        throw new AssertionError("Missing native transition " + name);
     }
 
     private static void assertOrdinarySnoozeLimit(DexBackedDexFile dex, String occurrence, String model) {
@@ -162,39 +173,27 @@ public class ClockInlinedActionsTest {
         return op instanceof ReferenceInstruction ref ? ref.getReference() : null;
     }
 
-    @Test public void refusesUnknownOrAdditionalSources() {
-        assertFalse(ClockInlinedActions.reviewedApk(new String[0], "Lr7;"));
-        assertFalse(ClockInlinedActions.reviewedApk(new String[]{null}, "Lt7;"));
-        assertFalse(ClockInlinedActions.reviewedApk(new String[]{"base.apk", "split.apk"}, "Lt7;"));
+    @Test public void unsignedRepackWithCodeInASplitKeepsVerifiedActions() throws Exception {
+        File original = Clock178RingPathTest.clock179Apk();
+        File base = tmp.newFile("base.apk");
+        File split = tmp.newFile("feature.apk");
+        try (ZipFile archive = new ZipFile(original)) {
+            copyDexAsBase(archive, "classes.dex", base);
+            copyDexAsBase(archive, "classes2.dex", split);
+        }
+        var expected = ClockSymbolResolver.scanApk(original.getPath());
+        var actual = ClockSymbolResolver.scanApk(base.getPath(), split.getPath());
+        assertNotNull(expected);
+        assertNotNull(actual);
+        assertTrue(actual.actionContractVerified());
+        assertEquals(expected.toMap(), actual.toMap());
     }
 
-    @Test public void changed178ApkWithIdenticalDexKeepsForwardRingingOnly() throws Exception {
-        verifyChangedApk(Clock178RingPathTest.clockApk(), "r7");
-    }
-
-    @Test public void changed179ApkWithIdenticalDexKeepsForwardRingingOnly() throws Exception {
-        verifyChangedApk(Clock178RingPathTest.clock179Apk(), "t7");
-    }
-
-    private static void verifyChangedApk(File apk, String occurrence) throws Exception {
-        Path copy = Files.createTempFile("watchlink-clock-other-build-", ".apk");
-        try {
-            Files.copy(apk.toPath(), copy, StandardCopyOption.REPLACE_EXISTING);
-            // Change only the first ZIP local header's timestamp; size and all DEX bytes stay identical.
-            try (RandomAccessFile archive = new RandomAccessFile(copy.toFile(), "rw")) {
-                archive.seek(10);
-                int time = archive.readUnsignedByte();
-                archive.seek(10);
-                archive.writeByte(time ^ 1);
-            }
-            var resolved = ClockSymbolResolver.scanApk(copy.toString());
-            assertNotNull(resolved);
-            assertEquals(occurrence, resolved.occurrenceClass());
-            assertFalse(resolved.actionContractVerified());
-            assertTrue(resolved.dismissMethod().isEmpty());
-            assertTrue(resolved.snoozeMethod().isEmpty());
-        } finally {
-            Files.deleteIfExists(copy);
+    private static void copyDexAsBase(ZipFile source, String entry, File output) throws Exception {
+        try (InputStream in = source.getInputStream(source.getEntry(entry));
+             var out = new ZipOutputStream(Files.newOutputStream(output.toPath()))) {
+            out.putNextEntry(new ZipEntry("classes.dex"));
+            in.transferTo(out);
         }
     }
 }

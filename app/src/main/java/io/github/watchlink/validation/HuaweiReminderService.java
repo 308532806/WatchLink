@@ -63,7 +63,7 @@ public final class HuaweiReminderService {
         return APPLICATION_ID + ".daily-" + run + "-" + id + "-" + operation;
     }
 
-    /** The watch's OPEN payload can carry a delay even when Clock has exhausted its snoozes. */
+    /** The watch's OPEN interval and permission to snooze the current Clock occurrence. */
     public record OpenSnooze(int actionMinutes, int wireMinutes) {
         public OpenSnooze {
             if ((wireMinutes != 0 && !PhoneRingWire.validSnooze(wireMinutes))

@@ -9,15 +9,16 @@ import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.MethodImplementation;
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
-import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.SwitchPayload;
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
+import io.github.watchlink.xposed.ClockActionRegisters.Value;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -37,7 +38,7 @@ import java.util.zip.ZipFile;
  * while simultaneously verifying the native action bytecode contract.
  */
 final class ClockSymbolResolver {
-    static final String SCHEMA = "clock-v4";
+    static final String SCHEMA = "clock-v5";
     static final String FIELD_PREFIX = "field:";
     static final String KLAXON = "com.oplus.alarmclock.alert.AlarmKlaxon";
     static final String SERVICE = "com.oplus.alarmclock.alert.AlarmService";
@@ -108,20 +109,20 @@ final class ClockSymbolResolver {
             String snoozes = req(map, "snoozesGetter");
             String state = req(map, "stateGetter");
             String modelGet = req(map, "modelGetter");
-            String canSnooze = req(map, "canSnoozeMethod");
+            String canSnooze = map.getOrDefault("canSnoozeMethod", "");
             String uuid = req(map, "uuidGetter");
             String svcField = req(map, "serviceInstanceField");
             String svcAccept = req(map, "serviceAcceptMethod");
             String notify = req(map, "providerNotifyMethod");
             String appGet = req(map, "applicationGetter");
             if (occ == null || model == null || schedule == null || parent == null || time == null
-                    || snoozes == null || state == null || modelGet == null || canSnooze == null
+                    || snoozes == null || state == null || modelGet == null
                     || uuid == null || svcField == null || svcAccept == null || notify == null || appGet == null) {
                 return null;
             }
             String dismiss = map.getOrDefault("dismissMethod", "");
             String snooze = map.getOrDefault("snoozeMethod", "");
-            boolean verified = "true".equals(map.get("actionContractVerified"))
+            boolean verified = !canSnooze.isEmpty() && "true".equals(map.get("actionContractVerified"))
                     && !dismiss.isEmpty() && !snooze.isEmpty();
             return new Symbols(occ, model, schedule, parent, time, snoozes, state, modelGet, canSnooze, uuid,
                     svcField, svcAccept, notify, appGet,
@@ -152,6 +153,8 @@ final class ClockSymbolResolver {
         try {
             ClassDef klaxon = null, service = null, manager = null, provider = null, application = null;
             List<DexBackedDexFile> dexes = new ArrayList<>();
+            Set<String> defined = new HashSet<>();
+            Set<String> duplicates = new HashSet<>();
             for (String source : sources) {
                 if (source == null) continue;
                 try (ZipFile archive = new ZipFile(source)) {
@@ -164,6 +167,7 @@ final class ClockSymbolResolver {
                             boolean keepDex = false;
                             for (ClassDef type : dex.getClasses()) {
                                 String d = type.getType();
+                                if (!defined.add(d)) duplicates.add(d);
                                 if (D_KLAXON.equals(d)) { klaxon = type; keepDex = true; }
                                 else if (D_SERVICE.equals(d)) { service = type; keepDex = true; }
                                 else if (D_STATE_MANAGER.equals(d)) { manager = type; keepDex = true; }
@@ -175,13 +179,16 @@ final class ClockSymbolResolver {
                     }
                 }
             }
-            if (klaxon == null || service == null || manager == null || provider == null || application == null) {
+            if (klaxon == null || service == null || provider == null || application == null
+                    || duplicates.contains(D_KLAXON) || duplicates.contains(D_SERVICE)
+                    || duplicates.contains(D_PROVIDER) || duplicates.contains(D_APPLICATION)) {
                 return null;
             }
+            if (duplicates.contains(D_STATE_MANAGER)) manager = null;
 
             // 1. AlarmKlaxon.start(Context, <Occurrence>, Boolean) -> Occurrence descriptor
             String occurrenceDesc = findOccurrenceFromKlaxon(klaxon);
-            if (occurrenceDesc == null) return null;
+            if (occurrenceDesc == null || duplicates.contains(occurrenceDesc)) return null;
 
             ClassDef occurrenceDef = findClass(dexes, occurrenceDesc);
             if (occurrenceDef == null) occurrenceDef = findClassAcrossSources(sources, occurrenceDesc);
@@ -201,6 +208,7 @@ final class ClockSymbolResolver {
                 return null;
             }
             String alarmModelDesc = alarmField.getType();
+            if (duplicates.contains(alarmModelDesc)) return null;
             ClassDef alarmModelDef = findClass(dexes, alarmModelDesc);
             if (alarmModelDef == null) alarmModelDef = findClassAcrossSources(sources, alarmModelDesc);
             if (alarmModelDef == null) return null;
@@ -211,13 +219,12 @@ final class ClockSymbolResolver {
             String snoozesGetter = findReader(occurrenceDef, snoozeCountField, "I");
             String stateGetter = findReader(occurrenceDef, stateField, "I");
             String modelGetter = findReader(occurrenceDef, alarmField, alarmModelDesc);
-            String canSnoozeMethod = findCanSnooze(occurrenceDef, alarmModelDesc);
-            String setSnoozeMethod = findSetter(occurrenceDef, snoozeCountField, "I");
-            String setTimeMethod = findSetter(occurrenceDef, timeField, "J");
             if (scheduleGetter == null || parentGetter == null || timeGetter == null || snoozesGetter == null
-                    || stateGetter == null || modelGetter == null || canSnoozeMethod == null) {
+                    || stateGetter == null || modelGetter == null) {
                 return null;
             }
+            String canSnoozeMethod = ClockSnoozePredicate.resolve(occurrenceDef, alarmModelDesc,
+                    snoozeCountField, snoozesGetter, service);
 
             // 3. AlarmModel UUID field & getter
             FieldReference labeledUuid = mapToStringFields(alarmModelDef).get(", mUUID=");
@@ -241,40 +248,34 @@ final class ClockSymbolResolver {
             }
 
             // 5. Verify native action contract (AlarmService.stop + AlarmStateManager finish/snooze/dismiss)
-            String stopMethod = findStopServiceMethod(service);
-            String dismissMethod = "";
-            String snoozeMethod = "";
-            boolean contractVerified = false;
-            if (stopMethod != null && setSnoozeMethod != null && setTimeMethod != null) {
-                ActionMethods actions = findVerifiedActions(
-                        manager, occurrenceDesc, stopMethod, setSnoozeMethod, setTimeMethod);
-                if (actions != null) {
-                    dismissMethod = actions.dismiss;
-                    snoozeMethod = actions.snooze;
-                    contractVerified = true;
+            ActionMethods actions = null;
+            if (manager != null && canSnoozeMethod != null) {
+                try {
+                    String stop = findStopServiceMethod(service);
+                    if (stop != null) {
+                        actions = findVerifiedActions(manager, occurrenceDesc, stop,
+                                scheduleField, snoozeCountField, stateField, timeField, scheduleGetter, snoozesGetter,
+                                findSetter(occurrenceDef, snoozeCountField, "I"),
+                                findSetter(occurrenceDef, stateField, "I"), findSetter(occurrenceDef, timeField, "J"));
+                    }
+                } catch (RuntimeException | LinkageError unsupported) {
+                    // An unfamiliar action method must not disable phone-to-watch ringing.
                 }
-            }
-            if (!contractVerified && stopMethod != null && ClockInlinedActions.verified(sources, manager,
-                    occurrenceDesc, stopMethod, scheduleField, snoozeCountField, stateField, timeField,
-                    canSnoozeMethod)) {
-                dismissMethod = ClockInlinedActions.DISMISS;
-                snoozeMethod = ClockInlinedActions.SNOOZE;
-                contractVerified = true;
             }
 
             return new Symbols(
                     toClassName(occurrenceDesc),
                     toClassName(alarmModelDesc),
                     scheduleGetter, parentGetter, timeGetter, snoozesGetter, stateGetter,
-                    modelGetter, canSnoozeMethod, uuidGetter,
+                    modelGetter, canSnoozeMethod == null ? "" : canSnoozeMethod, uuidGetter,
                     serviceInstanceField, serviceAcceptMethod, providerNotifyMethod, applicationGetter,
-                    dismissMethod, snoozeMethod, contractVerified, "DEX_SCAN");
+                    actions == null ? "" : actions.dismiss(), actions == null ? "" : actions.snooze(), actions != null, "DEX_SCAN");
         } catch (IOException | RuntimeException | LinkageError unreadable) {
             return null;
         }
     }
 
-    private record ActionMethods(String dismiss, String snooze) {}
+    record ActionMethods(String dismiss, String snooze) {}
 
     private static String findOccurrenceFromKlaxon(ClassDef klaxon) {
         String found = null;
@@ -372,9 +373,13 @@ final class ClockSymbolResolver {
             for (Instruction i : impl.getInstructions()) insns.add(i);
             if (insns.size() != 2) continue;
             if (insns.get(0) instanceof ReferenceInstruction ref
+                    && insns.get(0) instanceof TwoRegisterInstruction load
                     && isInstanceGet(insns.get(0).getOpcode())
                     && ref.getReference() instanceof FieldReference field
                     && sameField(field, targetField)
+                    && load.getRegisterB() == impl.getRegisterCount() - 1
+                    && insns.get(1) instanceof OneRegisterInstruction returned
+                    && returned.getRegisterA() == load.getRegisterA()
                     && isReturnValue(insns.get(1).getOpcode())) {
                 if (match != null) return null;
                 match = m.getName();
@@ -396,27 +401,17 @@ final class ClockSymbolResolver {
             List<Instruction> insns = new ArrayList<>();
             for (Instruction i : impl.getInstructions()) insns.add(i);
             if (insns.size() != 2) continue;
+            int value = impl.getRegisterCount() - ("J".equals(paramType) ? 2 : 1);
             if (insns.get(0) instanceof ReferenceInstruction ref
+                    && insns.get(0) instanceof TwoRegisterInstruction write
                     && isInstancePut(insns.get(0).getOpcode())
                     && ref.getReference() instanceof FieldReference field
                     && sameField(field, targetField)
+                    && write.getRegisterA() == value && write.getRegisterB() == value - 1
                     && insns.get(1).getOpcode() == Opcode.RETURN_VOID) {
                 if (match != null) return null;
                 match = m.getName();
             }
-        }
-        return match;
-    }
-
-    private static String findCanSnooze(ClassDef occurrence, String alarmModelDesc) {
-        String match = null;
-        for (Method m : occurrence.getVirtualMethods()) {
-            int flags = m.getAccessFlags();
-            if (!AccessFlags.PUBLIC.isSet(flags) || AccessFlags.STATIC.isSet(flags)) continue;
-            if (m.getParameterTypes().size() != 1 || !alarmModelDesc.contentEquals(m.getParameterTypes().get(0))
-                    || !"Z".equals(m.getReturnType())) continue;
-            if (match != null) return null;
-            match = m.getName();
         }
         return match;
     }
@@ -574,107 +569,128 @@ final class ClockSymbolResolver {
         return flagWrites == 1 && hasStopAction && hasSetAction && hasStartFgs;
     }
 
-    private static ActionMethods findVerifiedActions(
-            ClassDef manager, String occDesc, String stopMethodName,
-            String setSnoozeMethod, String setTimeMethod) {
-        List<Method> transitions = new ArrayList<>();
-        for (Method m : manager.getDirectMethods()) {
-            int flags = m.getAccessFlags();
-            if (!AccessFlags.PUBLIC.isSet(flags) || !AccessFlags.STATIC.isSet(flags)) continue;
-            List<? extends CharSequence> params = m.getParameterTypes();
-            if (params.size() == 2 && D_CONTEXT.contentEquals(params.get(0))
-                    && occDesc.contentEquals(params.get(1)) && "V".equals(m.getReturnType())) {
-                transitions.add(m);
-            }
-        }
+    static ActionMethods findVerifiedActions(ClassDef manager, String occurrence, String stop,
+            FieldReference schedule, FieldReference count, FieldReference state, FieldReference time,
+            String scheduleGetter, String countGetter, String setCount, String setState, String setTime) {
+        List<Method> wrappers = new ArrayList<>();
         String finish = null, snooze = null, dismiss = null;
-        for (Method m : transitions) {
-            TransitionScan scan = scanTransition(m.getImplementation(), occDesc, stopMethodName, setSnoozeMethod, setTimeMethod);
-            if (scan == null) continue;
-            if (scan.stopCalls == 1 && scan.stopWithTrue && !scan.stopWithFalse
-                    && !scan.callsSetSnooze && !scan.callsSetTime) {
-                if (finish != null) return null;
-                finish = m.getName();
-            } else if (scan.stopCalls == 1 && scan.stopWithFalse && !scan.stopWithTrue
-                    && scan.callsSetSnooze && scan.callsSetTime) {
+        for (Method m : manager.getDirectMethods()) {
+            if (!AccessFlags.PUBLIC.isSet(m.getAccessFlags()) || !AccessFlags.STATIC.isSet(m.getAccessFlags())
+                    || m.getImplementation() == null || !"V".equals(m.getReturnType())
+                    || !m.getParameterTypes().equals(List.of(D_CONTEXT, occurrence))) continue;
+
+            boolean callsStop = false, dismissAction = false, snoozeAction = false;
+            for (Instruction op : m.getImplementation().getInstructions()) {
+                if (!(op instanceof ReferenceInstruction ref)) continue;
+                if (ref.getReference() instanceof MethodReference call && stopCall(call, stop)) callsStop = true;
+                if (ref.getReference() instanceof StringReference text) {
+                    if ("com.oplus.alarmclock.action.repeat_alarm_dismiss".equals(text.getString())) dismissAction = true;
+                    if ("android.intent.action.SNOOZE_ALARM".equals(text.getString())) snoozeAction = true;
+                }
+            }
+            if (dismissAction && !callsStop && !snoozeAction) wrappers.add(m);
+            if (!callsStop || dismissAction) continue;
+            ClockActionRegisters flow = new ClockActionRegisters(m.getImplementation(), schedule, count, scheduleGetter, countGetter);
+            if (!verifyTransition(flow, stop, count, state, time, setCount, setState, setTime, snoozeAction)) continue;
+            if (snoozeAction) {
                 if (snooze != null) return null;
                 snooze = m.getName();
+            } else {
+                if (finish != null) return null;
+                finish = m.getName();
             }
         }
         if (finish == null || snooze == null) return null;
-        for (Method m : transitions) {
-            if (m.getName().equals(finish) || m.getName().equals(snooze)) continue;
-            if (verifyDismissBody(m.getImplementation(), occDesc, finish, snooze)) {
+        for (Method wrapper : wrappers) {
+            ClockActionRegisters flow = new ClockActionRegisters(wrapper.getImplementation(), schedule, count, scheduleGetter, countGetter);
+            if (verifyDismiss(flow, manager.getType(), occurrence, finish, snooze)) {
                 if (dismiss != null) return null;
-                dismiss = m.getName();
+                dismiss = wrapper.getName();
             }
         }
         return dismiss == null ? null : new ActionMethods(dismiss, snooze);
     }
 
-    private record TransitionScan(int stopCalls, boolean stopWithTrue, boolean stopWithFalse,
-                                  boolean callsSetSnooze, boolean callsSetTime) {}
-
-    private static TransitionScan scanTransition(
-            MethodImplementation body, String occDesc, String stopMethodName,
-            String setSnoozeMethod, String setTimeMethod) {
-        if (body == null) return null;
-        Set<Integer> branchTargets = branchTargets(body);
-        int address = 0;
-        Instruction previous = null;
-        int stopCalls = 0;
-        boolean withTrue = false, withFalse = false, setSnooze = false, setTime = false;
-        for (Instruction insn : body.getInstructions()) {
-            if (insn instanceof ReferenceInstruction ref && ref.getReference() instanceof MethodReference call) {
-                if (D_SERVICE.equals(call.getDefiningClass()) && stopMethodName.equals(call.getName())
-                        && call.getParameterTypes().size() == 3) {
-                    stopCalls++;
-                    if (branchTargets.contains(address)) return null;
-                    if (passesStopFlag(previous, insn, 1)) withTrue = true;
-                    else if (passesStopFlag(previous, insn, 0)) withFalse = true;
-                    else return null;
-                } else if (occDesc.equals(call.getDefiningClass())) {
-                    if (setSnoozeMethod.equals(call.getName()) && call.getParameterTypes().size() == 1
-                            && "I".contentEquals(call.getParameterTypes().get(0))) setSnooze = true;
-                    else if (setTimeMethod.equals(call.getName()) && call.getParameterTypes().size() == 1
-                            && "J".contentEquals(call.getParameterTypes().get(0))) setTime = true;
-                }
-            }
-            previous = insn;
-            address += insn.getCodeUnits();
-        }
-        return new TransitionScan(stopCalls, withTrue, withFalse, setSnooze, setTime);
+    private static boolean stopCall(MethodReference call, String stop) {
+        return D_SERVICE.equals(call.getDefiningClass()) && stop.equals(call.getName())
+                && call.getParameterTypes().equals(List.of(D_CONTEXT, "J", "Z")) && "V".equals(call.getReturnType());
     }
 
-    private static boolean verifyDismissBody(MethodImplementation body, String occDesc,
-                                             String finishMethod, String snoozeMethod) {
-        if (body == null) return false;
-        boolean hasDismissAction = false, callsFinish = false, callsSnooze = false;
-        for (Instruction insn : body.getInstructions()) {
-            if (insn instanceof ReferenceInstruction ref) {
-                if (ref.getReference() instanceof StringReference str
-                        && "com.oplus.alarmclock.action.repeat_alarm_dismiss".equals(str.getString())) {
-                    hasDismissAction = true;
-                } else if (ref.getReference() instanceof MethodReference call
-                        && D_STATE_MANAGER.equals(call.getDefiningClass())
-                        && call.getParameterTypes().size() == 2
-                        && D_CONTEXT.contentEquals(call.getParameterTypes().get(0))
-                        && occDesc.contentEquals(call.getParameterTypes().get(1))) {
-                    if (finishMethod.equals(call.getName())) callsFinish = true;
-                    if (snoozeMethod.equals(call.getName())) callsSnooze = true;
+    private static boolean verifyTransition(ClockActionRegisters flow, String stop, FieldReference count,
+            FieldReference state, FieldReference time, String setCount, String setState, String setTime, boolean snooze) {
+        int stops = 0;
+        boolean wroteCount = false, wroteTime = false, wroteState = false, marker = false;
+        for (int i = 0; i < flow.code.size(); i++) {
+            Instruction op = flow.code.get(i);
+            if (!flow.reachable(i) || !(op instanceof ReferenceInstruction ref)) continue;
+            if (ref.getReference() instanceof StringReference text
+                    && "android.intent.action.SNOOZE_ALARM".equals(text.getString())) marker = true;
+            if (ref.getReference() instanceof MethodReference call) {
+                if (stopCall(call, stop)) {
+                    if (++stops != 1 || !isStaticCall(op) || flow.value(i, argument(op, 0)) != Value.CONTEXT
+                            || flow.value(i, argument(op, 1)) != Value.ID || argument(op, 2) != argument(op, 1) + 1
+                            || flow.value(i, argument(op, 2)) != Value.ID_HIGH
+                            || flow.value(i, argument(op, 3)) != (snooze ? Value.ZERO : Value.ONE)) return false;
+                } else if (count.getDefiningClass().equals(call.getDefiningClass()) && "V".equals(call.getReturnType())) {
+                    boolean countSetter = call.getName().equals(setCount) && call.getParameterTypes().equals(List.of("I"));
+                    boolean stateSetter = call.getName().equals(setState) && call.getParameterTypes().equals(List.of("I"));
+                    boolean timeSetter = call.getName().equals(setTime) && call.getParameterTypes().equals(List.of("J"));
+                    if (countSetter || stateSetter || timeSetter) {
+                        if (!snooze || !ClockActionRegisters.isVirtual(op)
+                                || flow.value(i, argument(op, 0)) != Value.INSTANCE) return false;
+                        Value value = flow.value(i, argument(op, 1));
+                        if (countSetter && value != Value.NEXT_COUNT || stateSetter && value != Value.ONE
+                                || timeSetter && (value != Value.TIME || argument(op, 2) != argument(op, 1) + 1
+                                || flow.value(i, argument(op, 2)) != Value.TIME_HIGH)) return false;
+                        wroteCount |= countSetter;
+                        wroteState |= stateSetter;
+                        wroteTime |= timeSetter;
+                    }
+                }
+            } else if (ref.getReference() instanceof FieldReference field && isInstancePut(op.getOpcode())
+                    && (count.equals(field) || time.equals(field) || state.equals(field))) {
+                if (!snooze || !(op instanceof TwoRegisterInstruction regs)
+                        || flow.value(i, regs.getRegisterB()) != Value.INSTANCE) return false;
+                Value value = flow.value(i, regs.getRegisterA());
+                if (count.equals(field)) {
+                    if (op.getOpcode() != Opcode.IPUT || value != Value.NEXT_COUNT) return false;
+                    wroteCount = true;
+                } else if (time.equals(field)) {
+                    if (op.getOpcode() != Opcode.IPUT_WIDE || value != Value.TIME
+                            || flow.value(i, regs.getRegisterA() + 1) != Value.TIME_HIGH) return false;
+                    wroteTime = true;
+                } else {
+                    if (op.getOpcode() != Opcode.IPUT || value != Value.ONE) return false;
+                    wroteState = true;
                 }
             }
         }
-        return hasDismissAction && callsFinish && !callsSnooze;
+        return stops == 1 && (!snooze || (marker && wroteCount && wroteTime && wroteState));
     }
 
-    static boolean passesStopFlag(Instruction previous, Instruction call, int value) {
-        return (call.getOpcode() == Opcode.INVOKE_STATIC || call.getOpcode() == Opcode.INVOKE_STATIC_RANGE)
-                && previous instanceof NarrowLiteralInstruction literal
-                && previous instanceof OneRegisterInstruction destination
-                && (previous.getOpcode() == Opcode.CONST_4 || previous.getOpcode() == Opcode.CONST_16
-                    || previous.getOpcode() == Opcode.CONST)
-                && literal.getNarrowLiteral() == value && destination.getRegisterA() == argument(call, 3);
+    private static boolean verifyDismiss(ClockActionRegisters flow, String manager, String occurrence,
+            String finish, String snooze) {
+        boolean calledFinish = false, marker = false;
+        for (int i = 0; i < flow.code.size(); i++) {
+            Instruction op = flow.code.get(i);
+            if (!flow.reachable(i) || !(op instanceof ReferenceInstruction ref)) continue;
+            if (ref.getReference() instanceof StringReference text
+                    && "com.oplus.alarmclock.action.repeat_alarm_dismiss".equals(text.getString())) marker = true;
+            if (ref.getReference() instanceof MethodReference call && manager.equals(call.getDefiningClass())
+                    && call.getParameterTypes().equals(List.of(D_CONTEXT, occurrence)) && "V".equals(call.getReturnType())) {
+                if (snooze.equals(call.getName())) return false;
+                if (finish.equals(call.getName())) {
+                    if (calledFinish || !isStaticCall(op) || flow.value(i, argument(op, 0)) != Value.CONTEXT
+                            || flow.value(i, argument(op, 1)) != Value.INSTANCE) return false;
+                    calledFinish = true;
+                }
+            }
+        }
+        return marker && calledFinish;
+    }
+
+    private static boolean isStaticCall(Instruction op) {
+        return op.getOpcode() == Opcode.INVOKE_STATIC || op.getOpcode() == Opcode.INVOKE_STATIC_RANGE;
     }
 
     private static Set<Integer> branchTargets(MethodImplementation body) {
@@ -704,11 +720,12 @@ final class ClockSymbolResolver {
         return targets;
     }
 
-    private static int argument(Instruction instruction, int index) {
+    static int argument(Instruction instruction, int index) {
         if (instruction instanceof RegisterRangeInstruction range && index < range.getRegisterCount())
             return range.getStartRegister() + index;
         if (!(instruction instanceof FiveRegisterInstruction invoke) || index >= invoke.getRegisterCount()) return -1;
         return switch (index) {
+            case 0 -> invoke.getRegisterC();
             case 1 -> invoke.getRegisterD();
             case 2 -> invoke.getRegisterE();
             case 3 -> invoke.getRegisterF();

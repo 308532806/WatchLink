@@ -350,7 +350,7 @@ final class ClockDailyAlarms extends BroadcastReceiver {
             }
             case "DISMISS", "SNOOZE" -> {
                 if ((!current.outbound && !current.serviceReceived && !current.acked)
-                        || current.answered || !current.ring.allowsAction(kind)
+                        || !localClockControl || current.answered || !current.ring.allowsAction(kind)
                         || !settings.isEnabled() || !liveRing(current.ring)) return;
                 current.answered = true;
                 SharedPreferences.Editor edit = ledger.edit().putString("action", kind);

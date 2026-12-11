@@ -198,7 +198,7 @@ final class ClockNovemberLive implements ClockLiveActions.Reader {
                 || !PhoneRingWire.fresh(started, elapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime())) return false;
         int configured = read.rows.get(ring.parent).snooze;
         PhoneRingWire.Event start = PhoneRingWire.Event.ring(ring.key(), started, elapsed, ring.snoozes,
-                configured, actions.nativeAllowsSnooze(ring, configured));
+                configured, actions.nativeAllowsSnooze(ring, configured), actions.actionsResolved());
         bound = ring;
         actions.bound(ring, start);
         ProbeLog.info("CLOCK_RING_BOUND");

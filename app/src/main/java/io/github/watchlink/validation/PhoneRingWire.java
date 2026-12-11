@@ -22,12 +22,12 @@ public final class PhoneRingWire {
         }
 
         public static Event ring(String key, long at, long elapsed, int snoozes, int configured,
-                                 Boolean nativeAllowsSnooze) {
+                                 Boolean nativeAllowsSnooze, boolean watchActionsVerified) {
             if (nativeAllowsSnooze == null || !validSnooze(configured))
                 return new Event(key, true, at, elapsed, 0);
-            int authorized = nativeAllowsSnooze ? configured : 0;
-            // Preserve the configured interval on repeat OPEN frames, even when no further snooze is available.
-            return new Event(key, true, at, elapsed, authorized, snoozes > 0 ? configured : authorized);
+            int authorized = nativeAllowsSnooze && watchActionsVerified ? configured : 0;
+            int wire = nativeAllowsSnooze || snoozes > 0 ? configured : 0;
+            return new Event(key, true, at, elapsed, authorized, wire);
         }
 
         public boolean allowsAction(String action) {
