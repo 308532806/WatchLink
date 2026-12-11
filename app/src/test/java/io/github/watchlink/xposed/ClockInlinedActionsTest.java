@@ -7,6 +7,7 @@ import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction;
@@ -31,34 +32,77 @@ public class ClockInlinedActionsTest {
     private static final String SERVICE = "Lcom/oplus/alarmclock/alert/AlarmService;";
     private static final String CONTEXT = "Landroid/content/Context;";
 
-    @Test public void reviewedNativeActionsOperateOnTheSameScheduleWithOppositeStopFlags() throws Exception {
-        File apk = Clock178RingPathTest.clockApk();
-        assertTrue(ClockInlinedActions.reviewedApk(new String[]{apk.getPath()}));
+    @Test public void clock178ActionsOperateOnTheSameScheduleWithOppositeStopFlags() throws Exception {
+        verifyReviewedActions(Clock178RingPathTest.clockApk(), "Lr7;", "Lh3;");
+    }
+
+    @Test public void clock179ActionsOperateOnTheSameScheduleWithOppositeStopFlags() throws Exception {
+        verifyReviewedActions(Clock178RingPathTest.clock179Apk(), "Lt7;", "Li3;");
+    }
+
+    private static void verifyReviewedActions(File apk, String occurrence, String model) throws Exception {
+        assertTrue(ClockInlinedActions.reviewedApk(new String[]{apk.getPath()}, occurrence));
         try (ZipFile archive = new ZipFile(apk)) {
             for (var entry : java.util.Collections.list(archive.entries())) {
                 if (!entry.getName().matches("classes(?:[0-9]+)?\\.dex")) continue;
                 try (var input = new BufferedInputStream(archive.getInputStream(entry))) {
-                    for (ClassDef type : DexBackedDexFile.fromInputStream(null, input).getClasses()) {
+                    var dex = DexBackedDexFile.fromInputStream(null, input);
+                    for (ClassDef type : dex.getClasses()) {
                         if (!type.getType().equals("Lcom/oplus/alarmclock/alarmclock/AlarmStateManager;")) continue;
-                        Method finish = ClockInlinedActions.transition(type, "A");
-                        Method snooze = ClockInlinedActions.transition(type, ClockInlinedActions.SNOOZE);
-                        Method dismiss = ClockInlinedActions.transition(type, ClockInlinedActions.DISMISS);
+                        Method finish = ClockInlinedActions.transition(type, "A", occurrence);
+                        Method snooze = ClockInlinedActions.transition(type, ClockInlinedActions.SNOOZE, occurrence);
+                        Method dismiss = ClockInlinedActions.transition(type, ClockInlinedActions.DISMISS, occurrence);
                         assertNotNull(finish);
                         assertNotNull(snooze);
                         assertNotNull(dismiss);
                         assertTrue(verifiedDismiss(dismiss, finish, snooze));
-                        var schedule = new ImmutableFieldReference("Lr7;", "c", "J");
-                        var snoozes = new ImmutableFieldReference("Lr7;", "n", "I");
-                        var state = new ImmutableFieldReference("Lr7;", "o", "I");
-                        var time = new ImmutableFieldReference("Lr7;", "j", "J");
+                        var schedule = new ImmutableFieldReference(occurrence, "c", "J");
+                        var snoozes = new ImmutableFieldReference(occurrence, "n", "I");
+                        var state = new ImmutableFieldReference(occurrence, "o", "I");
+                        var time = new ImmutableFieldReference(occurrence, "j", "J");
                         assertTrue(verifiedTransition(finish, schedule, snoozes, state, time, false));
                         assertTrue(verifiedTransition(snooze, schedule, snoozes, state, time, true));
+                        assertOrdinarySnoozeLimit(dex, occurrence, model);
                         return;
                     }
                 }
             }
         }
         fail("Missing native AlarmStateManager");
+    }
+
+    private static void assertOrdinarySnoozeLimit(DexBackedDexFile dex, String occurrence, String model) {
+        var body = Clock178RingPathTest.body(dex, occurrence + "->f(" + model + ")Z");
+        int limitIndex = Clock178RingPathTest.find(body, Opcode.IGET, model + "->I:I");
+        int limit = ((TwoRegisterInstruction) body.get(limitIndex)).getRegisterA();
+        int switchIndex = Clock178RingPathTest.find(body, Opcode.IGET, model + "->t:I");
+        int enabled = ((TwoRegisterInstruction) body.get(switchIndex)).getRegisterA();
+        int tail = body.size() - 6;
+        assertTrue(limitIndex < switchIndex && switchIndex < tail);
+
+        // The disabled switch and the exhausted repeat counter both branch to the same false return.
+        assertEquals(Opcode.IF_EQZ, body.get(tail).getOpcode());
+        assertEquals(enabled, ((OneRegisterInstruction) body.get(tail)).getRegisterA());
+        assertEquals(Opcode.IGET, body.get(tail + 1).getOpcode());
+        assertEquals(occurrence + "->n:I", reference(body.get(tail + 1)).toString());
+        int used = ((TwoRegisterInstruction) body.get(tail + 1)).getRegisterA();
+        var decrement = (TwoRegisterInstruction) body.get(tail + 2);
+        assertEquals(Opcode.SUB_INT_2ADDR, decrement.getOpcode());
+        assertEquals(limit, decrement.getRegisterA());
+        Clock178RingPathTest.assertConstant(body, tail + 2, decrement.getRegisterB(), 1);
+        var exhausted = (TwoRegisterInstruction) body.get(tail + 3);
+        assertEquals(Opcode.IF_GE, exhausted.getOpcode());
+        assertEquals(used, exhausted.getRegisterA());
+        assertEquals(limit, exhausted.getRegisterB());
+        for (int branch : new int[]{tail, tail + 3}) {
+            int distance = body.subList(branch, tail + 5).stream().mapToInt(Instruction::getCodeUnits).sum();
+            assertEquals(distance, ((OffsetInstruction) body.get(branch)).getCodeOffset());
+        }
+        for (int index : new int[]{tail + 4, tail + 5}) {
+            assertEquals(Opcode.RETURN, body.get(index).getOpcode());
+            int result = ((OneRegisterInstruction) body.get(index)).getRegisterA();
+            Clock178RingPathTest.assertConstant(body, index, result, index == tail + 4 ? 1 : 0);
+        }
     }
 
     private static boolean verifiedDismiss(Method dismiss, Method finish, Method snooze) {
@@ -119,13 +163,20 @@ public class ClockInlinedActionsTest {
     }
 
     @Test public void refusesUnknownOrAdditionalSources() {
-        assertFalse(ClockInlinedActions.reviewedApk(new String[0]));
-        assertFalse(ClockInlinedActions.reviewedApk(new String[]{null}));
-        assertFalse(ClockInlinedActions.reviewedApk(new String[]{"base.apk", "split.apk"}));
+        assertFalse(ClockInlinedActions.reviewedApk(new String[0], "Lr7;"));
+        assertFalse(ClockInlinedActions.reviewedApk(new String[]{null}, "Lt7;"));
+        assertFalse(ClockInlinedActions.reviewedApk(new String[]{"base.apk", "split.apk"}, "Lt7;"));
     }
 
-    @Test public void changedApkWithIdenticalDexKeepsForwardRingingOnly() throws Exception {
-        File apk = Clock178RingPathTest.clockApk();
+    @Test public void changed178ApkWithIdenticalDexKeepsForwardRingingOnly() throws Exception {
+        verifyChangedApk(Clock178RingPathTest.clockApk(), "r7");
+    }
+
+    @Test public void changed179ApkWithIdenticalDexKeepsForwardRingingOnly() throws Exception {
+        verifyChangedApk(Clock178RingPathTest.clock179Apk(), "t7");
+    }
+
+    private static void verifyChangedApk(File apk, String occurrence) throws Exception {
         Path copy = Files.createTempFile("watchlink-clock-other-build-", ".apk");
         try {
             Files.copy(apk.toPath(), copy, StandardCopyOption.REPLACE_EXISTING);
@@ -138,7 +189,7 @@ public class ClockInlinedActionsTest {
             }
             var resolved = ClockSymbolResolver.scanApk(copy.toString());
             assertNotNull(resolved);
-            assertEquals("r7", resolved.occurrenceClass());
+            assertEquals(occurrence, resolved.occurrenceClass());
             assertFalse(resolved.actionContractVerified());
             assertTrue(resolved.dismissMethod().isEmpty());
             assertTrue(resolved.snoozeMethod().isEmpty());

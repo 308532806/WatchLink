@@ -37,7 +37,7 @@ import java.util.zip.ZipFile;
  * while simultaneously verifying the native action bytecode contract.
  */
 final class ClockSymbolResolver {
-    static final String SCHEMA = "clock-v3";
+    static final String SCHEMA = "clock-v4";
     static final String FIELD_PREFIX = "field:";
     static final String KLAXON = "com.oplus.alarmclock.alert.AlarmKlaxon";
     static final String SERVICE = "com.oplus.alarmclock.alert.AlarmService";

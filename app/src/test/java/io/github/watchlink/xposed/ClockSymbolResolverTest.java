@@ -128,6 +128,24 @@ public class ClockSymbolResolverTest {
         assertEquals(symbols.toMap(), cached.toMap());
     }
 
+    @Test public void rescansClock17910AfterUpgradingFromForwardOnlyCache() {
+        String[] sources = {Clock178RingPathTest.clock179Apk().getAbsolutePath()};
+        var expected = new ClockSymbolResolver.Symbols("t7", "i3", "field:c", "field:p", "field:j",
+                "field:n", "field:o", "field:q", "f", "field:C", "g", "k", "notifyUriDirect", "field:d",
+                "q", "u", true, "DEX_SCAN");
+        var oldSymbols = expected.toMap();
+        oldSymbols.put("dismissMethod", "");
+        oldSymbols.put("snoozeMethod", "");
+        oldSymbols.put("actionContractVerified", "false");
+        var cache = new ApkSymbolCache(new MemoryPrefs());
+        cache.write(ApkSymbolCache.fingerprint("clock-v3", sources), oldSymbols);
+
+        assertEquals(expected, ClockSymbolResolver.resolve(cache, sources));
+        var cached = ClockSymbolResolver.resolve(cache, sources);
+        assertEquals("CACHE", cached.source());
+        assertEquals(expected.toMap(), cached.toMap());
+    }
+
     @Test public void inlinedReaderRequiresADeclaredPublicInstanceFieldWithTheExactType() {
         var schedule = new ImmutableField("LOccurrence;", "a", "J", 1, null, List.of(), Set.of());
         var privateField = new ImmutableField("LOccurrence;", "b", "J", 2, null, List.of(), Set.of());

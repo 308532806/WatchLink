@@ -16,42 +16,59 @@ public class Clock178RingPathTest {
     private static final String SERVICE = "Lcom/oplus/alarmclock/alert/AlarmService;";
     private static final String KLAXON = "Lcom/oplus/alarmclock/alert/AlarmKlaxon;";
     private static final String MANAGER = "Lcom/oplus/alarmclock/alarmclock/AlarmStateManager;";
-    private static final String START = "->start(Landroid/content/Context;Lr7;";
 
     static File clockApk() {
-        String path = System.getenv("WATCHLINK_CLOCK_178_APK");
-        File apk = new File(path == null ? "时钟_17.8.0-oneplus.apk" : path);
+        return fixture("WATCHLINK_CLOCK_178_APK", "时钟_17.8.0-oneplus.apk");
+    }
+
+    static File clock179Apk() {
+        return fixture("WATCHLINK_CLOCK_179_APK", "时钟_17.9.10.apk");
+    }
+
+    private static File fixture(String variable, String file) {
+        String path = System.getenv(variable);
+        File apk = new File(path == null ? file : path);
         if (path == null && !apk.isFile()) apk = new File("..", apk.getName());
-        assumeTrue("Clock 17.8.0 fixture", apk.isFile());
+        assumeTrue("Missing Clock fixture " + file, apk.isFile());
         return apk;
     }
 
     @Test public void servicePassesItsActiveRingingInstanceToTheThreeArgumentKlaxon() throws Exception {
-        try (var apk = new ZipFile(clockApk());
+        assertRingPath(clockApk(), "Lr7;");
+    }
+
+    @Test public void clock179PassesItsActiveRingingInstanceToTheThreeArgumentKlaxon() throws Exception {
+        assertRingPath(clock179Apk(), "Lt7;");
+    }
+
+    private static void assertRingPath(File file, String occurrence) throws Exception {
+        String startSignature = KLAXON + "->start(Landroid/content/Context;" + occurrence;
+        String activeField = SERVICE + "->g:" + occurrence;
+        try (var apk = new ZipFile(file);
              var in = new BufferedInputStream(apk.getInputStream(apk.getEntry("classes2.dex")))) {
             var dex = DexBackedDexFile.fromInputStream(null, in);
             var command = body(dex, SERVICE + "->onStartCommand(Landroid/content/Intent;II)I");
-            int state = find(command, Opcode.IPUT, "Lr7;->o:I");
+            int state = find(command, Opcode.IPUT, occurrence + "->o:I");
             var writeState = (TwoRegisterInstruction) command.get(state);
             assertConstant(command, state, writeState.getRegisterA(), 2);
             // Service.g holds the very object whose in-memory state the service just marked as ringing.
             var install = (TwoRegisterInstruction) command.get(state - 2);
             assertEquals(Opcode.IPUT_OBJECT, command.get(state - 2).getOpcode());
-            assertEquals(SERVICE + "->g:Lr7;", reference(command.get(state - 2)));
+            assertEquals(activeField, reference(command.get(state - 2)));
             assertEquals(install.getRegisterA(), writeState.getRegisterB());
 
-            int start = find(command, Opcode.INVOKE_STATIC, KLAXON + START + ")V");
+            int start = find(command, Opcode.INVOKE_STATIC, startSignature + ")V");
             assertTrue(start > state);
             var read = (TwoRegisterInstruction) command.get(start - 1);
             assertEquals(Opcode.IGET_OBJECT, command.get(start - 1).getOpcode());
-            assertEquals(SERVICE + "->g:Lr7;", reference(command.get(start - 1)));
+            assertEquals(activeField, reference(command.get(start - 1)));
             assertEquals(install.getRegisterB(), read.getRegisterB());
             assertEquals(read.getRegisterA(), ((FiveRegisterInstruction) command.get(start)).getRegisterD());
 
-            var wrapper = body(dex, KLAXON + START + ")V");
+            var wrapper = body(dex, startSignature + ")V");
             assertEquals(3, wrapper.size());
             assertEquals("Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;", reference(wrapper.get(0)));
-            assertEquals(1, find(wrapper, Opcode.INVOKE_STATIC, KLAXON + START + "Ljava/lang/Boolean;)V"));
+            assertEquals(1, find(wrapper, Opcode.INVOKE_STATIC, startSignature + "Ljava/lang/Boolean;)V"));
             var forward = (FiveRegisterInstruction) wrapper.get(1);
             int boxedFalse = ((OneRegisterInstruction) wrapper.get(0)).getRegisterA();
             // This static wrapper has one local and the two input registers.
@@ -73,7 +90,7 @@ public class Clock178RingPathTest {
         }
     }
 
-    private static void assertConstant(List<Instruction> body, int before, int register, int expected) {
+    static void assertConstant(List<Instruction> body, int before, int register, int expected) {
         for (int i = before - 1; i >= 0; i--) {
             var op = body.get(i);
             if (op.getOpcode().setsRegister() && op instanceof OneRegisterInstruction writer && writer.getRegisterA() == register) {
@@ -85,7 +102,7 @@ public class Clock178RingPathTest {
         fail("Missing constant for register v" + register);
     }
 
-    private static List<Instruction> body(DexBackedDexFile dex, String signature) {
+    static List<Instruction> body(DexBackedDexFile dex, String signature) {
         for (var type : dex.getClasses()) {
             if (!signature.startsWith(type.getType() + "->")) continue;
             for (var method : type.getMethods()) if (method.toString().equals(signature)) {
@@ -97,7 +114,7 @@ public class Clock178RingPathTest {
         throw new AssertionError("Missing method " + signature);
     }
 
-    private static int find(List<Instruction> body, Opcode opcode, String ref) {
+    static int find(List<Instruction> body, Opcode opcode, String ref) {
         for (int i = 0; i < body.size(); i++)
             if (body.get(i).getOpcode() == opcode && ref.equals(reference(body.get(i)))) return i;
         throw new AssertionError("Missing " + opcode + " " + ref);
