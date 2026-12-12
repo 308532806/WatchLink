@@ -27,12 +27,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Health 17.0.10.330 (1700010330), host defining loader only.
+ * Health 17.0.10.330 and 17.0.11.300, host defining loader only.
  * DaemonService captures Android notifications; PhoneService owns policy and native transport.
- * NotificationContentProviderUtil.c()/d(String) are the unmodified master/app permission reads.
+ * NotificationContentProviderUtil supplies the unmodified master/app permission reads.
  * Only silent ordinary messages are replaced. Non-silent messages execute Health's original
  * receiver method with its original Bundle/flags; the daemon lets them through unchanged.
- * ocb.d(int) is used only to restore native device switches left closed by older versions.
+ * Native switch sync only restores device switches left closed by older versions.
  */
 @RequiresApi(34)
 final class HealthWechatTakeover {
@@ -82,29 +82,30 @@ final class HealthWechatTakeover {
         this.presentation = new HealthWechatPresentation(app, settings);
     }
 
-    void install(AlarmObserverInstaller installer) {
+    void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols sdk) {
         // The owning installer verifies the host signer. Resolve this feature's own
         // exact method contracts below instead of rejecting a different version number.
+        HealthWechatSymbols names = HealthWechatSymbols.resolve(sdk);
         String unavailable = !transport.isSyntheticReady() ? "TRANSPORT"
-                : !quietPolicy.isSilentPushReady() ? "SILENT_HOOK" : null;
+                : !quietPolicy.isSilentPushReady() ? "SILENT_HOOK" : names == null ? "CONTRACT" : null;
         if (unavailable != null) {
             ProbeLog.info("WECHAT_TAKEOVER_UNSUPPORTED source=HEALTH reason=" + unavailable);
             return;
         }
         try {
             Class<?> provider = installer.target(PROVIDER);
-            master = installer.staticMethod(provider, "c", boolean.class);
-            appEnabled = installer.staticMethod(provider, "d", boolean.class, String.class);
-            Class<?> collaborate = installer.target("ocg");
-            collaborateInstance = installer.staticMethod(collaborate, "b", collaborate);
-            shouldRemind = installer.method(collaborate, "g", boolean.class, false);
+            master = installer.staticMethod(provider, names.master(), boolean.class);
+            appEnabled = installer.staticMethod(provider, names.appEnabled(), boolean.class, String.class);
+            Class<?> collaborate = installer.target(names.collaborate());
+            collaborateInstance = installer.staticMethod(collaborate, names.collaborateGetter(), collaborate);
+            shouldRemind = installer.method(collaborate, names.shouldRemind(), boolean.class, false);
             // The actual ordinary-message branch, before any DeviceCommand is built.
             Class<?> receiverClass = installer.target(
                     "com.huawei.hwdevice.phoneprocess.receiver.IntegratedServicesReceiver");
             Method nativeMessage = installer.method(receiverClass, "a", void.class, true,
                     Bundle.class, boolean.class, boolean.class);
             nativeMessage.setAccessible(true);
-            Method nativePush = installer.method(receiverClass, "e", void.class, true, Intent.class);
+            Method nativePush = installer.method(receiverClass, names.nativePush(), void.class, true, Intent.class);
             installer.intercept("health.wechat.native.message", nativeMessage, chain -> {
                 if (Boolean.TRUE.equals(resumingNative.get())) return chain.proceed();
                 if (installed && chain.getArg(0) instanceof Bundle proxy && proxy.getBoolean(PROXY, false)) {
@@ -173,10 +174,10 @@ final class HealthWechatTakeover {
                     });
                 } catch (RuntimeException err) { ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err); }
             });
-            presentation.install(installer);
+            presentation.install(installer, names, sdk);
             transport.setWechatNativeInterceptor(this::interceptNative);
             transport.setWechatReplayGuard(this::prepareReplay);
-            resolveNativeSwitchRestore(installer);
+            resolveNativeSwitchRestore(installer, names.switches());
             worker.schedule(this::requestNativeSwitchSync, 1, TimeUnit.SECONDS);
             // The other process can start before or after this one; both initiate the handshake.
             sendState(false, true);
@@ -322,12 +323,12 @@ final class HealthWechatTakeover {
     }
 
     /** Restore the user's real native switch projection; never force WeChat closed. */
-    private void resolveNativeSwitchRestore(AlarmObserverInstaller installer) {
+    private void resolveNativeSwitchRestore(AlarmObserverInstaller installer, HealthWechatSymbols.Switches names) {
         try {
-            Class<?> manager = installer.target("ocb");
-            managerInstance = installer.staticMethod(manager, "b", manager);
-            syncSwitches = installer.method(manager, "d", void.class, false, int.class);
-            supportsSwitches = installer.method(manager, "c", boolean.class, true);
+            Class<?> manager = installer.target(names.owner());
+            managerInstance = installer.staticMethod(manager, names.getter(), manager);
+            syncSwitches = installer.method(manager, names.sync(), void.class, false, int.class);
+            supportsSwitches = installer.method(manager, names.supported(), boolean.class, true);
             supportsSwitches.setAccessible(true);
         } catch (Throwable err) {
             syncSwitches = null;

@@ -12,7 +12,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Exact classes32/classes31 contract, Health 17.0.10.330, main defining loader only.
+/** Exact classes32/classes31 contract, Health 17.0.10.330 and 17.0.11.300, main defining loader only.
  * Observes native queries; never issues a DB/device query or shortens an active transfer.
  */
 final class HealthPlanIdleRelease implements AutoCloseable {
@@ -44,14 +44,13 @@ final class HealthPlanIdleRelease implements AutoCloseable {
         ready = host.attempt("PLAN_IDLE", () -> {
             Class<?> service = host.type(SERVICE);
             Class<?> plan = host.type("com.huawei.basefitnessadvice.model.intplan.IntPlan");
-            Class<?> runPlan = host.type("rov");
+            var symbols = HealthPurificationSymbols.plan(host);
+            Class<?> runPlan = host.type(symbols.runPlan());
             handler = HealthPurificationBridge.field(service, "d");
-            starts = HealthPurificationBridge.field(service, "c");
-            if (handler.getType() != Handler.class || starts.getType() != AtomicInteger.class)
-                throw new NoSuchFieldException("Plan state contract");
-            observeCallback("$5", "onSuccess", service, CountDownLatch.class,
+            starts = HealthPurificationBridge.field(service, symbols.starts());
+            observeCallback(symbols.runCallback(), "onSuccess", service, CountDownLatch.class,
                     Array.newInstance(runPlan, 0).getClass(), true);
-            observeCallback("$4", "onSuccessFirst", service,
+            observeCallback(symbols.intCallback(), "onSuccessFirst", service,
                     Array.newInstance(plan, 0).getClass(), CountDownLatch.class, false);
             host.intercept(SERVICE, "onCreate", void.class, "plan.create", chain -> {
                 if (ready) sessions.put(chain.getThisObject(), new HealthPlanIdleState());
@@ -62,12 +61,12 @@ final class HealthPlanIdleRelease implements AutoCloseable {
                 if (state != null) state.started((Integer) chain.getArg(2));
                 return chain.proceed();
             }, Intent.class, int.class, int.class);
-            host.intercept(SERVICE, "f", void.class, "plan.queue", chain -> {
+            host.intercept(SERVICE, symbols.queue(), void.class, "plan.queue", chain -> {
                 HealthPlanIdleState state = sessions.get(chain.getThisObject());
                 if (state != null) state.queued();
                 return chain.proceed();
             });
-            host.intercept(SERVICE, "d", plan, "plan.query", chain -> {
+            host.intercept(SERVICE, symbols.query(), plan, "plan.query", chain -> {
                 Object value = chain.proceed();
                 Run run = current.get();
                 if (run != null) run.nullResult = value == null;
@@ -80,7 +79,7 @@ final class HealthPlanIdleRelease implements AutoCloseable {
                         if (run != null) run.finishCheckedEmpty = Boolean.FALSE.equals(value);
                         return value;
                     }, String.class);
-            host.intercept(SERVICE, "e", void.class, "plan.work", chain -> {
+            host.intercept(SERVICE, symbols.work(), void.class, "plan.work", chain -> {
                 Object serviceObject = chain.getThisObject();
                 HealthPlanIdleState state = sessions.get(serviceObject);
                 if (!ready || state == null) return chain.proceed();

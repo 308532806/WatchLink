@@ -34,8 +34,6 @@ import java.util.function.Consumer;
 final class HealthWatchStatusCollector {
     private static final String ACTION_BATTERY_LEVEL = "com.huawei.bone.action.BATTERY_LEVEL";
     private static final String ACTION_CONNECTION_CHANGED = "com.huawei.bone.action.CONNECTION_STATE_CHANGED";
-    private static final String CHARGE_MGR_CLASS =
-            "com.huawei.hwdevice.phoneprocess.mgr.hwdevicestatusmgr.HwDeviceStatusPushManager";
     private static final String CACHE_PREFS = "watchlink_watch_status_cache";
     private static final String KEY_MAC = "mac";
     private static final String KEY_NAME = "name";
@@ -126,14 +124,14 @@ final class HealthWatchStatusCollector {
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
         boolean batteryReady = installBatteryHook(installer, symbols);
-        boolean chargeReady = installChargeHook(installer);
+        boolean chargeReady = installChargeHook(installer, symbols);
         boolean directQueryReady = sender != null && sender.directFallbackReady();
         registerStatusReceiver();
         installed = true;
         worker.execute(() -> refreshAndNotify(true));
         ProbeLog.info((batteryReady || chargeReady || directQueryReady
                 ? "HEALTH_WATCH_STATUS_READY" : "HEALTH_WATCH_STATUS_DEGRADED")
-                + " source=HEALTH direct_query=" + directQueryReady);
+                + " source=HEALTH direct_query=" + directQueryReady + " charge_hook=" + chargeReady);
     }
 
     void close() {
@@ -342,42 +340,24 @@ final class HealthWatchStatusCollector {
         }
     }
 
-    private boolean installChargeHook(AlarmObserverInstaller installer) {
-        if (installer == null) return false;
+    private boolean installChargeHook(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
+        if (symbols == null || symbols.status().chargeMethod().isEmpty()) return false;
         try {
-            Class<?> cls = installer.target(CHARGE_MGR_CLASS);
-            for (Field f : cls.getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers()) && Map.class.isAssignableFrom(f.getType())) {
-                    f.setAccessible(true);
-                    chargeMapField = f;
-                    break;
+            var status = symbols.status();
+            Class<?> cls = installer.target(HealthBatterySymbols.MANAGER);
+            Method putCharge = installer.method(cls, status.chargeMethod(), void.class, false, String.class, int.class);
+            Field field = cls.getDeclaredField(status.chargeField());
+            if (!Modifier.isStatic(field.getModifiers()) || field.getType() != Map.class) return false;
+            field.setAccessible(true);
+            chargeMapField = field;
+            installer.observe("health.watch.charge", putCharge, (chain, result) -> {
+                if (installed && chain.getArg(0) instanceof String mac && chain.getArg(1) instanceof Integer value) {
+                    onChargeObserved(mac, value == 1);
                 }
-            }
-            Method putCharge = null;
-            for (Method m : cls.getDeclaredMethods()) {
-                int mod = m.getModifiers();
-                if (!Modifier.isPublic(mod) || Modifier.isStatic(mod) || m.isSynthetic()) continue;
-                Class<?>[] p = m.getParameterTypes();
-                if (m.getReturnType() == void.class && p.length == 2
-                        && p[0] == String.class && p[1] == int.class) {
-                    if (putCharge != null) {
-                        putCharge = null;
-                        break;
-                    }
-                    putCharge = m;
-                }
-            }
-            if (putCharge != null) {
-                installer.observeAround("health.watch.charge", putCharge, chain -> {
-                    if (installed && chain.getArg(0) instanceof String mac && chain.getArg(1) instanceof Integer status) {
-                        onChargeObserved(mac, status == 1);
-                    }
-                    return null;
-                }, (chain, token, result) -> {});
-                return true;
-            }
-            return chargeMapField != null;
-        } catch (Throwable unavailable) {
+            });
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            ProbeLog.failure("HEALTH_WATCH_STATUS_DEGRADED", unavailable);
             return false;
         }
     }

@@ -32,6 +32,16 @@ public final class DiagnosticEventsTest {
         assertEquals(purification, DiagnosticEvents.event(purification + " operation=private"));
     }
 
+    @Test public void healthUpgradeDiagnosticsKeepOnlyKnownHookStatus() {
+        for (String event : new String[]{
+                "HEALTH_PURIFY_FAILED operation=SCHEDULE_SYMBOLS type=NoSuchMethodException",
+                "HEALTH_PURIFY_FAILED operation=SENSOR_SYMBOLS type=NoSuchFieldException",
+                "HEALTH_WATCH_STATUS_READY source=HEALTH direct_query=true charge_hook=false",
+                "HEALTH_BATTERY_ALERT_READY source=HEALTH native_full=true"}) {
+            assertEquals(event, DiagnosticEvents.event(event + " device=private charge_hook=unknown"));
+        }
+    }
+
     @Test public void liveDeliveryDiagnosticsKeepOnlyBoundedStatusFields() {
         assertEquals("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED",
                 DiagnosticEvents.event("HEALTH_LIVE_DELIVERY_SOURCE source=UMS result=FALLBACK_RETIRED text=secret"));

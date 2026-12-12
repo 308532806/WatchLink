@@ -22,7 +22,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
-/** Contracts verified on Health 17.0.10.330; defining PathClassLoader, main/core and minimal auxiliary-process hooks.
+/** Health 17.0.10.330 and 17.0.11.300; defining PathClassLoader, main/core and minimal auxiliary-process hooks.
  * Startup hooks are armed before Application.onCreate and provider initialization. All scheduling,
  * preference mirroring, package/widget queries and cleanup run outside feature callbacks.
  */
@@ -232,7 +232,7 @@ final class HealthPurificationBridge implements AutoCloseable {
     private void installMonitors() {
         attempt("MONITORS", () -> {
             String name = "health.compact.a.HealthDfxMonitorMgr";
-            intercept(name, "b", boolean.class, "monitor.allowed", chain ->
+            intercept(name, HealthPurificationSymbols.monitor(type(name)), boolean.class, "monitor.allowed", chain ->
                     config.disableMonitors() ? false : chain.proceed());
             intercept(name, "installMonitor", void.class, "monitor.install", chain -> {
                 monitorInstance = chain.getThisObject();
@@ -275,8 +275,11 @@ final class HealthPurificationBridge implements AutoCloseable {
     }
 
     private void installTelemetry() {
-        attempt("TELEMETRY_ENQUEUE", () -> suppress("nfh", "d", "telemetry.enqueue",
-                () -> config.disableTelemetry(), Context.class, String.class, String.class, String.class));
+        attempt("TELEMETRY_ENQUEUE", () -> {
+            var symbols = HealthPurificationSymbols.telemetry(this);
+            suppress(symbols.owner(), symbols.enqueue(), "telemetry.enqueue",
+                    () -> config.disableTelemetry(), Context.class, String.class, String.class, String.class);
+        });
         attempt("TELEMETRY_RECEIVER", () -> suppress(
                 "com.huawei.hwdevice.mainprocess.receiver.hwdfx.DeviceTriggerDfxReceiver", "onReceive",
                 "telemetry.receiver", () -> config.disableTelemetry(), Context.class, Intent.class));
@@ -284,14 +287,15 @@ final class HealthPurificationBridge implements AutoCloseable {
 
     private void installBindings() {
         attempt("ALIVE_SYNC", () -> {
-            suppress("ixv", "a", "alive.init", () -> config.releaseMain(), Context.class);
-            suppress("ixv", "c", "alive.immediate", () -> config.releaseMain());
-            suppress("ixv", "c", "alive.periodic", () -> config.releaseMain(), android.accounts.Account.class);
+            var symbols = HealthPurificationSymbols.alive(this);
+            suppress(symbols.owner(), symbols.init(), "alive.init", () -> config.releaseMain(), Context.class);
+            suppress(symbols.owner(), symbols.immediate(), "alive.immediate", () -> config.releaseMain());
+            suppress(symbols.owner(), symbols.periodic(), "alive.periodic", () -> config.releaseMain(), android.accounts.Account.class);
         });
     }
 
     private void installStartupSdks() {
-        // Explicit resource PRELOAD only. h(Context) is also needed by real H5 resource repair.
+        // Explicit resource PRELOAD only. The internal loader is also needed by H5 resource repair.
         attempt("WEBVIEW_PRELOAD", () -> suppress("com.huawei.haf.dynamic.DynamicResourcesLoader", "a",
                 "webview.resources_preload", () -> config.trimStartupSdks(), Context.class));
         // acquire() already constructs on demand when init() was skipped. Never use capacity zero.
@@ -306,11 +310,13 @@ final class HealthPurificationBridge implements AutoCloseable {
                 return !name.startsWith("com.google.");
             }));
         }
-        // owa.d() is isCanAutoCheckNewVersion; explicit/manual update entry points are separate.
-        attempt("AUTO_UPDATE", () -> intercept("owa", "d", boolean.class, "sdk.auto_update", chain ->
-                config.trimStartupSdks() ? false : chain.proceed()));
-        attempt("AUTO_UPDATE_SERVICE", () -> intercept("com.huawei.hwversionmgr.utils.service.UpdateService", "b",
-                boolean.class, "sdk.auto_update_service", chain -> config.trimStartupSdks() ? false : chain.proceed()));
+        attempt("AUTO_UPDATE", () -> {
+            var symbols = HealthPurificationSymbols.update(this);
+            intercept(symbols.owner(), symbols.check(), boolean.class, "sdk.auto_update", chain ->
+                    config.trimStartupSdks() ? false : chain.proceed());
+            intercept(HealthPurificationSymbols.UPDATE_SERVICE, symbols.auto(), boolean.class,
+                    "sdk.auto_update_service", chain -> config.trimStartupSdks() ? false : chain.proceed());
+        });
         String ads = "com.huawei.openalliance.ad.inter.HiAd";
         attempt("ADS_INIT", () -> suppress(ads, "initOptions", "ads.options", () -> config.trimStartupSdks(), Context.class));
         attempt("ADS_PREFETCH", () -> suppress(ads, "placementAdPreCfgReq", "ads.prefetch", () -> config.trimStartupSdks()));

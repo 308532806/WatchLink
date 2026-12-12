@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
 
-/** Early read-only capture for verified Calendar 17.6.30, Clock 17.6.100, UMS 17.22.8 and Health 17.0.10.330 anchors.
+/** Early read-only capture for verified Calendar 17.6.30, Clock 17.6.100, UMS 17.22.8 and Health 17.0.10.330 / 17.0.11.300 anchors.
  * Obfuscated fast candidates are never consumed until the full resolver confirms the same Method. */
 @RequiresApi(34)
 final class HostStartupCapture {
@@ -166,11 +166,19 @@ final class HostStartupCapture {
         });
     }
     private void sleep() throws ReflectiveOperationException {
-        Class<?> manager = type("nhp");
-        Class<?> callback = type("com.huawei.hwdevice.phoneprocess.mgr.btproxy.callback.BtProxySleepCallback");
-        boolean hasCallback = java.util.Arrays.stream(manager.getDeclaredFields()).anyMatch(f -> f.getType() == callback);
-        primary = unique(manager, void.class, false, String.class, int.class);
-        if (!hasCallback || primary == null) throw new NoSuchMethodException("Health sleep shape");
+        Class<?> callback = type(HealthSleepDndBridge.SLEEP_CALLBACK_CLASS);
+        for (String name : List.of("nhv", "nhp")) {
+            Method candidate;
+            try {
+                candidate = HealthSleepDndBridge.sleepAction(type(name), callback);
+            } catch (ClassNotFoundException | NoClassDefFoundError absent) {
+                continue;
+            }
+            if (candidate == null) continue;
+            if (primary != null) throw new NoSuchMethodException("Ambiguous Health sleep manager");
+            primary = candidate;
+        }
+        if (primary == null) throw new NoSuchMethodException("Health sleep shape");
         observe(primary, "health.early.sleep", (owner, args, result, at, elapsed) -> {
             int action = (Integer) args[1];
             if (action == io.github.watchlink.notify.SleepDndCoordinator.ACTION_FALL_ASLEEP

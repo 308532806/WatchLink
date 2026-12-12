@@ -23,11 +23,10 @@ import java.util.zip.ZipFile;
 
 /**
  * Resolves optional Huawei Health SDK symbols dynamically across ProGuard dictionary shifts.
- * Fast path checks cached or known (.300/.330) names first (<1ms); on a Health update, scans DEX
- * structurally by interfaces, superclass, and log markers ONCE and caches by APK fingerprint.
+ * Scans DEX once per APK fingerprint. Known SDK names are a fallback for unreadable APKs.
  */
 final class HealthSymbolResolver {
-    static final String SCHEMA = "health-v8";
+    static final String SCHEMA = "health-v9";
     private static final String D_PLUGIN_PROXY = "Lcom/huawei/haf/bundle/AppBundlePluginProxy;";
     private static final String D_DEVICE_MGR_API = "Lcom/huawei/health/devicemgr/api/DeviceMgrApi;";
     private static final String D_SAMPLE_CMD_API = "Lcom/huawei/health/devicemgr/api/outofprocess/SendSampleCommandApi;";
@@ -58,58 +57,7 @@ final class HealthSymbolResolver {
             String notifyReminderMethod,
             String batteryInfoClass,
             String iconPushMgrClass, String iconCloudListMethod, String iconSendSingleMethod,
-            String source) {
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass,
-                String sampleCommandApiClass, String sleepStatusMgrClass, String notifySendDataClass,
-                String notifyReminderMethod, String batteryInfoClass, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    wifiSyncMgrClass, liveNotifyMgrClass, sampleCommandApiClass, sleepStatusMgrClass,
-                    notifySendDataClass, notifyReminderMethod, batteryInfoClass, "", "", "", source);
-        }
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass,
-                String sampleCommandApiClass, String sleepStatusMgrClass, String notifySendDataClass,
-                String notifyReminderMethod, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    wifiSyncMgrClass, liveNotifyMgrClass, sampleCommandApiClass, sleepStatusMgrClass,
-                    notifySendDataClass, notifyReminderMethod, "", source);
-        }
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass,
-                String sampleCommandApiClass, String sleepStatusMgrClass, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    wifiSyncMgrClass, liveNotifyMgrClass, sampleCommandApiClass, sleepStatusMgrClass,
-                    "", "", "", source);
-        }
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass,
-                String sampleCommandApiClass, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    wifiSyncMgrClass, liveNotifyMgrClass, sampleCommandApiClass, "", "", "", "", source);
-        }
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String wifiSyncMgrClass, String liveNotifyMgrClass, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    wifiSyncMgrClass, liveNotifyMgrClass, "", "", "", "", "", source);
-        }
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String wifiSyncMgrClass, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    wifiSyncMgrClass, "", "", "", "", "", "", source);
-        }
-
-        Symbols(String deviceCatalogClass, String sendFacadeClass, String receiveCallbackClass,
-                String deviceMgrFactoryClass, String source) {
-            this(deviceCatalogClass, sendFacadeClass, receiveCallbackClass, deviceMgrFactoryClass,
-                    "", "", "", "", "", "", "", source);
-        }
+            HealthBatterySymbols status, String source) {
 
         boolean completeSdk() {
             return notEmpty(deviceCatalogClass) && notEmpty(sendFacadeClass) && notEmpty(receiveCallbackClass);
@@ -131,6 +79,7 @@ final class HealthSymbolResolver {
             map.put("iconPushMgrClass", empty(iconPushMgrClass));
             map.put("iconCloudListMethod", empty(iconCloudListMethod));
             map.put("iconSendSingleMethod", empty(iconSendSingleMethod));
+            status.save(map);
             return map;
         }
 
@@ -153,7 +102,8 @@ final class HealthSymbolResolver {
                     && batteryInfo.isEmpty()) return null;
             return new Symbols(catalog, send, recv, mgr, wifi, live, sampleCmd, sleepMgr,
                     notifySend, notifyRem, batteryInfo, map.getOrDefault("iconPushMgrClass", ""),
-                    map.getOrDefault("iconCloudListMethod", ""), map.getOrDefault("iconSendSingleMethod", ""), "CACHE");
+                    map.getOrDefault("iconCloudListMethod", ""), map.getOrDefault("iconSendSingleMethod", ""),
+                    HealthBatterySymbols.fromCache(map), "CACHE");
         }
 
         private static boolean notEmpty(String s) { return s != null && !s.isEmpty(); }
@@ -166,56 +116,51 @@ final class HealthSymbolResolver {
             Symbols cached = Symbols.fromCache(cache.read(fp));
             if (cached != null) return cached;
         }
-        Symbols fast = Build.VERSION.SDK_INT >= 34 ? tryFastPath(installer) : null;
-        if (fast != null && fast.completeSdk() && !fast.deviceMgrFactoryClass().isEmpty()
-                && !fast.wifiSyncMgrClass().isEmpty() && !fast.liveNotifyMgrClass().isEmpty()
-                && !fast.sampleCommandApiClass().isEmpty() && !fast.sleepStatusMgrClass().isEmpty()
-                && !fast.notifySendDataClass().isEmpty() && !fast.notifyReminderMethod().isEmpty()
-                && !fast.batteryInfoClass().isEmpty() && !fast.iconPushMgrClass().isEmpty()) {
-            if (cache != null) cache.write(fp, fast.toMap());
-            return fast;
-        }
         Symbols scanned = scanApk(sources);
-        if (scanned != null && cache != null) {
-            cache.write(fp, scanned.toMap());
+        if (scanned != null) {
+            if (cache != null) cache.write(fp, scanned.toMap());
+            return scanned;
         }
-        return scanned != null ? scanned : fast;
+        return Build.VERSION.SDK_INT >= 34 ? tryKnownSdkNames(installer) : null;
     }
 
     @RequiresApi(34)
-    private static Symbols tryFastPath(AlarmObserverInstaller installer) {
+    private static Symbols tryKnownSdkNames(AlarmObserverInstaller installer) {
         if (installer == null) return null;
         try {
             Class<?> proxy = installer.target("com.huawei.haf.bundle.AppBundlePluginProxy");
             Class<?> api = installer.target("com.huawei.health.devicemgr.api.DeviceMgrApi");
             Class<?> catalog = HealthReminderCatalog.factory(proxy, api,
-                    opt(installer, "eqj"), opt(installer, "eqd")).getDeclaringClass();
+                    opt(installer, "eqi"), opt(installer, "eqj"), opt(installer, "eqd")).getDeclaringClass();
             Class<?> send = ReminderMethodShape.implementation(installer::target, List.of(
                     installer.target("com.huawei.unitedevice.api.EngineChannelInterface"),
-                    installer.target("com.huawei.unitedevice.api.UniteChannelInterface")), "zck", "zcj");
+                    installer.target("com.huawei.unitedevice.api.UniteChannelInterface")), "zcw", "zck", "zcj");
             String dms = "com.huawei.devicesdk.service.DevicesManagementService";
             Class<?> recv = ReminderMethodShape.implementation(installer::target, List.of(
-                    installer.target("com.huawei.devicesdk.callback.MessageReceiveCallback")), dms + "$7", dms + "$8");
+                    installer.target("com.huawei.devicesdk.callback.MessageReceiveCallback")), dms + "$9", dms + "$7", dms + "$8");
+            // Only consider the related dictionary after matching the catalog and both SDK roles.
+            boolean current = catalog.getName().equals("eqi") && send.getName().equals("zcw")
+                    && recv.getName().equals(dms + "$9");
             String mgr = "";
-            Class<?> nfz = opt(installer, "nfz");
+            Class<?> manager = opt(installer, current ? "ngf" : "nfz");
             Class<?> mgrApi = opt(installer,
                     "com.huawei.hwdevice.phoneprocess.framework.hwdevicemgr.dmsmanager.HwDeviceMgrInterface");
-            if (nfz != null && mgrApi != null && HealthExternalSender.findManagerFactory(nfz, mgrApi) != null) {
-                mgr = nfz.getName();
+            if (manager != null && mgrApi != null && HealthExternalSender.findManagerFactory(manager, mgrApi) != null) {
+                mgr = manager.getName();
             }
             String wifiMgr = "";
-            Class<?> oai = opt(installer, "oai");
+            Class<?> wifi = opt(installer, current ? "oaq" : "oai");
             Class<?> parserApi = opt(installer, "com.huawei.hwdevice.phoneprocess.binder.ParserInterface");
             Class<?> wifiRecv = opt(installer, "com.huawei.hwdevice.phoneprocess.mgr.hwwifisyncmgr.WifiConnectReceiver");
-            if (oai != null && parserApi != null && wifiRecv != null && parserApi.isAssignableFrom(oai)
-                    && hasFieldOfType(oai, wifiRecv)) {
-                wifiMgr = oai.getName();
+            if (wifi != null && parserApi != null && wifiRecv != null && parserApi.isAssignableFrom(wifi)
+                    && hasFieldOfType(wifi, wifiRecv)) {
+                wifiMgr = wifi.getName();
             }
             String liveMgr = "";
-            Class<?> oca = opt(installer, "oca");
+            Class<?> live = opt(installer, current ? "ock" : "oca");
             Class<?> dataCb = opt(installer, "com.huawei.health.devicemgr.business.callback.DataReceiveCallback");
-            if (oca != null && dataCb != null && dataCb.isAssignableFrom(oca) && hasLiveNotifyShape(oca)) {
-                liveMgr = oca.getName();
+            if (live != null && dataCb != null && dataCb.isAssignableFrom(live) && hasLiveNotifyShape(live)) {
+                liveMgr = live.getName();
             }
             String sampleCmd = "";
             Class<?> sampleApi = opt(installer, "com.huawei.health.devicemgr.api.outofprocess.SendSampleCommandApi");
@@ -229,29 +174,30 @@ final class HealthSymbolResolver {
                 }
             }
             String sleepMgr = "";
-            Class<?> nhp = opt(installer, "nhp");
-            Class<?> sleepCb = opt(installer, "com.huawei.hwdevice.phoneprocess.mgr.btproxy.callback.BtProxySleepCallback");
-            if (nhp != null && sleepCb != null && hasFieldOfType(nhp, sleepCb) && hasSleepStatusShape(nhp)) {
-                sleepMgr = nhp.getName();
+            Class<?> sleep = opt(installer, current ? "nhv" : "nhp");
+            Class<?> sleepCb = opt(installer, HealthSleepDndBridge.SLEEP_CALLBACK_CLASS);
+            if (sleep != null && sleepCb != null && HealthSleepDndBridge.sleepAction(sleep, sleepCb) != null) {
+                sleepMgr = sleep.getName();
             }
             String notifySend = "";
             String notifyRem = "";
-            Class<?> ocp = opt(installer, "ocp");
+            Class<?> notify = opt(installer, current ? "ocz" : "ocp");
             Class<?> devCmd = opt(installer, "com.huawei.datatype.DeviceCommand");
-            if (ocp != null && devCmd != null && hasNotifySendDataShape(ocp, devCmd)) {
-                notifySend = ocp.getName();
+            if (notify != null && devCmd != null && hasNotifySendDataShape(notify, devCmd)) {
+                notifySend = notify.getName();
                 try {
-                    java.lang.reflect.Method j = ocp.getDeclaredMethod("j", int.class, android.os.Bundle.class);
-                    if (j.getReturnType() == String.class) notifyRem = "j";
+                    java.lang.reflect.Method j = notify.getDeclaredMethod("j", int.class, android.os.Bundle.class);
+                    if (j.getReturnType() == String.class && !java.lang.reflect.Modifier.isStatic(j.getModifiers()))
+                        notifyRem = "j";
                 } catch (NoSuchMethodException ignored) {}
             }
             String batteryInfo = "";
-            Class<?> ncd = opt(installer, "ncd");
-            if (ncd != null && hasBatteryInfoShape(ncd)) {
-                batteryInfo = ncd.getName();
+            Class<?> battery = opt(installer, current ? "nci" : "ncd");
+            if (battery != null && hasBatteryInfoShape(battery)) {
+                batteryInfo = battery.getName();
             }
             return new Symbols(catalog.getName(), send.getName(), recv.getName(), mgr, wifiMgr, liveMgr,
-                    sampleCmd, sleepMgr, notifySend, notifyRem, batteryInfo, "FAST_PATH");
+                    sampleCmd, sleepMgr, notifySend, notifyRem, batteryInfo, "", "", "", HealthBatterySymbols.NONE, "FAST_PATH");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError miss) {
             return null;
         }
@@ -299,24 +245,6 @@ final class HealthSymbolResolver {
         return hasExtend && hasOldReminder;
     }
 
-    private static boolean hasSleepStatusShape(Class<?> cls) {
-        boolean hasSingleton = false;
-        int actionMethods = 0;
-        for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
-            int mod = m.getModifiers();
-            if (!java.lang.reflect.Modifier.isPublic(mod) || m.isSynthetic()) continue;
-            if (java.lang.reflect.Modifier.isStatic(mod) && m.getReturnType() == cls && m.getParameterCount() == 0) {
-                hasSingleton = true;
-            } else if (!java.lang.reflect.Modifier.isStatic(mod) && m.getReturnType() == void.class
-                    && m.getParameterCount() == 2
-                    && m.getParameterTypes()[0] == String.class
-                    && m.getParameterTypes()[1] == int.class) {
-                actionMethods++;
-            }
-        }
-        return hasSingleton && actionMethods == 1;
-    }
-
     private static boolean hasLiveNotifyShape(Class<?> cls) {
         boolean hasSingleton = false;
         boolean hasSendString = false;
@@ -360,6 +288,7 @@ final class HealthSymbolResolver {
         Set<String> notifyReminderMethods = new HashSet<>();
         Set<String> batteryInfos = new HashSet<>();
         Set<IconSymbols> icons = new HashSet<>();
+        HealthBatterySymbols status = null;
         try {
             for (String source : sources) {
                 if (source == null) continue;
@@ -370,12 +299,21 @@ final class HealthSymbolResolver {
                         if (!DEX.matcher(entry.getName()).matches()) continue;
                         try (BufferedInputStream in = new BufferedInputStream(archive.getInputStream(entry))) {
                             DexBackedDexFile dex = DexBackedDexFile.fromInputStream(null, in);
+                            // Both inspectors require these exact strings. Skip instruction walks in other DEX files.
+                            boolean hasIcons = containsString(dex, "HwNotificationIconPushManager");
+                            boolean hasBattery = containsString(dex, "DeviceBatteryInfo");
                             for (ClassDef type : dex.getClasses()) {
-                                IconSymbols icon = inspectIconClass(type);
-                                if (icon != null) icons.add(icon);
+                                if (hasIcons) {
+                                    IconSymbols icon = inspectIconClass(type);
+                                    if (icon != null) icons.add(icon);
+                                }
+                                if (hasBattery && isDeviceBatteryInfo(type)) batteryInfos.add(toClassName(type.getType()));
+                                if (HealthBatterySymbols.DESCRIPTOR.equals(type.getType())) {
+                                    status = status == null ? HealthBatterySymbols.inspect(type) : HealthBatterySymbols.NONE;
+                                }
                                 inspectClass(type, catalogs, sendFacades, recvCallbacks,
                                         mgrFactories, wifiSyncMgrs, liveNotifyMgrs, sampleCmdApis,
-                                        sleepStatusMgrs, notifySendDatas, notifyReminderMethods, batteryInfos);
+                                        sleepStatusMgrs, notifySendDatas, notifyReminderMethods);
                             }
                         }
                     }
@@ -397,7 +335,21 @@ final class HealthSymbolResolver {
                 unique(notifySendDatas),
                 unique(notifyReminderMethods),
                 unique(batteryInfos), icon.owner(), icon.cloud(), icon.send(),
-                "DEX_SCAN");
+                status == null ? HealthBatterySymbols.NONE : status, "DEX_SCAN");
+    }
+
+    // DEX string_ids are ordered by UTF-16 code units. Use indexed access on dexlib's lazy list.
+    private static boolean containsString(DexBackedDexFile dex, String value) {
+        var strings = dex.getStringSection();
+        int low = 0, high = strings.size() - 1;
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            int order = strings.get(mid).compareTo(value);
+            if (order == 0) return true;
+            if (order < 0) low = mid + 1;
+            else high = mid - 1;
+        }
+        return false;
     }
 
     record IconSymbols(String owner, String cloud, String send) {}
@@ -434,8 +386,7 @@ final class HealthSymbolResolver {
                                      Set<String> recvCallbacks, Set<String> mgrFactories,
                                      Set<String> wifiSyncMgrs, Set<String> liveNotifyMgrs,
                                      Set<String> sampleCmdApis, Set<String> sleepStatusMgrs,
-                                     Set<String> notifySendDatas, Set<String> notifyReminderMethods,
-                                     Set<String> batteryInfos) {
+                                     Set<String> notifySendDatas, Set<String> notifyReminderMethods) {
         String desc = type.getType();
         List<String> ifaces = type.getInterfaces();
         if (D_PLUGIN_PROXY.equals(type.getSuperclass()) && ifaces.contains(D_DEVICE_MGR_API)) {
@@ -465,9 +416,6 @@ final class HealthSymbolResolver {
         if (reminderMethod != null) {
             notifySendDatas.add(toClassName(desc));
             if (!reminderMethod.isEmpty()) notifyReminderMethods.add(reminderMethod);
-        }
-        if (isDeviceBatteryInfo(type)) {
-            batteryInfos.add(toClassName(desc));
         }
         for (Method m : type.getDirectMethods()) {
             int flags = m.getAccessFlags();
@@ -558,7 +506,11 @@ final class HealthSymbolResolver {
                 if (insn instanceof ReferenceInstruction ref && ref.getReference() instanceof StringReference str) {
                     String s = str.getString();
                     if ("BtProxySleepStatusManager".equals(s)) hasTag = true;
-                    else if ("dealDeviceSleepAction action: ".equals(s)) hasActionLog = true;
+                    else if ("dealDeviceSleepAction action: ".equals(s)
+                            && AccessFlags.PUBLIC.isSet(m.getAccessFlags())
+                            && !AccessFlags.STATIC.isSet(m.getAccessFlags())
+                            && m.getReturnType().equals("V")
+                            && m.getParameterTypes().equals(List.of(D_STRING, "I"))) hasActionLog = true;
                 }
             }
             if (hasTag && hasActionLog) return true;

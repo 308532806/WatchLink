@@ -20,7 +20,7 @@ import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Health 17.0.10.330, PhoneService defining loader. All preparation/transmission is worker-only. */
+/** Health 17.0.10.330 / 17.0.11.300, PhoneService defining loader. All preparation/transmission is worker-only. */
 @RequiresApi(34)
 final class HealthWechatPresentation {
     // A transport identity, not an installed package or a new Android component.
@@ -41,30 +41,36 @@ final class HealthWechatPresentation {
         this.app = app; this.settings = settings;
     }
 
-    void install(AlarmObserverInstaller installer) {
+    void install(AlarmObserverInstaller installer, HealthWechatSymbols names, HealthSymbolResolver.Symbols sdk) {
         try {
-            Class<?> info = installer.target("mum");
-            Class<?> util = installer.target("oby");
-            Class<?> icons = installer.target("occ");
+            if (!names.matchesIcons(sdk)) throw new NoSuchMethodException("Health icon contract");
+            var metadata = names.info();
+            var manager = names.icons();
+            var codec = names.codec();
+            Class<?> info = installer.target(metadata.owner());
+            Class<?> util = installer.target(metadata.util());
+            Class<?> icons = installer.target(manager.owner());
             infoConstructor = info.getConstructor();
             setPackage = installer.method(info, "e", void.class, false, String.class);
-            setVersion = installer.method(info, "a", void.class, false, String.class);
-            setName = installer.method(info, "d", void.class, false, String.class);
-            setKind = installer.method(info, "b", void.class, false, int.class);
-            managerGetter = installer.staticMethod(icons, "a", icons);
-            modernSupport = installer.method(icons, "b", boolean.class, false);
+            setVersion = installer.method(info, metadata.setVersion(), void.class, false, String.class);
+            setName = installer.method(info, metadata.setName(), void.class, false, String.class);
+            setKind = installer.method(info, metadata.setKind(), void.class, false, int.class);
+            managerGetter = installer.staticMethod(icons, manager.getter(), icons);
+            modernSupport = installer.method(icons, manager.modern(), boolean.class, false);
             legacySupport = installer.method(icons, "o", boolean.class, true);
-            enqueueApps = installer.method(icons, "c", void.class, true, List.class);
+            enqueueApps = installer.method(icons, manager.enqueue(), void.class, true, List.class);
             sendLegacy = installer.method(icons, "d", void.class, true,
                     String.class, String.class, String.class, byte[].class);
             legacySupport.setAccessible(true);
             enqueueApps.setAccessible(true);
             sendLegacy.setAccessible(true);
-            encodeIcon = installer.staticMethod(installer.target("nei"), "b", byte[].class,
+            encodeIcon = installer.staticMethod(installer.target(codec.encoder()), codec.encode(), byte[].class,
                     String.class, Drawable.class);
-            deepLinkSupport = installer.staticMethod(installer.target("ocr"), "b", boolean.class);
-            Method infoLookup = installer.staticMethod(util, "a", info, String.class);
+            deepLinkSupport = installer.staticMethod(installer.target(codec.linkPolicy()), codec.linkSupported(), boolean.class);
+            Method infoLookup = installer.staticMethod(util, metadata.lookup(), info, String.class);
             Method iconLookup = installer.staticMethod(util, "c", Drawable.class, String.class);
+            Method queue = installer.method(icons, "q", void.class, true);
+            Method reply = installer.method(icons, manager.reply(), void.class, false, JSONObject.class);
             installer.intercept("health.wechat.icon.info", infoLookup, chain -> {
                 Object cached = appInfo;
                 return active && settings.isWechatSilentTakeoverEnabled() && cached != null && PACKAGE.equals(chain.getArg(0))
@@ -76,8 +82,8 @@ final class HealthWechatPresentation {
                         ? cached : chain.proceed();
             });
             // Native callers may have inlined these small lookups before module installation.
-            installer.deoptimize(installer.method(icons, "q", void.class, true));
-            installer.deoptimize(installer.method(icons, "d", void.class, false, JSONObject.class));
+            installer.deoptimize(queue);
+            installer.deoptimize(reply);
             active = true;
         } catch (Throwable err) {
             ProbeLog.failure("WECHAT_PRESENTATION_UNAVAILABLE", err);
@@ -115,7 +121,7 @@ final class HealthWechatPresentation {
                 setPackage.invoke(metadata, PACKAGE);
                 setVersion.invoke(metadata, nextVersion);
                 setName.invoke(metadata, "微信");
-                setKind.invoke(metadata, 1); // oby.a(String)'s installed-application metadata kind.
+                setKind.invoke(metadata, 1); // Native installed-application metadata kind.
                 icon = new BitmapDrawable(app.getResources(), bitmap);
                 appInfo = metadata;
                 version = nextVersion;

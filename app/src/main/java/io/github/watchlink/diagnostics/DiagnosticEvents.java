@@ -122,6 +122,8 @@ final class DiagnosticEvents {
             + "overlap=true overlap=false readback=true readback=false "
             + "local_clock_control=true local_clock_control=false "
             + "local_calendar_control=true local_calendar_control=false "
+            + "operation=SCHEDULE_SYMBOLS operation=SENSOR_SYMBOLS operation=HEALTH_WATCH_STATUS_DEGRADED "
+            + "direct_query=true direct_query=false charge_hook=true charge_hook=false native_full=true native_full=false "
             + "remote_prefs=true remote_prefs=false sdk_observer=true sdk_observer=false "
             + "type=SecurityException type=IllegalStateException type=BackgroundServiceStartNotAllowedException "
             + "type=NoSuchMethodException type=ClassNotFoundException type=UnsupportedOperationException "

@@ -139,7 +139,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         liveBridge = live;
         live.receiveEarly();
 
-        // Resolve optional obfuscated SDK symbols dynamically (cache -> fast path -> one-time DEX scan).
+        // Resolve optional obfuscated SDK symbols dynamically (cache -> one-time DEX scan -> reflection fallback).
         HealthSymbolResolver.Symbols symbols = HealthSymbolResolver.resolve(
                 installer, new ApkSymbolCache(app, "health"), sources);
         sender = new HealthExternalSender(app, installer, symbols);
@@ -180,7 +180,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         disconnectNotify.install(installer, symbols);
         disconnectNotifyBridge = disconnectNotify;
         wechatTakeover = new HealthWechatTakeover(app, settings, worker, disconnectNotify, sleepDnd);
-        wechatTakeover.install(installer);
+        wechatTakeover.install(installer, symbols);
         notificationRemovalBridge = new HealthNotificationRemovalBridge(app, settings, worker, readiness, disconnectNotify);
         notificationRemovalBridge.install(installer, symbols);
 
@@ -189,7 +189,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
                 disconnectNotify::dispatchSyntheticWatchNotification,
                 () -> disconnectNotify.isWatchConnected()
                         || (readiness != null && readiness.readWatchDeviceInfo().connected()));
-        batteryAlert.install(installer);
+        batteryAlert.install(installer, symbols);
         batteryAlertBridge = batteryAlert;
 
         watchImageResolver = installer.watchImages(app);

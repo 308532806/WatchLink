@@ -64,7 +64,7 @@ final class HealthSleepDndBridge {
     private static final String KEY_SAVED_SCREEN_TIMEOUT = "pending_restore_screen_timeout";
     private static final long SCREEN_TIMEOUT_RETRY_MS = 60_000L;
     private static final long SCREEN_TIMEOUT_RESTORE_FALLBACK_MS = 15_000L;
-    private static final String SLEEP_CALLBACK_CLASS =
+    static final String SLEEP_CALLBACK_CLASS =
             "com.huawei.hwdevice.phoneprocess.mgr.btproxy.callback.BtProxySleepCallback";
 
     record StatusSnapshot(
@@ -157,8 +157,7 @@ final class HealthSleepDndBridge {
         try {
             Class<?> sleepMgr = installer.target(className);
             Class<?> cb = installer.target(SLEEP_CALLBACK_CLASS);
-            if (!hasFieldOfType(sleepMgr, cb)) return false;
-            Method dealAction = uniqueSleepActionMethod(sleepMgr);
+            Method dealAction = sleepAction(sleepMgr, cb);
             if (dealAction == null) return false;
             if (early != null && early.matches(dealAction, null)) { startup = early; return true; }
             installer.observeAround("health.sleep.action", dealAction, chain -> {
@@ -689,16 +688,19 @@ final class HealthSleepDndBridge {
 
     private static boolean hasFieldOfType(Class<?> owner, Class<?> fieldType) {
         for (java.lang.reflect.Field f : owner.getDeclaredFields()) {
-            if (f.getType() == fieldType) return true;
+            if (f.getType() == fieldType && !Modifier.isStatic(f.getModifiers())) return true;
         }
         return false;
     }
 
-    private static Method uniqueSleepActionMethod(Class<?> cls) {
+    // Both supported builds also declare a private (String,int) helper.
+    static Method sleepAction(Class<?> cls, Class<?> callback) {
+        if (!hasFieldOfType(cls, callback)) return null;
         Method found = null;
         for (Method m : cls.getDeclaredMethods()) {
             int mod = m.getModifiers();
-            if (!Modifier.isPublic(mod) || Modifier.isStatic(mod) || m.isSynthetic()) continue;
+            if (!Modifier.isPublic(mod) || Modifier.isStatic(mod) || Modifier.isAbstract(mod)
+                    || m.isSynthetic()) continue;
             if (m.getReturnType() != void.class || m.getParameterCount() != 2) continue;
             Class<?>[] p = m.getParameterTypes();
             if (p[0] == String.class && p[1] == int.class) {

@@ -6,6 +6,25 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class HostStartupCaptureTest {
+    static class SleepCallback {}
+    static class SleepManager {
+        SleepCallback callback;
+        private void helper(String device, int action) {}
+        public void event(String device, int action) {}
+    }
+    static class AmbiguousSleep {
+        SleepCallback callback;
+        public void first(String device, int action) {}
+        public void second(String device, int action) {}
+    }
+
+    @Test public void earlyAndLateSleepUseTheSameUniquePublicAction() throws Exception {
+        assertEquals(SleepManager.class.getDeclaredMethod("event", String.class, int.class),
+                HealthSleepDndBridge.sleepAction(SleepManager.class, SleepCallback.class));
+        assertNull(HealthSleepDndBridge.sleepAction(SleepManager.class, Runnable.class));
+        assertNull(HealthSleepDndBridge.sleepAction(AmbiguousSleep.class, SleepCallback.class));
+    }
+
     static class RenamedTimer { public void renamed(Context context, Intent intent) {} }
     static class AmbiguousTimer {
         public void first(Context context, Intent intent) {}

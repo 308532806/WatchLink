@@ -19,6 +19,7 @@ import io.github.watchlink.notify.NotificationWireIdentity;
 import io.github.watchlink.notify.NotificationRemovalLedger.Identity;
 import io.github.watchlink.validation.DailyAlarmWire;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -77,31 +78,41 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         this.readiness = readiness; this.transport = transport;
     }
 
+    // The names changed between 17.0.10.330 and 17.0.11.300. Each operation still has a
+    // unique descriptor on the DEX-resolved NotifySendData or the integrated receiver.
+    static Method requireUnique(Class<?> owner, int access, Class<?> result, Class<?>... args)
+            throws NoSuchMethodException {
+        Method method = HostStartupCapture.unique(owner, result, Modifier.isStatic(access), args);
+        if (method == null || (method.getModifiers() & access) != access || Modifier.isAbstract(method.getModifiers()))
+            throw new NoSuchMethodException("Health notification method missing or ambiguous");
+        return method;
+    }
+
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
-        // Evidence: Health 17.0.10.330 (1700010330), APK fingerprint in local RE notes.
         // Resolve and validate the deletion contract independently of WeChat takeover.
-        if (symbols == null || readiness == null || symbols.notifySendDataClass() == null) {
+        if (symbols == null || readiness == null || symbols.notifySendDataClass() == null
+                || symbols.notifySendDataClass().isEmpty()) {
             ProbeLog.info("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE source=PHONE reason=CONTRACT");
             return;
         }
         try {
             Class<?> owner = installer.target(symbols.notifySendDataClass());
             Class<?> command = installer.target("com.huawei.datatype.DeviceCommand");
-            factory = installer.staticMethod(owner, "b", owner, Context.class);
+            factory = requireUnique(owner, Modifier.PUBLIC | Modifier.STATIC, owner, Context.class);
             dataContent = installer.method(command, "getDataContent", byte[].class, false);
-            deleteCommand = installer.method(owner, "e", command, false, int.class);
-            deleteIdentity = installer.method(owner, "b", command, false, Bundle.class, command);
-            send = installer.method(owner, "b", boolean.class, false, command, int.class);
-            Method post = installer.method(owner, "c", command, false, Bundle.class, int.class, command);
+            deleteCommand = requireUnique(owner, Modifier.PUBLIC, command, int.class);
+            deleteIdentity = requireUnique(owner, Modifier.PUBLIC, command, Bundle.class, command);
+            send = requireUnique(owner, Modifier.PUBLIC, boolean.class, command, int.class);
+            Method post = requireUnique(owner, Modifier.PUBLIC, command, Bundle.class, int.class, command);
             Class<?> integrated = installer.target("com.huawei.hwdevice.phoneprocess.receiver.IntegratedServicesReceiver");
-            Method nativeMessage = installer.method(integrated, "a", void.class, true,
+            Method nativeMessage = requireUnique(integrated, Modifier.PRIVATE, void.class,
                     Bundle.class, boolean.class, boolean.class);
-            Method nativeDelete = installer.method(integrated, "c", void.class, true,
+            Method nativeDelete = requireUnique(integrated, Modifier.PRIVATE, void.class,
                     java.util.List.class, Intent.class);
-            // Health 17.0.10.330 classes2.dex: b(command,int) selects DeviceInfo,
-            // then d(int,command,DeviceInfo) submits via HwDeviceMgrInterface.
+            // classes2.dex: the public sender selects DeviceInfo, then the private
+            // overload submits the command via HwDeviceMgrInterface.
             Class<?> deviceInfo = installer.target("com.huawei.health.devicemgr.business.entity.DeviceInfo");
-            Method nativeSend = installer.method(owner, "d", boolean.class, true, int.class, command, deviceInfo);
+            Method nativeSend = requireUnique(owner, Modifier.PRIVATE, boolean.class, int.class, command, deviceInfo);
             Method identifyDevice = installer.method(deviceInfo, "getDeviceIdentify", String.class, false);
             installer.intercept("health.notify.removal.post", post, chain -> {
                 Object result = chain.proceed();
@@ -147,7 +158,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                     Object result = chain.proceed();
                     if (Boolean.TRUE.equals(result) && tracked != null && tracked.delete()
                             && tracked.identity() != null && Objects.equals(tracked.target(), freshTarget())) {
-                        // ocp returns true immediately after void sendDeviceData; this is not an ACK.
+                        // NotifySendData returns true immediately after void sendDeviceData, before any ACK.
                         if (requested == null) execute(() -> ProbeLog.info("HEALTH_NOTIFY_REMOVAL_NATIVE_SUBMITTED source=PHONE"));
                     }
                     return result;

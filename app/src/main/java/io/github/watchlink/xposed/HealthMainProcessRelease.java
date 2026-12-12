@@ -181,9 +181,10 @@ final class HealthMainProcessRelease implements AutoCloseable {
                 Process.killProcess(Process.myPid());
                 return;
             }
-            boolean backgroundLongEnough = (Boolean) host.method(BASE, "a", boolean.class, long.class)
+            var symbols = HealthPurificationSymbols.main(host.type(BASE));
+            boolean backgroundLongEnough = (Boolean) host.method(BASE, symbols.idle(), boolean.class, long.class)
                     .invoke(null, HealthPurificationPolicy.IDLE_MILLIS);
-            Object raw = host.method(BASE, "b", Activity[].class).invoke(null);
+            Object raw = host.method(BASE, symbols.activities(), Activity[].class).invoke(null);
             if (!(raw instanceof Activity[] activities)) return;
             boolean recording = false;
             for (Activity activity : activities) {
@@ -195,7 +196,7 @@ final class HealthMainProcessRelease implements AutoCloseable {
             ActivityManager.RunningAppProcessInfo state = new ActivityManager.RunningAppProcessInfo();
             ActivityManager.getMyMemoryState(state);
             if (state.importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) return;
-            boolean hasActivityOrRecentlyClosed = (Boolean) host.method(BASE, "d", boolean.class, long.class)
+            boolean hasActivityOrRecentlyClosed = (Boolean) host.method(BASE, symbols.recentlyUsed(), boolean.class, long.class)
                     .invoke(null, 60_000L);
             // Level 60 follows the native ten-minute activity cleanup. Level 80 is permitted only
             // after its native no-activity/recent-use guard passes and AMS already considers us cached.

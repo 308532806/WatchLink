@@ -25,7 +25,6 @@ import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.alarm.probe.TargetProfile;
 import io.github.watchlink.notify.BatteryAlertPolicy;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -70,11 +69,6 @@ final class HealthBatteryAlertBridge {
     private static final String SYS_SMART_CHARGE_STATUS = "smart_charge_protection_status";
     private static final String SYS_BYPASS_CHARGE_STATE = "bypass_charge_state";
 
-    private static final String STATUS_PUSH_MGR_CLASS =
-            "com.huawei.hwdevice.phoneprocess.mgr.hwdevicestatusmgr.HwDeviceStatusPushManager";
-    private static final String STATUS_BEAN_CLASS =
-            "com.huawei.hwdevice.phoneprocess.mgr.hwdevicestatusmgr.HwDeviceStatusPushManager$b";
-
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
@@ -101,12 +95,12 @@ final class HealthBatteryAlertBridge {
         this.watchConnectedSupplier = watchConnectedSupplier;
     }
 
-    void install(AlarmObserverInstaller installer) {
+    void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
         installed = true;
-        installNativeWatchFullDedupHook(installer);
+        boolean dedup = installNativeWatchFullDedupHook(installer, symbols);
         registerBatteryReceiver();
         registerChargeSettingsObserver();
-        ProbeLog.info("HEALTH_BATTERY_ALERT_READY source=HEALTH");
+        ProbeLog.info("HEALTH_BATTERY_ALERT_READY source=HEALTH native_full=" + dedup);
     }
 
     void close() {
@@ -201,32 +195,23 @@ final class HealthBatteryAlertBridge {
         } catch (RuntimeException ignored) {}
     }
 
-    private void installNativeWatchFullDedupHook(AlarmObserverInstaller installer) {
-        if (installer == null) return;
+    private boolean installNativeWatchFullDedupHook(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
+        if (symbols == null || symbols.status().fullMethod().isEmpty()) return false;
         try {
-            Class<?> mgrCls = installer.target(STATUS_PUSH_MGR_CLASS);
-            Class<?> devInfoCls = installer.target("com.huawei.health.devicemgr.business.entity.DeviceInfo");
-            Class<?> beanCls = installer.target(STATUS_BEAN_CLASS);
-            // Native showFullBatteryNotify is private boolean e(DeviceInfo, HwDeviceStatusPushManager$b)
-            // in 17.0.10.330; only hook if exact signature matches to remain safe across versions.
-            Method fullNotify = null;
-            try {
-                Method m = mgrCls.getDeclaredMethod("e", devInfoCls, beanCls);
-                if (!Modifier.isStatic(m.getModifiers()) && m.getReturnType() == boolean.class) {
-                    fullNotify = m;
+            var status = symbols.status();
+            Method fullNotify = installer.method(installer.target(HealthBatterySymbols.MANAGER),
+                    status.fullMethod(), boolean.class, true,
+                    installer.target("com.huawei.health.devicemgr.business.entity.DeviceInfo"),
+                    installer.target(status.beanClass()));
+            installer.observe("health.battery.native_full", fullNotify, (chain, result) -> {
+                if (installed && Boolean.TRUE.equals(result)) {
+                    policy.markNativeWatchFullNotified(SystemClock.elapsedRealtime());
                 }
-            } catch (NoSuchMethodException ignored) {}
-            if (fullNotify != null) {
-                installer.observeAround("health.battery.native_full", fullNotify,
-                        chain -> null,
-                        (chain, token, result) -> {
-                            if (installed && Boolean.TRUE.equals(result)) {
-                                policy.markNativeWatchFullNotified(SystemClock.elapsedRealtime());
-                            }
-                        });
-            }
-        } catch (Throwable ignored) {
-            // Optional deduplication hook; watch-full still functions cleanly without it.
+            });
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", unavailable);
+            return false;
         }
     }
 

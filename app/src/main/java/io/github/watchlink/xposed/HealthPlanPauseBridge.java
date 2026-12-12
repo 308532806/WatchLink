@@ -7,7 +7,7 @@ import android.os.SystemClock;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
-/** Aggressive background mode only. Health 17.0.10.330 classes32.dex, defining host loader.
+/** Aggressive background mode only. Health 17.0.10.330 and 17.0.11.300 classes32.dex, defining host loader.
  * Cancels the started-service record before killing its process; no component disable or polling.
  * Ordinary idle/plan-transfer behavior remains in HealthPlanIdleRelease.
  */
@@ -22,21 +22,25 @@ final class HealthPlanPauseBridge implements AutoCloseable {
 
     void install() {
         // This is the exact native startService caller, not a global Context startService hook.
-        host.attempt("PLAN_START_GATE", () -> host.intercept("htt", "o", void.class,
-                "plan.pause.source", chain -> {
-                    if (!paused()) return chain.proceed();
-                    host.hit("plan_start_paused");
-                    return null;
-                }));
+        host.attempt("PLAN_START_GATE", () -> {
+            String source = HealthPurificationSymbols.plan(host).source();
+            host.method(source, "startSendIntelligentPlan", void.class);
+            host.intercept(source, "o", void.class, "plan.pause.source", chain -> {
+                if (!paused()) return chain.proceed();
+                host.hit("plan_start_paused");
+                return null;
+            });
+        });
         if (!host.isMain) return;
         ready = host.attempt("PLAN_PAUSE_SERVICE", () -> {
             // Resolve the whole lifecycle contract before installing any service gates.
             String name = HealthPlanIdleRelease.SERVICE;
+            var symbols = HealthPurificationSymbols.plan(host);
             var create = host.method(name, "onCreate", void.class);
             var start = host.method(name, "onStartCommand", int.class, Intent.class, int.class, int.class);
             var destroy = host.method(name, "onDestroy", void.class);
-            var queue = host.method(name, "f", void.class);
-            var work = host.method(name, "e", void.class);
+            var queue = host.method(name, symbols.queue(), void.class);
+            var work = host.method(name, symbols.work(), void.class);
             host.add(create, "plan.pause.create", chain -> {
                 service = (Service) chain.getThisObject();
                 try { return chain.proceed(); }

@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import static io.github.watchlink.xposed.HealthPurificationSymbols.*;
 
 /** Executes only in Health; native WorkManager/AlarmManager keep ownership of persistent schedules. */
 final class HealthPurificationScheduling implements AutoCloseable {
@@ -32,11 +33,15 @@ final class HealthPurificationScheduling implements AutoCloseable {
     private final ThreadLocal<java.util.List<java.util.concurrent.Future<?>>> captured = new ThreadLocal<>();
     private ScheduledFuture<?> batchTask;
     private long retrySeconds = 30;
-    private static final String JOURNAL = "work_ack_v1_1700010330_";
+    private static final String JOURNAL = "work_ack_v2_";
+    private String hostFingerprint;
+    private Schedule schedule;
+    private Sensor sensorSymbols;
 
     HealthPurificationScheduling(HealthPurificationBridge host) { this.host = host; }
 
     void install() {
+        host.attempt("SCHEDULE_SYMBOLS", () -> schedule = HealthPurificationSymbols.schedule(host));
         host.attempt("WORK_RESULT", () -> {
             Class<?> future = host.type("androidx.work.impl.utils.futures.SettableFuture");
             Object done = future.getMethod("create").invoke(null);
@@ -45,6 +50,7 @@ final class HealthPurificationScheduling implements AutoCloseable {
             successfulWork = done;
         });
         for (String name : workerClasses()) {
+            if (schedule == null && !HealthPurificationPolicy.LOG_WORKER.equals(name)) continue;
             host.attempt("WORKER_" + name, () -> host.intercept(name, "startRemoteWork",
                     host.type("com.google.common.util.concurrent.ListenableFuture"), "worker." + name, chain -> {
                         if (successfulWork != null && HealthPurificationPolicy.skipWorker(name, host.config, unusedWidgets)) {
@@ -54,6 +60,8 @@ final class HealthPurificationScheduling implements AutoCloseable {
                         return chain.proceed();
                     }));
         }
+        // Leave periodic work and sensors untouched unless the native restore paths are known.
+        if (schedule == null) return;
         host.attempt("CLOUD_INTERVAL", () -> {
             var builder = host.type("androidx.work.PeriodicWorkRequest$Builder");
             host.add(builder.getDeclaredConstructor(Class.class, long.class, TimeUnit.class), "cloud.interval", chain -> {
@@ -90,46 +98,55 @@ final class HealthPurificationScheduling implements AutoCloseable {
             }, long.class);
             tokenHookReady = true;
         });
-        host.attempt("STEP_WORK_INIT", () -> host.suppress(HealthPurificationPolicy.STEP_MANAGER, "a",
-                "step.work.init", () -> host.config.throttlePeriodic()));
-        installWidgetInit("com.huawei.health.ui.notification.utils.MenstrualWidgetWorkManager", "e", "com.huawei.health.ui.widget.MenstrualCycleWidgetProvider");
-        installWidgetInit("com.huawei.health.ui.notification.utils.DietRecordWidgetWorkManager", "b", "com.huawei.health.ui.widget.DietRecordWidgetProvider");
-        installWidgetInit("com.huawei.health.util.DrinkWaterWidgetWorkManager", "c", "com.huawei.health.ui.widget.DrinkWaterWidgetProvider");
-        host.attempt("WIDGET_XIAOMI", () -> host.suppress("com.huawei.health.ui.notification.utils.XiaomiWidgetWorkManager",
-                "a", "widget.xiaomi.init", () -> host.isDaemon && host.config.throttlePeriodic()
-                        && unusedWidgets.contains("com.huawei.health.ui.widget.XiaomiWidgetProvider"), boolean.class));
-        // These alarms restart the PHONE step sensor, despite their UPLOAD_STATICS name.
-        for (String name : List.of("a", "e")) host.attempt("STEP_ALARM", () ->
-                host.suppress("com.huawei.health.manager.util.UploadStaticAlarmUtil", name,
-                        "step.alarm." + name, () -> host.config.throttlePeriodic(), Context.class, long.class));
+        installSchedules();
         if (host.isDaemon) {
-            installSensorStart("health.compact.a.StandStepCounter", "b");
-            // ExtendStepCounter itself is abstract; hook only the APK's concrete implementations.
-            for (String implementation : List.of(
-                    "com.huawei.health.connectivity.extendstepcounter.MidwareStepCounter",
-                    "com.huawei.health.connectivity.extendstepcounter.MotionStepCounter",
-                    "health.compact.a.ExtendStepCounterAdapter", "health.compact.a.MockStepCounter"))
-                installSensorStart(implementation, "startStepCounter");
             host.attempt("SPORT_REMINDER", () -> host.suppress("com.huawei.health.threeCircle.remind.receiver.SportRemindReceiver",
                     "onReceive", "sport.reminder", () -> host.config.throttlePeriodic(), Context.class, Intent.class));
-            host.attempt("STEP_SENSOR", () -> {
-                host.intercept(STEP_COUNTER, "at", void.class, "step.sensor.start", chain -> {
-                    if (!host.config.throttlePeriodic()) {
-                        Object result = chain.proceed();
-                        host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", false).apply(); });
-                        return result;
-                    }
-                    host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", true).apply(); });
-                    host.hit("phone_step_sensor");
-                    return null;
-                });
-                host.intercept(STEP_COUNTER, "p", void.class, "step.user.stop", chain -> {
-                    // Honor a user disabling counting in Health while purification is enabled.
-                    host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", false).apply(); });
-                    return chain.proceed();
-                });
-            });
+            if (host.attempt("SENSOR_SYMBOLS", () -> sensorSymbols = HealthPurificationSymbols.sensor(host.type(STEP_COUNTER))))
+                installSensors();
         }
+    }
+
+    private void installSchedules() {
+        host.attempt("STEP_WORK_INIT", () -> host.suppress(HealthPurificationPolicy.STEP_MANAGER, schedule.step(),
+                "step.work.init", () -> host.config.throttlePeriodic()));
+        installWidgetInit(MENSTRUAL, schedule.menstrual(), "com.huawei.health.ui.widget.MenstrualCycleWidgetProvider");
+        installWidgetInit(DIET, "b", "com.huawei.health.ui.widget.DietRecordWidgetProvider");
+        installWidgetInit(DRINK, schedule.drink(), "com.huawei.health.ui.widget.DrinkWaterWidgetProvider");
+        host.attempt("WIDGET_XIAOMI", () -> host.suppress(XIAOMI,
+                schedule.xiaomi(), "widget.xiaomi.init", () -> host.isDaemon && host.config.throttlePeriodic()
+                        && unusedWidgets.contains("com.huawei.health.ui.widget.XiaomiWidgetProvider"), boolean.class));
+        // These alarms restart the PHONE step sensor, despite their UPLOAD_STATICS name.
+        for (String name : List.of(schedule.preAlarm(), "e")) host.attempt("STEP_ALARM", () ->
+                host.suppress(ALARM, name,
+                        "step.alarm." + name, () -> host.config.throttlePeriodic(), Context.class, long.class));
+    }
+
+    private void installSensors() {
+        installSensorStart("health.compact.a.StandStepCounter", "b");
+        // ExtendStepCounter itself is abstract; hook only the APK's concrete implementations.
+        for (String implementation : List.of(
+                "com.huawei.health.connectivity.extendstepcounter.MidwareStepCounter",
+                "com.huawei.health.connectivity.extendstepcounter.MotionStepCounter",
+                "health.compact.a.ExtendStepCounterAdapter", "health.compact.a.MockStepCounter"))
+            installSensorStart(implementation, "startStepCounter");
+        host.attempt("STEP_SENSOR", () -> {
+            host.intercept(STEP_COUNTER, sensorSymbols.start(), void.class, "step.sensor.start", chain -> {
+                if (!host.config.throttlePeriodic()) {
+                    Object result = chain.proceed();
+                    host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", false).apply(); });
+                    return result;
+                }
+                host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", true).apply(); });
+                host.hit("phone_step_sensor");
+                return null;
+            });
+            host.intercept(STEP_COUNTER, sensorSymbols.userStop(), void.class, "step.user.stop", chain -> {
+                // Honor a user disabling counting in Health while purification is enabled.
+                host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", false).apply(); });
+                return chain.proceed();
+            });
+        });
     }
 
     private void installSensorStart(String owner, String method) {
@@ -157,8 +174,13 @@ final class HealthPurificationScheduling implements AutoCloseable {
         if (host.closed || !host.compatible) return;
         refreshWidgets();
         if (!host.isDaemon) return;
+        // Worker only. A previous APK's successful enqueue cannot confirm the current host's work.
+        if (hostFingerprint == null) hostFingerprint = ApkSymbolCache.fingerprint("work",
+                new String[]{host.context.getApplicationInfo().sourceDir});
         if (config.disableTelemetry()) cancelTag(HealthPurificationPolicy.LOG_WORKER);
         else forget("cancel:" + HealthPurificationPolicy.LOG_WORKER);
+        // Do not cancel durable work unless its native restoration methods are available.
+        if (schedule == null) return;
         if (!config.throttlePeriodic()) {
             forget("cancel:" + HealthPurificationPolicy.STEP_WORKER);
             for (String tag : HealthPurificationPolicy.WIDGETS.keySet()) forget("cancel:" + tag);
@@ -188,11 +210,11 @@ final class HealthPurificationScheduling implements AutoCloseable {
             else {
                 queue("cloud", config.throttlePeriodic() ? "limited:" + config.cloudHours() : "native", () -> {
                     if (!config.throttlePeriodic()) {
-                        host.method(HealthPurificationPolicy.STEP_MANAGER, "a", void.class).invoke(null);
+                        host.method(HealthPurificationPolicy.STEP_MANAGER, schedule.step(), void.class).invoke(null);
                         if (!restoreUsedWidgets()) throw new IllegalStateException("Widget restore failed");
                     }
                     // Capture every restoration/UPDATE Future, not merely the void native entry point.
-                    host.method(HealthPurificationPolicy.CLOUD_MANAGER, "d", void.class).invoke(null);
+                    host.method(HealthPurificationPolicy.CLOUD_MANAGER, schedule.cloud(), void.class).invoke(null);
                 });
             }
             if (tokenHookReady) restored &= rearmToken(config);
@@ -256,7 +278,8 @@ final class HealthPurificationScheduling implements AutoCloseable {
 
     private void queue(String key, String value, HealthPurificationBridge.CheckedAction action) {
         actions.put(key, action);
-        operations.want(key, value, host.local.getString(JOURNAL + key, ""));
+        String confirmed = host.local.getString(JOURNAL + key, "");
+        operations.want(key, value, (hostFingerprint + "|" + value).equals(confirmed) ? value : "");
         scheduleBatch(500, TimeUnit.MILLISECONDS);
     }
 
@@ -316,7 +339,8 @@ final class HealthPurificationScheduling implements AutoCloseable {
     private void finish(HealthWorkOperationQueue.Operation operation, boolean success) {
         if (host.closed) return;
         if (operations.finish(operation, success)) {
-            boolean saved = host.local.edit().putString(JOURNAL + operation.key(), operation.value()).commit();
+            boolean saved = host.local.edit().putString(JOURNAL + operation.key(),
+                    hostFingerprint + "|" + operation.value()).commit();
             if (!saved) {
                 operations.want(operation.key(), operation.value(), "");
                 success = false;
@@ -363,11 +387,11 @@ final class HealthPurificationScheduling implements AutoCloseable {
     }
 
     private boolean restoreUsedWidgets() {
-        boolean restored = restoreWidget("com.huawei.health.ui.notification.utils.MenstrualWidgetWorkManager", "e", "com.huawei.health.ui.widget.MenstrualCycleWidgetProvider");
-        restored &= restoreWidget("com.huawei.health.ui.notification.utils.DietRecordWidgetWorkManager", "b", "com.huawei.health.ui.widget.DietRecordWidgetProvider");
-        restored &= restoreWidget("com.huawei.health.util.DrinkWaterWidgetWorkManager", "c", "com.huawei.health.ui.widget.DrinkWaterWidgetProvider");
+        boolean restored = restoreWidget(MENSTRUAL, schedule.menstrual(), "com.huawei.health.ui.widget.MenstrualCycleWidgetProvider");
+        restored &= restoreWidget(DIET, "b", "com.huawei.health.ui.widget.DietRecordWidgetProvider");
+        restored &= restoreWidget(DRINK, schedule.drink(), "com.huawei.health.ui.widget.DrinkWaterWidgetProvider");
         if (!unusedWidgets.contains("com.huawei.health.ui.widget.XiaomiWidgetProvider")) restored &= host.attempt("WIDGET_RESTORE", () ->
-                host.method("com.huawei.health.ui.notification.utils.XiaomiWidgetWorkManager", "a", void.class, boolean.class).invoke(null, true));
+                host.method(XIAOMI, schedule.xiaomi(), void.class, boolean.class).invoke(null, true));
         return restored;
     }
 
@@ -376,25 +400,26 @@ final class HealthPurificationScheduling implements AutoCloseable {
     }
 
     private void updateSensor(boolean pause) {
+        if (sensorSymbols == null) return;
         host.attempt("STEP_SENSOR_CHANGE", () -> {
             Class<?> cls = host.type(STEP_COUNTER);
             Object sensor = HealthPurificationBridge.field(cls, "a").get(null);
             if (sensor == null) return;
-            Object raw = HealthPurificationBridge.field(cls, "bq").get(sensor);
+            Object raw = HealthPurificationBridge.field(cls, sensorSymbols.handler()).get(sensor);
             if (!(raw instanceof Handler handler)) return;
             sensorHandlers.add(handler);
             handler.postAtTime(() -> {
                 if (host.closed || host.config.throttlePeriodic() != pause) return;
                 host.attempt("STEP_SENSOR_CHANGE", () -> {
-                    boolean running = HealthPurificationBridge.field(cls, "ak").getBoolean(sensor);
+                    boolean running = HealthPurificationBridge.field(cls, sensorSymbols.running()).getBoolean(sensor);
                     if (pause && running) {
-                        // au() stops sensors without changing the user's phone-counting preference.
-                        host.method(STEP_COUNTER, "au", void.class).invoke(sensor);
+                        // The internal stop leaves the user's phone-counting preference intact.
+                        host.method(STEP_COUNTER, sensorSymbols.stop(), void.class).invoke(sensor);
                         host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", true).apply(); });
                     } else if (!pause && host.local.getBoolean("sensor_paused", false)) {
                         // A native mode switch can set its flag even when the concrete sensor start was skipped.
-                        if (running) host.method(STEP_COUNTER, "au", void.class).invoke(sensor);
-                        host.method(STEP_COUNTER, "at", void.class).invoke(sensor);
+                        if (running) host.method(STEP_COUNTER, sensorSymbols.stop(), void.class).invoke(sensor);
+                        host.method(STEP_COUNTER, sensorSymbols.start(), void.class).invoke(sensor);
                         host.execute(() -> { if (host.local != null) host.local.edit().putBoolean("sensor_paused", false).apply(); });
                     }
                 });
