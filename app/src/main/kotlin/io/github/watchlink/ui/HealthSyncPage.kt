@@ -70,7 +70,7 @@ private fun HealthSyncContent(
     fun checked(key: String): Boolean =
         overrides[key] ?: settings?.toggle(key) ?: (key == HealthSyncConfig.CLOUD)
 
-    val masterEnabled = checked(HealthSyncConfig.ENABLED)
+    val masterEnabled = overrides[HealthSyncConfig.ENABLED] ?: state.effectiveHealthSyncEnabled
     val deviceEnabled = checked(HealthSyncConfig.DEVICE)
     val nativePanelEnabled = checked(HealthSyncConfig.NATIVE_PANEL)
     val myDevicesCardEnabled = scope?.remoteMyDevicesCardEnabled() == true
@@ -162,6 +162,11 @@ private fun HealthSyncContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        BasicComponent(
+            title = "待测试功能（不稳定）",
+            summary = "关闭同步后，OPPO 健康仍会保留已导入的数据。" +
+                if (cloudEnabled) "当前允许上传 OPPO 云，可在下方关闭。" else "新导入的数据仅保存在本机。",
+        )
         // 1. Master switch, conditional scope authorization, and primary manual sync action
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(

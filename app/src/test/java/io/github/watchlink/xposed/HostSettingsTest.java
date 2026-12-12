@@ -83,37 +83,38 @@ public class HostSettingsTest {
         assertTrue(new HostSettings(null, local).isNotifyRemovalSyncEnabled());
     }
 
-    @Test public void wechatTakeoverRemainsDisabledDespiteSavedOptIn() {
+    @Test public void wechatTakeoverNeedsFreshOptInAndUpdatesBothHosts() {
         MemoryPrefs remote = new MemoryPrefs();
         MemoryPrefs local = new MemoryPrefs();
         HostSettings phone = new HostSettings(remote, local);
         HostSettings daemon = new HostSettings(remote, new MemoryPrefs());
-        AtomicInteger changes = new AtomicInteger();
-        phone.onWechatSilentTakeoverChanged(enabled -> {
-            assertFalse(enabled);
-            changes.incrementAndGet();
-        });
+        var changes = new java.util.ArrayList<Boolean>();
+        phone.onWechatSilentTakeoverChanged(changes::add);
         assertFalse(phone.isWechatSilentTakeoverEnabled());
         assertFalse(daemon.isWechatSilentTakeoverEnabled());
+        remote.edit().putBoolean("wechat_silent_takeover_enabled", true).commit();
         remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED, true).commit();
         assertFalse(phone.isWechatSilentTakeoverEnabled());
-        assertEquals(0, changes.get());
-        remote.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, true).commit();
-        assertFalse(phone.isWechatSilentTakeoverEnabled());
         assertFalse(daemon.isWechatSilentTakeoverEnabled());
+        assertTrue(changes.isEmpty());
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, true).commit();
+        assertTrue(phone.isWechatSilentTakeoverEnabled());
+        assertTrue(daemon.isWechatSilentTakeoverEnabled());
         HostSettings restarted = new HostSettings(remote, new MemoryPrefs());
-        assertFalse(restarted.isWechatSilentTakeoverEnabled());
+        assertTrue(restarted.isWechatSilentTakeoverEnabled());
         restarted.close();
         remote.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, false).commit();
         assertFalse(phone.isWechatSilentTakeoverEnabled());
         assertFalse(daemon.isWechatSilentTakeoverEnabled());
         assertTrue(phone.isNotifyMuteDndEnabled());
-        assertEquals(2, changes.get());
+        assertEquals(java.util.List.of(true, false), changes);
         phone.close();
         daemon.close();
         assertTrue(remote.listeners.isEmpty());
-        local.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, true).commit();
+        local.edit().putBoolean("wechat_silent_takeover_enabled", true).commit();
         assertFalse(new HostSettings(null, local).isWechatSilentTakeoverEnabled());
+        local.edit().putBoolean(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED, true).commit();
+        assertTrue(new HostSettings(null, local).isWechatSilentTakeoverEnabled());
     }
 
     @Test public void remotePreferencesTakePrecedenceAndNotifyWhenDisabled() {

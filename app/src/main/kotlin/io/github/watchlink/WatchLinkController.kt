@@ -794,7 +794,7 @@ internal object WatchLinkController {
                 wechatSilentTakeoverSaving = false,
                 scope = scopeNow,
                 pendingToggles = ui.pendingToggles - key,
-                message = if (saved) null else "未能保存微信静默接管设置，请检查 LSPosed 连接。",
+                message = if (saved) null else "未能保存微信静默推送设置，请检查 LSPosed 连接。",
             )
         }
     }

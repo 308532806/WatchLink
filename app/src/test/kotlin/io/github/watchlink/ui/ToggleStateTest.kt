@@ -1,5 +1,6 @@
 package io.github.watchlink.ui
 
+import io.github.watchlink.healthsync.HealthSyncConfig
 import io.github.watchlink.setup.HealthPurificationConfig
 import io.github.watchlink.setup.ModuleScope
 import io.github.watchlink.setup.SettingsSnapshot
@@ -21,6 +22,8 @@ class ToggleStateTest {
         WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED to { it.effectiveNotifySilentPushEnabled },
         WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED to { it.effectiveNotifySilentFocusEnabled },
         WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED to { it.effectiveNotifySilentGameEnabled },
+        WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED to { it.effectiveWechatSilentTakeoverEnabled },
+        HealthSyncConfig.ENABLED to { it.effectiveHealthSyncEnabled },
         WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED to { it.effectiveNotifyRemovalSyncEnabled },
         WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED to { it.effectiveNotifyDisconnectStageEnabled },
         WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED to { it.effectiveNotifyBurstThrottleEnabled },
@@ -87,11 +90,21 @@ class ToggleStateTest {
         assertFalse(disabled.copy(scope = view(disabled.scope!!.settings(), false)).effectiveEnabled)
     }
 
-    @Test fun temporarilyUnavailableWechatFeatureStaysDisabled() {
+    @Test fun experimentalFeaturesKeepHealthSyncSettingsAndRequireFreshWechatOptIn() {
         val key = WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED
-        val state = WatchLinkUiState(scope = view(SettingsSnapshot.read(mapOf(key to true))),
-            pendingToggles = mapOf(key to true))
+        val previous = SettingsSnapshot.read(mapOf("wechat_silent_takeover_enabled" to true,
+            HealthSyncConfig.ENABLED to true, HealthSyncConfig.HEART to true))
+        val state = WatchLinkUiState(scope = view(previous))
+        assertTrue(state.effectiveHealthSyncEnabled)
         assertFalse(state.effectiveWechatSilentTakeoverEnabled)
+        assertEquals(1, state.enabledFeatureCount)
+        assertTrue(state.canToggleWechatSilentTakeover)
+        assertFalse(state.copy(scope = view(previous, false)).canToggleWechatSilentTakeover)
+        val saving = state.copy(wechatSilentTakeoverSaving = true, pendingToggles = mapOf(key to true))
+        assertTrue(saving.effectiveWechatSilentTakeoverEnabled)
+        assertFalse(saving.canToggleWechatSilentTakeover)
+        assertEquals(2, saving.enabledFeatureCount)
+        assertEquals(0, WatchLinkUiState().enabledFeatureCount)
     }
 
     @Test fun groupedPurificationSaveUsesTheSamePendingValuesWithoutTouchingOtherSwitches() {

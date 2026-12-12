@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.watchlink.BuildConfig
 import io.github.watchlink.alarm.probe.TargetProfile
+import io.github.watchlink.healthsync.HealthSyncConfig
 import io.github.watchlink.notify.DisconnectNotificationQueue
 import io.github.watchlink.notify.SleepVideoStopPolicy
 import io.github.watchlink.setup.HealthPurificationConfig
@@ -269,11 +270,13 @@ internal data class WatchLinkUiState(
         get() = canWriteHealth
 
     val effectiveWechatSilentTakeoverEnabled: Boolean
-        get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE && toggle(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED)
+        get() = toggle(WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED)
 
     val canToggleWechatSilentTakeover: Boolean
-        get() = WatchLinkPrefs.WECHAT_SILENT_TAKEOVER_AVAILABLE &&
-            scope?.remotePrefsSupported() == true && !wechatSilentTakeoverSaving
+        get() = scope?.remotePrefsSupported() == true && !wechatSilentTakeoverSaving
+
+    val effectiveHealthSyncEnabled: Boolean
+        get() = toggle(HealthSyncConfig.ENABLED)
 
     val effectiveNotifySilentGameEnabled: Boolean
         get() = toggle(WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED)
@@ -421,6 +424,7 @@ internal data class WatchLinkUiState(
             effectiveNotifySilentFocusEnabled,
             effectiveNotifySilentGameEnabled,
             effectiveWechatSilentTakeoverEnabled,
+            effectiveHealthSyncEnabled,
             effectiveNotifyRemovalSyncEnabled,
             effectiveNotifyDisconnectStageEnabled,
             effectiveNotifyBurstThrottleEnabled,
@@ -599,7 +603,6 @@ internal fun WatchLinkScreen(
                                 onNotifySilentPushEnable = onNotifySilentPushEnable,
                                 onNotifySilentFocusEnable = onNotifySilentFocusEnable,
                                 onNotifySilentGameEnable = onNotifySilentGameEnable,
-                                onWechatSilentTakeoverEnable = onWechatSilentTakeoverEnable,
                                 onNotifyRemovalSyncEnable = onNotifyRemovalSyncEnable,
                                 onNotifyDisconnectStageEnable = onNotifyDisconnectStageEnable,
                                 onNotifyBurstThrottleEnable = onNotifyBurstThrottleEnable,
@@ -639,7 +642,7 @@ internal fun WatchLinkScreen(
                                 diagnosticsPage(
                                     state, onStartTest, onCancelTest, onStartLiveTest, onCancelLiveTest,
                                     onRequestHostScope, onRequestAllScopes,
-                                    { onOpenPage(WatchLinkPage.COMPATIBILITY) }, onShare, onResetUiProtection,
+                                    onOpenPage, onWechatSilentTakeoverEnable, onShare, onResetUiProtection,
                                 )
                             }
                             WatchLinkPage.COMPATIBILITY -> compatibilityPage(state, onRawCommandDebugEnable)
@@ -679,19 +682,16 @@ private fun LazyListScope.homePage(
             WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
         ),
-        "健康数据" to (if (state.checks?.ohealthInstalled == true) listOf(
-            WatchLinkPage.HEALTH_SYNC to "华为运动健康数据同步至 OPPO 健康",
-        ) else emptyList()),
         "应用与诊断" to listOf(
             WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
             WatchLinkPage.GUIDE to "快速配置、作用域说明与常见问题",
-            WatchLinkPage.DIAGNOSTICS to "运行状态、功能测试、热重载与日志导出",
+            WatchLinkPage.DIAGNOSTICS to "运行状态、待测试功能、热重载与日志导出",
             WatchLinkPage.ABOUT to (state.appUpdate.release?.takeIf { ReleaseUpdateModel.isNewer(it.versionName(), BuildConfig.VERSION_NAME) }
                 ?.let { "发现新版本 v${it.versionName()}" }
                 ?: "v${BuildConfig.VERSION_NAME} · 检查更新与项目主页"),
         ),
     )
-    groups.filter { it.second.isNotEmpty() }.forEach { (title, entries) ->
+    groups.forEach { (title, entries) ->
         item("home-title-$title") { SectionTitle(title) }
         item("home-group-$title") {
             Card(Modifier.fillMaxWidth()) {
@@ -982,7 +982,6 @@ private fun LazyListScope.notificationsPage(
     onNotifySilentPushEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
     onNotifySilentGameEnable: (Boolean) -> Unit,
-    onWechatSilentTakeoverEnable: (Boolean) -> Unit,
     onNotifyRemovalSyncEnable: (Boolean) -> Unit,
     onNotifyDisconnectStageEnable: (Boolean) -> Unit,
     onNotifyBurstThrottleEnable: (Boolean) -> Unit,
@@ -1893,7 +1892,8 @@ private fun LazyListScope.diagnosticsPage(
     onCancelLiveTest: () -> Unit,
     onRequestHostScope: (TargetProfile) -> Unit,
     onRequestAllScopes: () -> Unit,
-    onOpenCompatibility: () -> Unit,
+    onOpenPage: (WatchLinkPage) -> Unit,
+    onWechatSilentTakeoverEnable: (Boolean) -> Unit,
     onShare: () -> Unit,
     onResetUiProtection: () -> Unit,
 ) {
@@ -1940,6 +1940,32 @@ private fun LazyListScope.diagnosticsPage(
                     }
                 }
             )
+        }
+    }
+
+    item("experimental-title") { SectionTitle("待测试功能（不稳定）") }
+    item("experimental-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "微信静默推送",
+                summary = when {
+                    state.wechatSilentTakeoverSaving -> "正在保存…"
+                    !state.canToggleWechatSilentTakeover -> "请先连接 LSPosed 以保存设置"
+                    else -> "手表登录微信后，若静默消息仍振动，可尝试开启。需在华为运动健康中允许微信通知。静默消息不支持快捷回复。"
+                },
+                checked = state.effectiveWechatSilentTakeoverEnabled,
+                enabled = state.canToggleWechatSilentTakeover,
+                onCheckedChange = onWechatSilentTakeoverEnable,
+            )
+            HorizontalDivider()
+            Menu(
+                title = WatchLinkPage.HEALTH_SYNC.title,
+                summary = when {
+                    state.checks?.ohealthInstalled == false -> "未检测到 OPPO 健康，安装后可配置同步"
+                    state.effectiveHealthSyncEnabled -> "已开启 · 华为运动健康 → OPPO 健康"
+                    else -> "将华为运动健康数据同步至 OPPO 健康"
+                },
+            ) { onOpenPage(WatchLinkPage.HEALTH_SYNC) }
         }
     }
 
@@ -2012,7 +2038,9 @@ private fun LazyListScope.diagnosticsPage(
                 Menu("导出脱敏日志", "生成 ZIP 诊断包，不含日程、闹钟原文与设备号", onShare)
             }
             HorizontalDivider()
-            Menu("通道与兼容详情", "查看手表能力、符号解析、睡眠记录与开发者调试", onOpenCompatibility)
+            Menu("通道与兼容详情", "查看手表能力、符号解析、睡眠记录与开发者调试") {
+                onOpenPage(WatchLinkPage.COMPATIBILITY)
+            }
         }
     }
 }
