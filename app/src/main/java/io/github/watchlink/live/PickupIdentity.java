@@ -9,10 +9,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Correlation evidence captured before the watch's lossy ten-cell formatting. Never log it. */
+/** Correlation evidence captured before display formatting. Never log it. */
 public final class PickupIdentity {
-    private static final Pattern LABEL = Pattern.compile(
-            "(?:取餐码|取餐号|取单码|取件码|取货码)\\s*[:：#]?\\s*([A-Za-z0-9]+(?:[-·][A-Za-z0-9]+)*)(?![A-Za-z0-9])");
+    private static final Pattern LABEL = WatchLiveTextFormatter.LABELED_CODE;
     private static final Set<String> GENERIC = Set.of("微信", "美团", "饿了么", "订单更新", "取餐提醒", "取餐通知", "请取餐", "待取餐");
     private PickupIdentity() {}
     public static boolean valid(String identity) { return identity != null && identity.matches("[0-9a-f]{64}"); }

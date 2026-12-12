@@ -14,8 +14,11 @@ public final class DeviceMenuSummary {
  case "MenuAboutItem"->"关于手表与同步";case "MenuMoreView"->"更多手表设置";default->"";};}
  public static String summary(String tag,Predicate<String> read){
   Predicate<String> p=k->{try{return read!=null&&read.test(k);}catch(RuntimeException e){return false;}};
+  if ("MenuSportHealthView".equals(tag)) {
+   if (!p.test(HealthSyncConfig.ENABLED)) return "未开启";
+   return p.test(HealthSyncConfig.CLOUD) ? "全部数据 · 允许云同步" : "全部数据 · 仅本机";
+  }
   String[] keys=switch(tag){
-   case "MenuSportHealthView"->p.test(HealthSyncConfig.ENABLED)?new String[]{HealthSyncConfig.ACTIVITY,HealthSyncConfig.HEART,HealthSyncConfig.OXYGEN,HealthSyncConfig.STRESS,HealthSyncConfig.SLEEP,HealthSyncConfig.HRV,HealthSyncConfig.WORKOUT,HealthSyncConfig.SCALE,HealthSyncConfig.WRIST,HealthSyncConfig.ECG}:new String[0];
    case "MenuNotificationItem"->new String[]{KEY_NOTIFY_MUTE_DND_ENABLED,KEY_NOTIFY_SILENT_PUSH_ENABLED,KEY_NOTIFY_SILENT_FOCUS_ENABLED,KEY_NOTIFY_SILENT_GAME_ENABLED,KEY_NOTIFY_DISCONNECT_STAGE_ENABLED,KEY_NOTIFY_REMOVAL_SYNC_ENABLED,KEY_NOTIFY_BURST_THROTTLE_ENABLED};
    case "MenuIWatchFluidItem"->new String[]{KEY_LIVE_WINDOW_ENABLED,KEY_GAME_FLASHBACK_ENABLED};
    case "MenuClockView"->new String[]{KEY_ENABLED,KEY_TIMER_ENABLED};

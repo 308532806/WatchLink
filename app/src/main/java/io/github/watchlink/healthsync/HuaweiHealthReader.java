@@ -237,7 +237,7 @@ public final class HuaweiHealthReader {
         }
         io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_ECG_READ count="+records.size()+" unsupported="+skipped);return new ArrayList<>(records.values());
     }
-    private String sequenceText(String raw)throws Exception {
+    private String sequenceText(String raw)throws java.io.IOException {
         return SequenceCodec.huawei(SequenceCodec.external(app.getFilesDir(),raw));
     }
     private List<ScaleRecord> scales(String owner,long user,long from,long until) throws Exception {
@@ -267,30 +267,61 @@ public final class HuaweiHealthReader {
         io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_SCALE_READ count="+result.size());
         return result;
     }
+    @FunctionalInterface interface WorkoutSource {
+        WorkoutRecord read() throws java.io.IOException, org.json.JSONException;
+    }
+    /** Keep database and window-limit failures outside the per-record decoding boundary. */
+    static final class WorkoutWindow {
+        private final Map<String,WorkoutRecord> records = new LinkedHashMap<>();
+        private int invalid, unsupported;
+        void add(WorkoutSource row) {
+            try {
+                WorkoutRecord r = row.read();
+                if (r == null) unsupported++;
+                else records.put(r.sourceType()+":"+r.start(), r);
+            } catch (IllegalArgumentException | DateTimeException | java.io.IOException | org.json.JSONException malformed) {
+                invalid++;
+            }
+        }
+        int invalid() { return invalid; }
+        List<WorkoutRecord> result() {
+            if (records.isEmpty() && invalid > 0) throw new IllegalStateException("WORKOUT_SOURCE_INVALID");
+            return new ArrayList<>(records.values());
+        }
+    }
     private List<WorkoutRecord> workouts(String scoped,long from,long until) throws Exception {
-        Map<String,WorkoutRecord> unique=new LinkedHashMap<>(); int skipped=0;
+        var window = new WorkoutWindow();
         try(Cursor c=db.query("SELECT start_time,end_time,meta_data,timeZone,data FROM sample_sequence WHERE"+scoped
                 +" AND type_id IN (30001,30003) AND sync_status!=2 AND start_time>=? AND start_time<? AND end_time<="+System.currentTimeMillis()+" ORDER BY modified_time LIMIT 129",
                 Long.toString(from),Long.toString(until))) {
             int count=0;
             while(c.moveToNext()) {
                 if(++count>128)throw new IllegalStateException("WORKOUT_WINDOW_TOO_LARGE");
-                String json=SequenceCodec.huawei(SequenceCodec.external(app.getFilesDir(),c.getString(2)));
-                if(!json.startsWith("{")) { skipped++; continue; }
-                JSONObject m=new JSONObject(json); int type=m.optInt("sportType",-1);
-                try{WorkoutRecord.mode(type);}catch(IllegalArgumentException unsupported){skipped++;continue;}
-                String detail=c.isNull(4)?null:sequenceText(c.getString(4));
-                String coordinate=WorkoutTrack.coordinate(m.optString("coordinate",""),m.optString("vendor",""),m.optBoolean("mIsNewCoordinate",false));
-                io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_GPS_SOURCE "+WorkoutTrack.diagnostics(detail,coordinate,c.getLong(0),c.getLong(1)));
-                WorkoutRecord r=new WorkoutRecord(c.getLong(0),c.getLong(1),type,m.getLong("totalTime"),
-                        m.getLong("totalDistance"),m.getLong("totalCalories"),m.optInt("totalSteps",0),
-                        m.optInt("avgHeartRate",0),pace(m.optDouble("avgPace",0)),pace(m.optDouble("bestPace",0)),zone(c.getString(3)),WorkoutTrack.parse(detail,coordinate,c.getLong(0),c.getLong(1)),WorkoutDetail.parse(detail,c.getLong(0),c.getLong(1)),m.optInt("avgStepRate",0),m.optInt("bestStepRate",0));
-                unique.put(type+":"+r.start(),r);
-                io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_DETAIL_SOURCE type="+type+" streams="+r.detail().series().keySet()+" samples="+r.detail().series().values().stream().mapToInt(java.util.List::size).sum()+" laps="+r.detail().laps().size()+" gps="+r.track().points().size()+" gpsCandidates="+(detail==null?0:detail.lines().filter(line->line.startsWith("tp=lbs;")).count()));
+                long start=c.getLong(0), end=c.getLong(1);
+                String metadata=c.getString(2), zone=c.getString(3), raw=c.getString(4);
+                window.add(() -> decodeWorkout(start,end,metadata,zone,raw));
             }
         }
-        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_READ count="+unique.size()+" unsupported="+skipped);
-        return new ArrayList<>(unique.values());
+        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_READ count="+window.records.size()
+                +" unsupported="+window.unsupported+" skipped="+window.invalid());
+        return window.result();
+    }
+    private WorkoutRecord decodeWorkout(long start,long end,String metadata,String zone,String raw)
+            throws java.io.IOException, org.json.JSONException {
+        String json=sequenceText(metadata);
+        if(!json.startsWith("{")) return null;
+        JSONObject m=new JSONObject(json); int type=m.optInt("sportType",-1);
+        try{WorkoutRecord.mode(type);}catch(IllegalArgumentException unsupported){return null;}
+        String detail=raw==null?null:sequenceText(raw);
+        String coordinate=WorkoutTrack.coordinate(m.optString("coordinate",""),m.optString("vendor",""),m.optBoolean("mIsNewCoordinate",false));
+        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_GPS_SOURCE "+WorkoutTrack.diagnostics(detail,coordinate,start,end));
+        WorkoutRecord r=new WorkoutRecord(start,end,type,m.getLong("totalTime"),
+                m.getLong("totalDistance"),m.getLong("totalCalories"),m.optInt("totalSteps",0),
+                m.optInt("avgHeartRate",0),pace(m.optDouble("avgPace",0)),pace(m.optDouble("bestPace",0)),zone(zone),
+                WorkoutTrack.parse(detail,coordinate,start,end),WorkoutDetail.parse(detail,start,end),
+                m.optInt("avgStepRate",0),m.optInt("bestStepRate",0));
+        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_DETAIL_SOURCE type="+type+" streams="+r.detail().series().keySet()+" samples="+r.detail().series().values().stream().mapToInt(java.util.List::size).sum()+" laps="+r.detail().laps().size()+" gps="+r.track().points().size()+" gpsCandidates="+(detail==null?0:detail.lines().filter(line->line.startsWith("tp=lbs;")).count()));
+        return r;
     }
     private static int pace(double value) { return Double.isFinite(value)&&value>=30&&value<=7200?(int)Math.round(value):0; }
     private void inspectWeight(long user) throws Exception {
@@ -359,12 +390,7 @@ public final class HuaweiHealthReader {
         for(var day:days) {
             ZoneId z=ZoneId.of(day.zone());long start=day.date().atStartOfDay(z).toInstant().toEpochMilli();
             long end=Math.min(System.currentTimeMillis(),day.date().plusDays(1).atStartOfDay(z).toInstant().toEpochMilli());
-            List<ActivityMinutes.Sample> minutes=new ArrayList<>();
-            try(Cursor c=db.query("SELECT client_id,start_time,end_time,value,unit_id,timeZone FROM sample_point WHERE"+scoped
-                    +" AND type_id=2 AND sync_status!=2 AND start_time>=? AND start_time<? ORDER BY modified_time LIMIT 50001",Long.toString(start),Long.toString(end))) {
-                while(c.moveToNext()) {if(minutes.size()>=50000)throw new IllegalStateException("ACTIVITY_MINUTE_LIMIT");
-                    minutes.add(new ActivityMinutes.Sample(c.getLong(0),2,c.getLong(1),c.getLong(2),integer(c,3),c.getInt(4),zone(c.getString(5))));}
-            }
+            var minutes = minuteRows(scoped, start, end, true);
             List<WalkingHeartRate.Workout> workouts=new ArrayList<>();
             try(Cursor c=db.query("SELECT start_time,end_time FROM sample_sequence WHERE"+scoped
                     +" AND type_id IN (30001,30003) AND sync_status!=2 AND start_time<? AND end_time>? LIMIT 129",Long.toString(end),Long.toString(start))) {
@@ -372,12 +398,14 @@ public final class HuaweiHealthReader {
             }
             List<SyncRecord> observed=new ArrayList<>();points(observed,scoped,start,end,2002,SyncRecord.HEART,0);
             var beats=observed.stream().filter(r->r.zone().equals(day.zone())).map(r->new WalkingHeartRate.Beat(r.start(),(int)r.value())).toList();
-            var steps=ActivityMinutes.normalize(minutes).stream().filter(r->r.zone().equals(day.zone())).map(r->new WalkingHeartRate.Minute(r.start(),(int)r.value())).toList();
+            var steps=minutes.stream().filter(r->r.zone().equals(day.zone())).map(r->new WalkingHeartRate.Minute(r.start(),(int)r.value())).toList();
             var result=WalkingHeartRate.compute(steps,beats,workouts);
             if(result!=null)add(rows,new SyncRecord(SyncRecord.HEART,result.timestampMs(),result.timestampMs()+1,result.averageBpm(),0,0,4,day.zone()));
         }
     }
     private void daily(List<SyncRecord> rows, long user, long from, long until) throws Exception {
+        ZoneId phone = ZoneId.systemDefault();
+        long now = System.currentTimeMillis();
         String aggregate;
         try (Cursor c = db.query("SELECT _id FROM hihealth_dataclient WHERE user_id=? AND app_id=0 AND device_id=0", Long.toString(user))) {
             if (!c.moveToFirst()) return;
@@ -385,43 +413,61 @@ public final class HuaweiHealthReader {
             if (c.moveToNext()) throw new IllegalStateException("DAILY_AGGREGATE_AMBIGUOUS");
         }
         Map<String, long[]> days = new LinkedHashMap<>();
-        Map<String, String> zones = new HashMap<>();
+        Map<String, ZoneId[]> zones = new HashMap<>();
         try (Cursor c = db.query("SELECT date,stat_type,value,timeZone,unit_id FROM hihealth_stat_day WHERE user_id=?"
                 + " AND client_id=? AND hihealth_type=0 AND date>=? AND date<=? AND stat_type IN (40002,40004,40003) ORDER BY modified_time",
-                Long.toString(user), aggregate, Instant.ofEpochMilli(from).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE),Instant.ofEpochMilli(until-1).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE))) {
+                Long.toString(user), aggregate, Instant.ofEpochMilli(from).atZone(phone).toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE),Instant.ofEpochMilli(until-1).atZone(phone).toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE))) {
             while (c.moveToNext()) {
-                String day = c.getString(0), zone = zone(c.getString(3));
-                if (zones.containsKey(day) && !zones.get(day).equals(zone)) throw new IllegalStateException("DAILY_ZONE_CONFLICT");
-                zones.put(day, zone);
+                String day = c.getString(0);
                 long[] values = days.computeIfAbsent(day, ignored -> new long[]{-1,-1,-1});
                 int index = switch(c.getInt(1)) { case 40002 -> 0; case 40004 -> 1; default -> 2; };
                 values[index] = integer(c, 2);
+                zones.computeIfAbsent(day, ignored -> new ZoneId[3])[index] = ZoneId.of(zone(c.getString(3)));
             }
         }
         for (var entry : days.entrySet()) {
-            long[] values = entry.getValue();
-            if (Arrays.stream(values).anyMatch(v -> v < 0)) continue;
-            ZoneId zone = ZoneId.of(zones.get(entry.getKey()));
+            ZoneId zone = ActivityMinutes.aggregateZone(zones.get(entry.getKey()), phone);
             LocalDate date = LocalDate.parse(entry.getKey(), DateTimeFormatter.BASIC_ISO_DATE);
-            long start = date.atStartOfDay(zone).toInstant().toEpochMilli();
-            long end = Math.min(until, date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli());
-            if (start >= from && start < end)
-                add(rows, new SyncRecord(SyncRecord.ACTIVITY, start, end, values[0], values[1], values[2], 0, zone.getId()));
+            var record = ActivityMinutes.day(date, zone, phone, from, until, now, entry.getValue());
+            if (record != null) add(rows, record);
         }
     }
-    private void minutes(List<SyncRecord> rows,String scoped,long from,long until)throws Exception {
-        List<ActivityMinutes.Sample> samples=new ArrayList<>();
+    private List<SyncRecord> minuteRows(String scoped, long from, long until, boolean stepsOnly) throws Exception {
+        var samples = new ActivityMinutes.Window();
+        String types = stepsOnly ? "type_id=2" : "type_id IN (2,3,4,7)";
         try(Cursor c=db.query("SELECT client_id,type_id,start_time,end_time,value,unit_id,timeZone FROM sample_point WHERE"+scoped
-                +" AND type_id IN (2,3,4,7) AND sync_status!=2 AND start_time>=? AND end_time<=? ORDER BY modified_time LIMIT 50001",Long.toString(from),Long.toString(until))) {
-            while(c.moveToNext()) {if(samples.size()>=50000)throw new IllegalStateException("ACTIVITY_MINUTE_LIMIT");samples.add(new ActivityMinutes.Sample(c.getLong(0),c.getInt(1),c.getLong(2),c.getLong(3),integer(c,4),c.getInt(5),zone(c.getString(6))));}
+                +" AND "+types+" AND sync_status!=2 AND start_time>=? AND start_time<? AND end_time<=? ORDER BY modified_time LIMIT 50001",Long.toString(from),Long.toString(until),Long.toString(System.currentTimeMillis()))) {
+            int count = 0;
+            while (c.moveToNext()) {
+                if (++count > 50000) throw new IllegalStateException("ACTIVITY_MINUTE_LIMIT");
+                long start = c.getLong(2);
+                try {
+                    samples.add(new ActivityMinutes.Sample(c.getLong(0),c.getInt(1),start,c.getLong(3),
+                            integer(c,4),c.getInt(5),zone(c.getString(6))));
+                } catch (IllegalArgumentException | DateTimeException invalid) { samples.reject(start); }
+            }
         }
-        List<SyncRecord> normalized=ActivityMinutes.normalize(samples);Map<LocalDate,long[]> sums=ActivityMinutes.totals(normalized);Set<LocalDate> inconsistent=new HashSet<>();int complete=0,partial=0;
-        for(var r:rows)if(r.kind()==SyncRecord.ACTIVITY) {LocalDate day=Instant.ofEpochMilli(r.start()).atZone(ZoneId.of(r.zone())).toLocalDate();long[] v=sums.get(day);if(v==null)continue;
-            if(v[0]>r.value()||v[1]>r.distance()||v[2]>r.calories())inconsistent.add(day);
-            else if(v[0]==r.value()&&v[1]==r.distance()&&v[2]==r.calories())complete++;else partial++;
+        var result = samples.records();
+        if (samples.skipped() > 0) io.github.watchlink.alarm.probe.ProbeLog.info(
+                "HEALTH_SYNC_ACTIVITY_INVALID_MINUTES skipped="+samples.skipped()+" stepsOnly="+stepsOnly);
+        return result;
+    }
+    private void minutes(List<SyncRecord> rows,String scoped,long from,long until)throws Exception {
+        List<SyncRecord> normalized=minuteRows(scoped, from, until, false);
+        // SportDataDetailStat groups absolute minute timestamps in the phone zone.
+        ZoneId phone = ZoneId.systemDefault();
+        Map<LocalDate,long[]> sums=ActivityMinutes.totals(normalized, phone);
+        Map<LocalDate,SyncRecord> days=new HashMap<>();
+        for (var r : rows) if (r.kind() == SyncRecord.ACTIVITY)
+            days.put(Instant.ofEpochMilli(r.start()).atZone(ZoneId.of(r.zone())).toLocalDate(), r);
+        int deferred=0;
+        for (var r : normalized) {
+            LocalDate date=Instant.ofEpochMilli(r.start()).atZone(phone).toLocalDate();
+            var day=days.get(date);
+            if (day != null && ActivityMinutes.conflicts(r, day, sums.get(date))) deferred++;
+            else add(rows,r);
         }
-        for(var r:normalized)if(!inconsistent.contains(Instant.ofEpochMilli(r.start()).atZone(ZoneId.of(r.zone())).toLocalDate()))add(rows,r);
-        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_ACTIVITY_READ minutes="+normalized.size()+" completeDays="+complete+" partialDays="+partial+" deferredDays="+inconsistent.size());
+        io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_ACTIVITY_READ minutes="+(normalized.size()-deferred)+" totalDays="+days.size()+" deferredMinutes="+deferred);
     }
     static long integer(Cursor c, int index) {
         double value = c.getDouble(index);

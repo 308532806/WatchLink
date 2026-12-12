@@ -13,9 +13,9 @@ class HealthSyncPageTest {
             HealthSyncConfig.DEVICE,
             HealthSyncConfig.CLOUD,
             HealthSyncConfig.NATIVE_PANEL,
-        ) + allHealthSyncMetricKeys.toSet()
+        )
         assertEquals(HealthSyncConfig.KEYS.toSet(), pageKeys)
-        assertEquals(10, allHealthSyncMetricKeys.size)
+        assertEquals(false, HealthSyncConfig.CLOUD_DEFAULT)
     }
 
     @Test

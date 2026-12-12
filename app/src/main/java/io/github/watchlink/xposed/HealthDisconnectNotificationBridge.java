@@ -11,8 +11,10 @@ import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.notify.DisconnectNotificationQueue;
+import io.github.watchlink.notify.DisconnectNotificationQueue.Submission;
 import io.github.watchlink.notify.NotificationBurstThrottlePolicy;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.List;
@@ -55,15 +57,27 @@ final class HealthDisconnectNotificationBridge {
     private final ScheduledExecutorService worker;
     private final HealthCooperativeReadiness readiness;
     private final HealthSleepDndBridge sleepDndBridge;
-    private final DisconnectNotificationQueue<Bundle> queue = new DisconnectNotificationQueue<>();
+    private final DisconnectNotificationQueue<Bundle> queue =
+            new DisconnectNotificationQueue<>(HealthDisconnectNotificationBridge::postTime);
     private final NotificationBurstThrottlePolicy burstThrottle = new NotificationBurstThrottlePolicy();
     private final ThreadLocal<Bundle> inflightBundle = new ThreadLocal<>();
 
     // Native send runs inside the same onReceive call for ordinary notification replay.
-    private final ThreadLocal<ReplayAttempt> replayAttempt = new ThreadLocal<>();
-    private static final class ReplayAttempt {
+    private final ThreadLocal<DispatchAttempt> dispatchAttempt = new ThreadLocal<>();
+    static final class DispatchAttempt {
+        final boolean replay;
         boolean accepted;
         boolean rejected;
+        DispatchAttempt(boolean replay) { this.replay = replay; }
+        Submission result(boolean invoked) {
+            if (accepted) return Submission.ACCEPTED;
+            return rejected || !invoked ? Submission.FAILED : Submission.UNKNOWN;
+        }
+    }
+
+    boolean isReplaying() {
+        DispatchAttempt attempt = dispatchAttempt.get();
+        return attempt != null && attempt.replay;
     }
 
     private volatile java.util.function.Predicate<Intent> wechatNativeInterceptor;
@@ -94,7 +108,7 @@ final class HealthDisconnectNotificationBridge {
     void setRemovalGuard(java.util.function.Predicate<Bundle> guard) { removalGuard = guard; }
 
     void cancelStaged(String key, long postTime) {
-        queue.removeMatching(key, b -> b.getLong("data_extra_noty_posttime", 0) == postTime);
+        queue.cancelPosted(key, postTime);
     }
 
     private boolean removalAllows(Bundle bundle) {
@@ -135,10 +149,8 @@ final class HealthDisconnectNotificationBridge {
         boolean sendGuardReady = installSendFailureGuard(installer, symbols);
         registerStateReceiver();
         settings.onNotifyDisconnectStageChanged(enabled -> {
-            if (!Boolean.TRUE.equals(enabled)) {
-                try { worker.execute(this::clearStagedLocked); }
-                catch (RuntimeException ignored) { queue.clear(); }
-            }
+            try { worker.execute(() -> onSettingsFallbackChanged(Boolean.TRUE.equals(enabled))); }
+            catch (RuntimeException ignored) { queue.confirmTarget(null); }
         });
         settings.onNotifyBurstThrottleChanged(enabled -> {
             if (!Boolean.TRUE.equals(enabled)) {
@@ -154,9 +166,8 @@ final class HealthDisconnectNotificationBridge {
     }
 
     void onSettingsFallbackChanged(boolean enabled) {
-        if (!enabled) {
-            clearStagedLocked();
-        }
+        if (!enabled) clearStagedLocked();
+        else if (installed) refreshInitialStateLocked();
     }
 
     void onBurstThrottleFallbackChanged(boolean enabled) {
@@ -175,6 +186,28 @@ final class HealthDisconnectNotificationBridge {
         return watchConnected && bluetoothEnabled;
     }
 
+    /** A successful void receiver invocation alone cannot prove a native submission. */
+    Submission dispatchWechat(Intent pushIntent) {
+        DispatchAttempt attempt = new DispatchAttempt(false);
+        dispatchAttempt.set(attempt);
+        try {
+            return attempt.result(dispatchSyntheticWatchNotification(pushIntent));
+        } finally {
+            dispatchAttempt.remove();
+        }
+    }
+
+    private Object invokeDispatch(Method method, Object owner, Object... args) throws ReflectiveOperationException {
+        try { return method.invoke(owner, args); }
+        catch (InvocationTargetException uncertain) {
+            // Health can throw after submission. A reserved WeChat callback must not retry
+            // an uncertain delivery on another route. Other senders retain their prior policy.
+            if (dispatchAttempt.get() == null) throw uncertain;
+            ProbeLog.failure("HEALTH_NOTIFY_DISPATCH_UNCONFIRMED", uncertain);
+            return true;
+        }
+    }
+
     /**
      * Dispatches a synthetic watch notification (e.g. WatchLink phone battery alert) through
      * Health's live IntegratedServicesReceiver:
@@ -189,7 +222,7 @@ final class HealthDisconnectNotificationBridge {
         Method onReceive = receiverOnReceive;
         if (receiver != null && onReceive != null) {
             try {
-                onReceive.invoke(receiver, app, pushIntent);
+                invokeDispatch(onReceive, receiver, app, pushIntent);
                 return true;
             } catch (Throwable err) {
                 ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
@@ -200,12 +233,7 @@ final class HealthDisconnectNotificationBridge {
         if (getInst != null && sendLocal != null) {
             try {
                 Object mgr = getInst.invoke(null);
-                if (mgr != null) {
-                    Object sent = sendLocal.invoke(mgr, pushIntent);
-                    if (Boolean.TRUE.equals(sent)) {
-                        return true;
-                    }
-                }
+                if (mgr != null && Boolean.TRUE.equals(invokeDispatch(sendLocal, mgr, pushIntent))) return true;
             } catch (Throwable err) {
                 ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
             }
@@ -214,7 +242,7 @@ final class HealthDisconnectNotificationBridge {
         if (cls != null && onReceive != null) {
             try {
                 Object fresh = cls.getDeclaredConstructor(Context.class).newInstance(app);
-                onReceive.invoke(fresh, app, pushIntent);
+                invokeDispatch(onReceive, fresh, app, pushIntent);
                 return true;
             } catch (Throwable err) {
                 ProbeLog.failure("HEALTH_BATTERY_ALERT_DEGRADED", err);
@@ -242,10 +270,21 @@ final class HealthDisconnectNotificationBridge {
         if (!installed) return;
         boolean wasConnected = watchConnected;
         updateWatchConnected(connected);
+        if (connected && bluetoothEnabled) confirmConnectedTarget();
         if (connected && !wasConnected) {
             scheduleFlushLocked();
         } else if (!connected) {
             cancelPendingFlushLocked();
+        }
+    }
+
+    /** Worker only. A disconnect itself keeps the last confirmed route for short offline staging. */
+    private boolean confirmConnectedTarget() {
+        if (!installed || !settings.isNotifyDisconnectStageEnabled() || !isWatchConnected()) return false;
+        String token = readiness == null ? null : readiness.connectedToken();
+        synchronized (this) {
+            return installed && isWatchConnected() && settings.isNotifyDisconnectStageEnabled()
+                    && queue.confirmTarget(token);
         }
     }
 
@@ -303,7 +342,7 @@ final class HealthDisconnectNotificationBridge {
                     try {
                         String key = extractDeleteKey(intent);
                         if (key != null && !key.isEmpty()) {
-                            queue.removeByKey(key);
+                            cancelStaged(key, intent.getLongExtra("data_extra_noty_posttime", 0));
                         }
                     } catch (RuntimeException ignored) {}
                     return chain.proceed();
@@ -368,17 +407,17 @@ final class HealthDisconnectNotificationBridge {
             installer.observeAround("health.notify.disconnect.send", sendMethod,
                     chain -> null,
                     (chain, token, result) -> {
-                        if (!installed || !settings.isNotifyDisconnectStageEnabled()) return;
-                        ReplayAttempt replay = replayAttempt.get();
-                        if (replay != null) {
-                            if (Boolean.TRUE.equals(result)) replay.accepted = true;
-                            if (Boolean.FALSE.equals(result)) {
-                                replay.rejected = true;
-                                updateWatchConnected(false);
+                        if (!installed) return;
+                        DispatchAttempt attempt = dispatchAttempt.get();
+                        if (attempt != null) {
+                            if (Boolean.TRUE.equals(result)) attempt.accepted = true;
+                            if (Boolean.FALSE.equals(result)) attempt.rejected = true;
+                            if (attempt.replay) {
+                                if (attempt.rejected) updateWatchConnected(false);
+                                return;
                             }
-                            return;
                         }
-                        if (!Boolean.FALSE.equals(result)) return;
+                        if (!settings.isNotifyDisconnectStageEnabled() || !Boolean.FALSE.equals(result)) return;
                         Bundle inflight = inflightBundle.get();
                         if (inflight != null && removalAllows(inflight)) {
                             inflightBundle.remove();
@@ -417,7 +456,13 @@ final class HealthDisconnectNotificationBridge {
                         int state = readConnectStateFromIntent(intent);
                         if (state == CONNECT_STATE_CONNECTED) {
                             updateWatchConnected(true);
-                            try { worker.execute(HealthDisconnectNotificationBridge.this::scheduleFlushLocked); }
+                            try {
+                                worker.execute(() -> {
+                                    if (!installed || !isWatchConnected()) return;
+                                    if (queue.isEmpty(SystemClock.elapsedRealtime())) confirmConnectedTarget();
+                                    else scheduleFlushLocked();
+                                });
+                            }
                             catch (RuntimeException ignored) {}
                         } else if (state == CONNECT_STATE_DISCONNECTED || state == CONNECT_STATE_FAILED) {
                             updateWatchConnected(false);
@@ -474,6 +519,7 @@ final class HealthDisconnectNotificationBridge {
             boolean connected = readiness.readWatchDeviceInfo().connected();
             boolean wasConnected = watchConnected;
             updateWatchConnected(connected);
+            if (connected && bluetoothEnabled) confirmConnectedTarget();
             if (connected && !wasConnected) {
                 scheduleFlushLocked();
             }
@@ -544,10 +590,22 @@ final class HealthDisconnectNotificationBridge {
         } catch (RuntimeException ignored) {}
     }
 
+    static long postTime(Bundle extras) {
+        return extras.getLong("data_extra_noty_posttime", 0);
+    }
+
+    static String sourceKey(Bundle extras) {
+        if (extras.getBoolean(HealthWechatTakeover.PROXY, false)) {
+            String key = extras.getString(HealthWechatTakeover.SOURCE_KEY);
+            if (key != null && !key.isEmpty()) return key;
+        }
+        return extras.getString("data_extra_noty_key");
+    }
+
     private static String stagingKey(Bundle extras) {
         String pkg = extras.getString("packagename");
         if (pkg == null || pkg.isEmpty()) pkg = extras.getString("data_package_name");
-        return DisconnectNotificationQueue.dedupKey(extras.getString("data_extra_noty_key"),
+        return DisconnectNotificationQueue.dedupKey(sourceKey(extras),
                 extras.getString("notification_key"), pkg, extras.getString("title"), extras.getString("text"));
     }
 
@@ -561,6 +619,8 @@ final class HealthDisconnectNotificationBridge {
         if (!installed || !queue.hasPendingDelivery(now)) return false;
         Bundle copy = new Bundle(extras);
         if (!queue.replacePending(stagingKey(copy), copy, now, originallySilent(copy))) return false;
+        DispatchAttempt attempt = dispatchAttempt.get();
+        if (attempt != null) attempt.accepted = true;
         // The pending reconnect callback will see the replacement. During paced delivery,
         // request one new snapshot on the single replay worker, after any in-flight native call.
         if (pendingFlush == null) {
@@ -575,8 +635,10 @@ final class HealthDisconnectNotificationBridge {
             Bundle copy = new Bundle(extras);
             copy.remove(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST);
             synchronized (this) {
-                if (!installed || !settings.isNotifyDisconnectStageEnabled()) return false;
+                if (!installed || !settings.isNotifyDisconnectStageEnabled() || !queue.hasTarget()) return false;
                 if (queue.stage(stagingKey(copy), copy, SystemClock.elapsedRealtime(), originallySilent(copy)) == 0) return false;
+                DispatchAttempt attempt = dispatchAttempt.get();
+                if (attempt != null) attempt.accepted = true;
                 if (expiry == null) scheduleExpiryLocked();
             }
             ProbeLog.info("HEALTH_NOTIFY_DISCONNECT_STAGED source=HEALTH");
@@ -622,16 +684,12 @@ final class HealthDisconnectNotificationBridge {
         cancelPendingFlushLocked();
         if (expiry != null) expiry.cancel(false);
         expiry = null;
-        queue.clear();
+        queue.confirmTarget(null);
     }
 
     private void flushStagedLocked() {
         if (!installed || !settings.isNotifyDisconnectStageEnabled()) return;
         if (!watchConnected || !bluetoothEnabled) return;
-        if (readiness != null && !readiness.readWatchDeviceInfo().connected()) {
-            updateWatchConnected(false);
-            return;
-        }
         WeakReference<Object> ref = receiverRef;
         Object receiver = ref == null ? null : ref.get();
         Method onReceive = receiverOnReceive;
@@ -667,24 +725,35 @@ final class HealthDisconnectNotificationBridge {
         boolean retry = false;
         try {
             Bundle copy = new Bundle(item.payload());
-            java.util.function.Predicate<Bundle> guard = wechatReplayGuard;
-            boolean allowed = !copy.getBoolean(HealthWechatTakeover.PROXY, false)
-                    || (guard != null && guard.test(copy));
             if (item.forceSilent()) {
                 copy.putInt(EXTRA_REMINDER_STATUS, 0);
                 copy.putBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_STAGED, true);
             }
-            Intent replay = new Intent(ACTION_NOTIFICATION_PUSH);
-            replay.putExtras(copy);
-            replay.putExtra(EXTRA_WATCHLINK_REPLAY, true);
-            long now = SystemClock.elapsedRealtime();
-            if (!allowed || !removalAllows(copy)) {
-                queue.takeForDelivery(item, now);
-            } else {
-                var result = queue.deliverIfCurrent(item, now, () -> replayNotification(receiver, onReceive, replay));
-                if (result == DisconnectNotificationQueue.Submission.ACCEPTED) deliveredCount++;
-                retry = result == DisconnectNotificationQueue.Submission.FAILED && allowRetry && isWatchConnected();
-            }
+            var result = queue.submitIfCurrent(item, SystemClock.elapsedRealtime(), () -> {
+                if (!confirmConnectedTarget()) return Submission.FAILED;
+                if (!removalAllows(copy)) return Submission.GONE;
+                // Route WeChat on this worker before re-entering the native hook. A forced quiet
+                // replay must not enqueue a second asynchronous send with a fresh 60 s lifetime.
+                java.util.function.Predicate<Bundle> guard = wechatReplayGuard;
+                if (guard == null) {
+                    if (copy.getBoolean(HealthWechatTakeover.PROXY, false)) return Submission.GONE;
+                } else {
+                    boolean wechat = copy.getBoolean(HealthWechatTakeover.PROXY, false)
+                            || HealthWechatTakeover.WECHAT.equals(copy.getString("packagename"))
+                            || HealthWechatTakeover.WECHAT.equals(copy.getString("data_package_name"));
+                    if (wechat && !guard.test(copy)) return Submission.GONE;
+                    // WeChat presentation may have run a slow icon/provider lookup on this worker.
+                    if (wechat && !confirmConnectedTarget()) return Submission.FAILED;
+                }
+                if (!installed || !settings.isNotifyDisconnectStageEnabled() || !isWatchConnected())
+                    return Submission.FAILED;
+                if (!queue.isCurrent(item, SystemClock.elapsedRealtime()) || !removalAllows(copy)) return Submission.GONE;
+                Intent replay = new Intent(ACTION_NOTIFICATION_PUSH).putExtras(copy);
+                replay.putExtra(EXTRA_WATCHLINK_REPLAY, true);
+                return replayNotification(receiver, onReceive, replay);
+            });
+            if (result == Submission.ACCEPTED) deliveredCount++;
+            retry = result == Submission.FAILED && allowRetry && isWatchConnected();
         } catch (Throwable err) {
             ProbeLog.failure("HEALTH_NOTIFY_DISCONNECT_DEGRADED", err);
         }
@@ -706,17 +775,17 @@ final class HealthDisconnectNotificationBridge {
         }
     }
 
-    private boolean replayNotification(Object receiver, Method onReceive, Intent intent) {
-        ReplayAttempt attempt = new ReplayAttempt();
-        replayAttempt.set(attempt);
+    private Submission replayNotification(Object receiver, Method onReceive, Intent intent) {
+        DispatchAttempt attempt = new DispatchAttempt(true);
+        dispatchAttempt.set(attempt);
         try {
             onReceive.invoke(receiver, app, intent);
-            return attempt.accepted || !attempt.rejected;
+            return attempt.result(true);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             ProbeLog.failure("HEALTH_NOTIFY_DISCONNECT_DEGRADED", error);
-            return attempt.accepted;
+            return attempt.result(error instanceof InvocationTargetException);
         } finally {
-            replayAttempt.remove();
+            dispatchAttempt.remove();
         }
     }
 }

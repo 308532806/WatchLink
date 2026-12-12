@@ -28,7 +28,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
     static final String ACTIVITY = "com.heytap.health.wrist_temperature.ui.WristTemperatureHistoryActivity";
     private static final String UI = "com.heytap.health.wrist_temperature.ui.";
     private static final String CHART = "com.heytap.health.wrist_temperature.view.WristTemperatureChart";
-    private static final String MODE_EXTRA = "io.github.watchlink.TEMPERATURE_MODE";
+    static final String MODE_EXTRA = "io.github.watchlink.TEMPERATURE_MODE";
     private static final String TAG = "io.github.watchlink.temperature.";
 
     private final Map<Activity, Boolean> nightAvailable = new WeakHashMap<>();
@@ -744,17 +744,9 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
                 pill.setTypeface(f.mediumFace);
                 pill.setIncludeFontPadding(false);
                 pill.setPadding(dp(f.activity, 7), dp(f.activity, 3), dp(f.activity, 7), dp(f.activity, 3));
-                if (isBody) {
-                    boolean high = p.value() >= 3730;
-                    int pillColor = high ? accent(f.activity) : normalGreen(f.activity);
-                    pill.setText(high ? "偏高" : "正常");
-                    pill.setTextColor(pillColor);
-                    pill.setBackground(round(f.activity, tint(pillColor, dark(f.activity) ? 45 : 24), 10));
-                } else {
-                    pill.setText("皮肤温度");
-                    pill.setTextColor(secondary(f.activity));
-                    pill.setBackground(round(f.activity, dark(f.activity) ? Color.rgb(42, 42, 46) : Color.rgb(242, 243, 245), 10));
-                }
+                pill.setText(isBody ? "体温" : "皮肤温度");
+                pill.setTextColor(secondary(f.activity));
+                pill.setBackground(round(f.activity, dark(f.activity) ? Color.rgb(42, 42, 46) : Color.rgb(242, 243, 245), 10));
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
                 plp.leftMargin = dp(f.activity, 8);
                 row.addView(pill, plp);
@@ -777,7 +769,7 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         TextView explanation = text(
                 f.activity,
                 isBody
-                        ? "体温保留华为运动健康的原始分析结果，未从皮肤温度换算。图中 37.3 ℃ 为展示参考线。"
+                        ? "显示华为运动健康记录的体温数值和测量时间。"
                         : "皮肤温度展示手表真实单次测量值，不等同于核心体温。",
                 12, secondary(f.activity), f.regularFace);
         explanation.setLineSpacing(dp(f.activity, 3), 1f);
@@ -803,18 +795,6 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         dotLp.rightMargin = dp(c, 6);
         f.legend.addView(dot, dotLp);
         f.legend.addView(text(c, isBody ? "体温" : "皮肤温度", 12, secondary(c), f.regularFace), new LinearLayout.LayoutParams(-2, -2));
-        if (isBody) {
-            View dash = new View(c);
-            GradientDrawable line = new GradientDrawable();
-            line.setShape(GradientDrawable.LINE);
-            line.setStroke(dp(c, 1.2f), tint(accent(c), 150), dp(c, 3), dp(c, 2));
-            dash.setBackground(line);
-            LinearLayout.LayoutParams dashLp = new LinearLayout.LayoutParams(dp(c, 14), dp(c, 4));
-            dashLp.leftMargin = dp(c, 16);
-            dashLp.rightMargin = dp(c, 6);
-            f.legend.addView(dash, dashLp);
-            f.legend.addView(text(c, "37.3℃ 参考线", 12, secondary(c), f.regularFace), new LinearLayout.LayoutParams(-2, -2));
-        }
     }
 
     private void applyBodyBadge(Context c, TextView badge, int valueCenti) {
@@ -822,9 +802,8 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
             badge.setVisibility(View.GONE);
             return;
         }
-        boolean high = valueCenti >= 3730;
-        int color = high ? accent(c) : normalGreen(c);
-        badge.setText(high ? "偏高" : "正常");
+        int color = secondary(c);
+        badge.setText("华为运动健康");
         badge.setTextColor(color);
         badge.setBackground(round(c, tint(color, dark(c) ? 45 : 24), 10));
         badge.setVisibility(View.VISIBLE);
@@ -1008,10 +987,6 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
 
     private int accent(Context c) {
         return dark(c) ? Color.rgb(255, 148, 125) : Color.rgb(228, 86, 63);
-    }
-
-    private int normalGreen(Context c) {
-        return dark(c) ? Color.rgb(74, 212, 132) : Color.rgb(24, 158, 84);
     }
 
     private static int tint(int color, int alpha) {
@@ -1208,10 +1183,6 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
             var stats = TemperatureSeries.stats(points);
             float min = points.isEmpty() ? (state.body ? 35.5f : 31.0f) : stats.min() / 100f;
             float max = points.isEmpty() ? (state.body ? 37.5f : 36.0f) : stats.max() / 100f;
-            if (state.body) {
-                min = Math.min(min, 37.3f);
-                max = Math.max(max, 37.3f);
-            }
             TemperatureSeries.AxisScale scale = TemperatureSeries.axisScale(min, max);
             call(axis, "setAxisMinimum", new Class<?>[]{float.class}, scale.low());
             call(axis, "setAxisMaximum", new Class<?>[]{float.class}, scale.high());
@@ -1302,15 +1273,15 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
         };
     }
 
-    /** Capsules and reference line are drawn on the existing native chart canvas, using its exact right-axis transform. */
+    /** Capsules are drawn on the existing native chart canvas, using its exact right-axis transform. */
     private void drawRanges(View chart, Canvas canvas, Range state) throws Exception {
-        if (state.days.isEmpty() && !state.body) return;
+        if (state.days.isEmpty()) return;
         Context c = chart.getContext();
         Object viewport = call(chart, "getViewPortHandler");
         RectF bounds = (RectF) call(viewport, "getContentRect");
         Class<?> dependency = Class.forName("com.github.mikephil.charting.components.YAxis$AxisDependency", false, loader);
         Object transformer = call(chart, "getTransformer", new Class<?>[]{dependency}, dependency.getField("RIGHT").get(null));
-        float[] positions = new float[state.days.size() * 6 + (state.body ? 4 : 0)];
+        float[] positions = new float[state.days.size() * 6];
         int offset = 0;
         for (var d : state.days) {
             float x = (d.time() - state.from) / 1000f;
@@ -1321,31 +1292,11 @@ final class OHealthWristPage implements AutoCloseable, Application.ActivityLifec
             positions[offset++] = x;
             positions[offset++] = (float) d.stats().mean() / 100f;
         }
-        if (state.body) {
-            positions[offset++] = 0;
-            positions[offset++] = 37.3f;
-            positions[offset++] = (state.until - state.from) / 1000f;
-            positions[offset] = 37.3f;
-        }
         call(transformer, "pointValuesToPixel", new Class<?>[]{float[].class}, (Object) positions);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setStrokeCap(Paint.Cap.ROUND);
         int save = canvas.save();
         canvas.clipRect(bounds);
-        if (state.body) {
-            int i = state.days.size() * 6;
-            paint.setColor(tint(state.color, 130));
-            paint.setStrokeWidth(dp(c, 1));
-            paint.setPathEffect(new DashPathEffect(new float[]{dp(c, 4), dp(c, 4)}, 0));
-            canvas.drawLine(bounds.left, positions[i + 1], bounds.right, positions[i + 3], paint);
-            paint.setPathEffect(null);
-            paint.setTextSize(10f * c.getResources().getDisplayMetrics().scaledDensity);
-            paint.setColor(tint(state.color, 185));
-            paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-            float textY = positions[i + 1] - dp(c, 4);
-            if (textY < bounds.top + dp(c, 12)) textY = positions[i + 1] + dp(c, 12);
-            canvas.drawText("37.3℃", bounds.left + dp(c, 4), textY, paint);
-        }
         float daysWide = Math.max(1, java.time.temporal.ChronoUnit.DAYS.between(
                 Instant.ofEpochMilli(state.from).atZone(ZoneId.systemDefault()).toLocalDate(),
                 Instant.ofEpochMilli(state.until).atZone(ZoneId.systemDefault()).toLocalDate()) + 1);

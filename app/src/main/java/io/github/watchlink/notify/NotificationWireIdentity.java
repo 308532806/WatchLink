@@ -45,5 +45,10 @@ public final class NotificationWireIdentity {
         return "IDENTITY_MATCH";
     }
 
+    /** A fallback withdrawal is allowed only for the wire identity observed during native send. */
+    public boolean matches(NotificationWireIdentity deletion) {
+        return "IDENTITY_MATCH".equals(comparison(deletion));
+    }
+
     @Override public String toString() { return "NotificationWireIdentity"; }
 }

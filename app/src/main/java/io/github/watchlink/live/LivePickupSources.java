@@ -37,6 +37,11 @@ public final class LivePickupSources {
                 && (LiveWindowPayload.SOURCE_UMS.equals(p.source()) || LiveWindowPayload.SOURCE_DAEMON.equals(p.source()))
                 && PickupIdentity.valid(p.pickupIdentity());
     }
+    private static String identity(LiveWindowPayload p) {
+        return p.taskIdentity().isEmpty() ? p.pickupIdentity()
+                : DeliveryIdentity.digest(p.packageName() + "\0" + p.businessKind() + "\0" + p.taskIdentity());
+    }
+    public static String keyFor(LiveWindowPayload p) { return "pickup:" + identity(p); }
     public boolean canTrack(String key) { return aliases.containsKey(key) || aliases.size() < 128; }
     public boolean contains(String rawKey) { return aliases.containsKey(rawKey); }
     public int groupCount() { return groups.size(); }
@@ -44,20 +49,27 @@ public final class LivePickupSources {
     public List<LiveWindowPayload> upsert(LiveWindowPayload p, long now) {
         List<LiveWindowPayload> result = new ArrayList<>();
         Alias a = aliases.get(p.stableKey());
-        if (a != null && (!eligible(p) || !a.group.identity.equals(p.pickupIdentity()))) {
+        if (a != null && (!eligible(p) || !a.group.identity.equals(identity(p)))) {
             result.addAll(remove(p.stableKey())); a = null;
         }
         if (!eligible(p) || (a == null && aliases.size() >= MAX_ALIASES)) {
             result.add(p); return result;
         }
+        boolean changed = a == null || !a.payload.contentFingerprint().equals(p.contentFingerprint());
+        if (a != null && p.observedElapsed() >= 0 && p.observedElapsed() < a.payload.observedElapsed())
+            return List.of(a.group.last);
         Group g;
         if (a == null) {
-            g = groups.computeIfAbsent(p.pickupIdentity(), Group::new);
+            g = groups.computeIfAbsent(identity(p), Group::new);
             a = new Alias(p, g, now); aliases.put(a.key, a); g.members.put(a.key, a);
         } else { g = a.group; a.payload = p; a.seen = now; }
-        // Pin one presentation until its source disappears. Alternating source templates must not
-        // cause the same pickup code to be re-rendered on every notification/snapshot cycle.
-        if (g.owner == null || g.awaitingFresh) { g.owner = a.key; g.awaitingFresh = false; }
+        // Presence-only snapshots never supersede an actual update on the other channel.
+        if (g.owner == null || g.awaitingFresh || changed && p.observedElapsed() >= 0
+                && (p.observedElapsed() > g.last.observedElapsed() || p.observedElapsed() == g.last.observedElapsed()
+                && "UMS".equals(p.source()))) {
+            g.owner = a.key;
+            g.awaitingFresh = false;
+        }
         result.add(render(g));
         return result;
     }
@@ -65,7 +77,9 @@ public final class LivePickupSources {
     private LiveWindowPayload render(Group g) {
         Alias selected = g.members.get(g.owner);
         if (selected == null) {
-            selected = g.members.values().iterator().next();
+            selected = g.members.values().stream().max(java.util.Comparator.comparingLong(a -> a.payload.observedElapsed())).orElseThrow();
+            if (selected.payload.observedElapsed() >= 0 && g.last != null
+                    && selected.payload.observedElapsed() < g.last.observedElapsed()) return g.last;
             g.owner = selected.key;
         }
         g.last = selected.payload.withStableKey(g.canonical);

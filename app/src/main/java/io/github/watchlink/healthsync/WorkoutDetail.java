@@ -23,13 +23,15 @@ public record WorkoutDetail(Map<String,List<Sample>> series,List<Lap> laps) {
                 double value=Double.parseDouble(f.getOrDefault("v","NaN"));if(!Double.isFinite(value))continue;
                 if(tp.equals("p-m")){long key=Long.parseLong(f.get("k"));int meters=(int)(key/100000)*10;if(meters>0&&meters<=1000000&&value>0&&value<=86400)splits.put(meters,value);continue;}
                 String key=switch(tp){case "h-r"->"heartRate";case "s-r","cad"->"frequency";case "alt"->"elevation";case "rs"->"speed";case "r-r-h"->"recoveryHeartRate";default->null;};if(key==null)continue;
-                long time=time(f.get("k"),start,key.equals("recoveryHeartRate")?end+180000:end);if(time==0)continue;
+                long time=WorkoutTrack.epoch(f.get("k"),start,key.equals("recoveryHeartRate")?end+180000:end);if(time==0)continue;
                 if(key.equals("heartRate")||key.equals("recoveryHeartRate")){if(value<1||value>250)continue;}
                 if(key.equals("frequency")&&(value<0||value>400))continue;
                 if(key.equals("elevation")){if(value< -1000||value>12000)continue;value=Math.round(value*10);}
                 if(key.equals("speed")){if(value<=0||value>1000)continue;value/=10.0;}
-                samples.computeIfAbsent(key,k->new TreeMap<>()).put(time,new Sample(time,value));if(++count>MAX_POINTS)throw new IllegalStateException("WORKOUT_DETAIL_LIMIT");
+                samples.computeIfAbsent(key,k->new TreeMap<>()).put(time,new Sample(time,value));
+                count++;
             }catch(IllegalArgumentException|NullPointerException malformed){/* Invalid source samples do not discard a valid workout. */}
+            if(count>MAX_POINTS)throw new IllegalArgumentException("WORKOUT_DETAIL_LIMIT");
         }
         if(samples.containsKey("speed")){var pace=new TreeMap<Long,Sample>();for(var p:samples.get("speed").values()){double value=1000/p.value();if(value>=30&&value<=7200)pace.put(p.time(),new Sample(p.time(),Math.round(value)));}samples.put("pace",pace);}
         List<Lap> laps=new ArrayList<>();int previous=0;for(var e:splits.entrySet()){
@@ -38,7 +40,6 @@ public record WorkoutDetail(Map<String,List<Sample>> series,List<Lap> laps) {
         Map<String,List<Sample>> result=new TreeMap<>();samples.forEach((key,value)->result.put(key,new ArrayList<>(value.values())));return new WorkoutDetail(result,laps);
     }
     static Map<String,String> fields(String line){Map<String,String> out=new HashMap<>();for(String part:line.split(";")){int eq=part.indexOf('=');if(eq>0)out.put(part.substring(0,eq),part.substring(eq+1));}return out;}
-    static long time(String raw,long start,long end){try{long t=Math.round(Double.parseDouble(raw));if(t>=start&&t<=end)return t;if(t>=start/1000&&t<=end/1000)return t*1000;return 0;}catch(Exception e){return 0;}}
     public double speed(long time){List<Sample> values=series.getOrDefault("speed",List.of());int low=0,high=values.size()-1;while(low<=high){int mid=(low+high)>>>1;Sample p=values.get(mid);if(p.time()==time)return p.value();if(p.time()<time)low=mid+1;else high=mid-1;}return 0;}
     /** True only when protobuf's single shared timestamp vector loses no sparse samples. */
     public boolean aligned(){List<Long> times=null;for(var e:series.entrySet()){if(Set.of("speed","recoveryHeartRate").contains(e.getKey()))continue;List<Long> current=e.getValue().stream().map(Sample::time).collect(java.util.stream.Collectors.toList());if(times==null)times=current;else if(!times.equals(current))return false;}return true;}

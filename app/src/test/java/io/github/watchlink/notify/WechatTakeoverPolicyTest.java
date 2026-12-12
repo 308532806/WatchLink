@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class WechatTakeoverPolicyTest {
+    @Test public void unsupportedLayoutsAndMissingIdsKeepTheNativeCallback() {
+        assertFalse(WechatTakeoverPolicy.canProxy("k", null, null));
+        assertFalse(WechatTakeoverPolicy.canProxy("k", " ", "\n"));
+        assertFalse(WechatTakeoverPolicy.canProxy(null, "title", "text"));
+        assertFalse(WechatTakeoverPolicy.canProxy("k".repeat(2049), "title", "text"));
+        assertTrue(WechatTakeoverPolicy.canProxy("k", null, "text"));
+        assertTrue(WechatTakeoverPolicy.canProxy("k", "title", ""));
+    }
+
     @Test public void normalNotificationsReturnToNativeAfterQuietEnds() {
         assertFalse(WechatTakeoverPolicy.shouldReplace(false, false, 15, false, false));
         assertTrue(WechatTakeoverPolicy.shouldReplace(true, false, 15, false, false));

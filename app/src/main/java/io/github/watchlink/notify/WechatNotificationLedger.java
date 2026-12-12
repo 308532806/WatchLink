@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Bounded in-memory identities and fingerprints. Never retains message text or persists keys. */
 public final class WechatNotificationLedger {
-    public record Entry(int id, String proxyKey, String fingerprint, int deliveredType) {
+    public record Entry(int id, String proxyKey, String fingerprint, int deliveredType, long postTime) {
         public int notificationId(int type) { return type == 127 ? id ^ 0x00800000 : id; }
         public String notificationKey(int type) { return proxyKey + ':' + type; }
     }
@@ -18,17 +18,28 @@ public final class WechatNotificationLedger {
     private int sequence;
 
     public synchronized Entry offer(String key, String title, String text, long when) {
-        String fingerprint = digest(title + '\0' + text + '\0' + when);
+        return offer(key, title, text, when, 0, false);
+    }
+    public synchronized Entry offer(String key, String title, String text, long when, long postTime, boolean replay) {
+        String fingerprint = digest(title + '\0' + text + '\0' + when + '\0' + postTime);
         Entry old = entries.get(key);
-        if (old != null && old.fingerprint().equals(fingerprint)) return null;
+        if (old != null && old.postTime() > postTime) return null;
+        if (old != null && old.fingerprint().equals(fingerprint)) return replay ? old : null;
         Entry next = old == null
-                ? new Entry(0x574D0000 + (++sequence & 0xffff), "watchlink:wechat:" + session + ':' + sequence, fingerprint, 0)
-                : new Entry(old.id(), old.proxyKey(), fingerprint, old.deliveredType());
+                ? new Entry(0x574D0000 + (++sequence & 0xffff), "watchlink:wechat:" + session + ':' + sequence, fingerprint, 0, postTime)
+                : new Entry(old.id(), old.proxyKey(), fingerprint, old.deliveredType(), postTime);
         entries.put(key, next);
         while (entries.size() > 128) entries.remove(entries.keySet().iterator().next());
         return next;
     }
     public synchronized Entry remove(String key) { return entries.remove(key); }
+    public synchronized boolean newerThan(String key, long postTime) {
+        Entry current = entries.get(key);
+        return current != null && current.postTime() > postTime;
+    }
+    public synchronized Entry remove(String key, long postTime) {
+        return newerThan(key, postTime) ? null : entries.remove(key);
+    }
     public synchronized boolean containsProxy(String key) {
         return key != null && entries.values().stream().anyMatch(e -> e.proxyKey().equals(key));
     }
@@ -44,7 +55,7 @@ public final class WechatNotificationLedger {
         for (Map.Entry<String, Entry> item : entries.entrySet()) {
             Entry old = item.getValue();
             if (old.proxyKey().equals(key) && old.fingerprint().equals(fingerprint)) {
-                item.setValue(new Entry(old.id(), key, fingerprint, type));
+                item.setValue(new Entry(old.id(), key, fingerprint, type, old.postTime()));
                 return old;
             }
         }

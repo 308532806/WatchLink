@@ -21,7 +21,7 @@ public class NavigationParserTest {
             var p = notification(pkg, "150米后右转", "进入深南大道", false, "");
             assertNotNull(p); assertEquals("NAVIGATION", p.businessKind()); assertEquals("QUEUE", p.eventType());
             assertTrue(p.capsuleContent().contains("150米")); assertTrue(p.capsuleContent().contains("右转"));
-            assertTrue(WatchLiveTextFormatter.halfCells(p.capsuleContent()) <= 20);
+            assertTrue(p.capsuleContent().contains("进入深南大道"));
             assertNull(notification(pkg, "正在后台运行", "位置共享 前方150米右转", false, ""));
             assertNull(notification(pkg, "领券优惠", "前方150米右转", true, ""));
             assertNull(notification(pkg, "地图", "后台定位服务", false, ""));

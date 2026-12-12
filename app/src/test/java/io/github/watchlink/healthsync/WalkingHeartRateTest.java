@@ -24,6 +24,23 @@ public class WalkingHeartRateTest {
         assertNull(WalkingHeartRate.compute(minutes(10,100),beats(10,0),List.of(new WalkingHeartRate.Workout(START,START+1))));
         assertNotNull(WalkingHeartRate.compute(minutes(10,100),beats(10,0),List.of(new WalkingHeartRate.Workout(START-60_000,START))));
     }
+    @Test public void exerciseBeatAfterWalkingMinuteCannotMeetThreshold() {
+        long last = START+9*GAP;
+        var heart = new ArrayList<>(beats(9,0));
+        heart.add(new WalkingHeartRate.Beat(last+120_000,170));
+        var workout = List.of(new WalkingHeartRate.Workout(last+120_000,last+240_000));
+        assertNull(WalkingHeartRate.compute(minutes(10,100),heart,workout));
+        heart.add(new WalkingHeartRate.Beat(last+240_000,79));
+        var result = WalkingHeartRate.compute(minutes(10,100),heart,workout);
+        assertEquals(75,result.averageBpm());
+        assertEquals(last+240_000,result.timestampMs());
+    }
+    @Test public void partialMinuteInWorkoutIsExcluded() {
+        assertNull(WalkingHeartRate.compute(minutes(10,100),beats(10,0),
+                List.of(new WalkingHeartRate.Workout(START+30_000,START+45_000))));
+        assertNotNull(WalkingHeartRate.compute(minutes(10,100),beats(10,0),
+                List.of(new WalkingHeartRate.Workout(START+60_000,START+90_000))));
+    }
     @Test public void fiveMinuteBoundaryAndNearestTie() {
         for(long offset:new long[]{-300_000,300_000})assertNotNull(WalkingHeartRate.compute(minutes(10,100),beats(10,offset),List.of()));
         for(long offset:new long[]{-300_001,300_001})assertNull(WalkingHeartRate.compute(minutes(10,100),beats(10,offset),List.of()));

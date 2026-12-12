@@ -7,6 +7,63 @@ import org.junit.After;
 import static org.junit.Assert.*;
 
 public class CloudPolicyTest {
+    @Test public void nativeSummaryDatesUsePhoneCalendarAcrossMidnight() {
+        long at=java.time.Instant.parse("2026-12-31T18:00:00Z").toEpochMilli();
+        var samples=List.of(new SyncRecord(SyncRecord.OXYGEN,at,at+1,95,0,0,10,"UTC"),
+                new SyncRecord(SyncRecord.STRESS,at,at+1,35,0,0,0,"UTC"),
+                new SyncRecord(SyncRecord.HRV,at,at+1,70,0,0,0,"UTC"),
+                new SyncRecord(SyncRecord.ACTIVITY_MINUTE,at,at+60000,50,20,100,0,"UTC"));
+        var workout=new WorkoutRecord(at,at+60000,258,60000,10,1,5,70,0,0,"UTC");
+        var batch=new SyncBatch("a".repeat(64),at,at+60000,samples,List.of(workout));
+        var ranges=CloudPolicy.imported("owner",batch,java.time.ZoneId.of("Asia/Shanghai"));
+        for (String table : List.of("DBBloodOxygenSaturationDataStat","DBStressDataStatTable",
+                "DBPhysicalMentalStat","DBSportDataStat","DBOneTimeSportStat")) {
+            var day=ranges.stream().filter(r -> r.table().equals(table)).findFirst().orElseThrow();
+            assertEquals(table,20270101,day.first());
+            assertEquals(table,day.first(),day.last());
+        }
+        var totals = new SyncRecord(SyncRecord.ACTIVITY,at,at+60000,100,40,1000,0,"UTC");
+        var sourceDay = CloudPolicy.imported("owner",new SyncBatch(batch.source(),at,at+60000,
+                List.of(totals)),java.time.ZoneId.of("Asia/Shanghai"));
+        assertEquals(20261231,sourceDay.get(0).first());
+    }
+    @Test public void sourceBoundRowsKeepNativeAndSecondWatchUploadable() {
+        String source="a".repeat(64), other="b".repeat(64);
+        for (String table : List.of("DBSleepDayStat","DBSleepDataStatTable","DBPhysicalMentalStat",
+                "DBWristTemperatureStat","DBHeartRate")) {
+            var own=new CloudPolicy.Range("owner",table,1,2,20261201,20261201,source);
+            var second=new CloudPolicy.Range("owner",table,1,2,20261201,20261201,other);
+            assertEquals(2,CloudPolicy.compact(List.of(own,second)).size());
+            CloudPolicy.replace(List.of(own));
+            String sql=CloudPolicy.adaptSql("SELECT * FROM "+table+" AS x WHERE sync_status=0");
+            String field=table.contains("Physical")||table.contains("Wrist")?"data_client":"device_unique_id";
+            assertTrue(sql,sql.contains("x."+field+"='WatchLink:"+source+"'"));
+            assertFalse(sql,sql.contains(other));
+            assertTrue(sql,sql.contains("COALESCE"));
+        }
+        CloudPolicy.replace(List.of(new CloudPolicy.Range("owner","DBSportDataStat",1,2,20261201,20261201,source)));
+        String sql=CloudPolicy.adaptSql("SELECT * FROM DBSportDataStat WHERE sync_status=0");
+        assertTrue(sql.contains("BETWEEN 20261201 AND 20261201"));
+        assertFalse(sql.contains("device_unique_id"));
+    }
+    @Test public void legacyProtectionIncludesTravelDatesWithoutFillingHistoryGaps() {
+        long evening=java.time.Instant.parse("2026-12-31T18:00:00Z").toEpochMilli();
+        long morning=java.time.Instant.parse("2027-01-08T06:00:00Z").toEpochMilli();
+        var old=new CloudPolicy.Range("owner","DBStressTable",evening,evening+1,20261231,20261231);
+        var later=new CloudPolicy.Range("owner","DBStressTable",morning,morning+1,20270108,20270108);
+        var all=new ArrayList<>(CloudPolicy.legacyDays(old));
+        all.addAll(CloudPolicy.legacyDays(later));
+        assertEquals(2,CloudPolicy.compact(all).size());
+        assertEquals(20261231,all.get(0).first());
+        assertEquals(20270101,all.get(0).last());
+        assertEquals(20270107,all.get(1).first());
+        assertEquals(20270108,all.get(1).last());
+        assertEquals("DBStressDataStatTable",all.get(1).table());
+        assertTrue(CloudPolicy.legacyDays(all.get(1)).isEmpty());
+        CloudPolicy.replace(List.of(new CloudPolicy.Range("owner","DBPhysicalMentalStat",1,2,20261201,20261201)));
+        assertTrue(CloudPolicy.adaptSql("SELECT * FROM DBPhysicalMentalStat WHERE sync_status=0")
+                .contains("data_client GLOB 'WatchLink:*'"));
+    }
     @Test public void protectsActualNativeSleepDayAcrossEveningAndYearBoundary() {
         long at = java.time.Instant.parse("2026-12-31T21:00:00Z").toEpochMilli();
         long end = at + 3600000;

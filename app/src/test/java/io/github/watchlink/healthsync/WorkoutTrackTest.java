@@ -1,6 +1,15 @@
 package io.github.watchlink.healthsync;
 import org.junit.Test;import static org.junit.Assert.*;import java.util.*;
 public class WorkoutTrackTest {
+ @Test public void nativeSpeedUsesSinglePrecisionButOtherGpsColumnsStayStrict(){
+  double expected = 1000d / 3;
+  double decoded = Double.parseDouble(Float.toString((float)expected));
+  assertTrue(OHealthWorkoutFiles.sameValue("gps",9,expected,decoded));
+  assertFalse(OHealthWorkoutFiles.sameValue("gps",4,expected,Math.nextUp((float)expected)));
+  assertFalse(OHealthWorkoutFiles.sameValue("gps",6,120,120.000005));
+  assertFalse(OHealthWorkoutFiles.sameValue("gps",0,1800000000000L,1800000000001L));
+  assertFalse(OHealthWorkoutFiles.sameValue("gps",4,expected,Double.NaN));
+ }
  @Test public void legacyVendorDeclaresCoordinatesWithoutGuessingLocation(){assertEquals("GCJ02",WorkoutTrack.coordinate("","AMAP",false));assertEquals("WGS84",WorkoutTrack.coordinate("","GOOGLE",false));assertEquals("",WorkoutTrack.coordinate("","HMS",false));assertEquals("",WorkoutTrack.coordinate("","AMAP",true));assertEquals("WGS84",WorkoutTrack.coordinate("WGS84","AMAP",true));}
  @Test public void cloudLocationTimestampLivesInKeyWithZeroTime(){long t=1800000000000L;var track=WorkoutTrack.parse("tp=lbs;k=1800000000;lat=30;lon=120;alt=5;t=0;\ntp=lbs;k=1800000001000;lat=30.1;lon=120.1;alt=5;t=0;","WGS84",t,t+3000);assertEquals(2,track.points().size());assertEquals(t+1000,track.points().get(1).time());}
  @Test public void timestampsAndCoordinateSystemArePreserved()throws Exception {

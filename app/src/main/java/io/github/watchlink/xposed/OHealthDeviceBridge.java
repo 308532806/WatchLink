@@ -61,11 +61,13 @@ final class OHealthDeviceBridge implements AutoCloseable {
     private Field itemData;private Object unit;
     private Object selfEvent;
     private Field devices,selectedId;
-    private record Snapshot(String account,Bundle data,byte[] imageBytes,Bitmap image){}
+    private record Snapshot(String account, Bundle data, byte[] imageBytes, Bitmap image, long readAt) {
+        boolean fresh() { return SystemClock.elapsedRealtime() - readAt < 60_000; }
+    }
     private static final class State {Object event,info,wrapper;Snapshot snapshot;long requested;boolean pending,attempted;String id,previousSelection;}
     OHealthDeviceBridge(XposedInterface m,ClassLoader l,Context a,SharedPreferences s,OHealthUiBridge o){module=m;loader=l;app=a;settings=s;owner=o;worker.allowCoreThreadTimeOut(true);}
     private boolean enabled(){return ready&&!closed&&io.github.watchlink.healthsync.HealthSyncConfig.option(settings,HealthSyncConfig.DEVICE,false);}
-    private boolean valid(State state){try{return enabled()&&state!=null&&state.snapshot!=null&&state.snapshot.account.equals(owner.account());}catch(Exception e){return false;}}
+    private boolean valid(State state){try{return enabled()&&state!=null&&state.snapshot!=null&&state.snapshot.fresh()&&state.snapshot.account.equals(owner.account());}catch(Exception e){return false;}}
 
     void install(Map<String,String> symbols)throws Exception {
         // Do not expose an unhooked native hardware action after partial resolution.
@@ -110,7 +112,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
         selected=uniqueMethod(controllerType,infoType);
         hooks.add(HealthSyncHooks.hook(module,refresh,"healthsync.device.native.refresh").intercept(chain->{
             Object controller=chain.getThisObject();State state=controllers.computeIfAbsent(controller,k->new State());state.event=chain.getArg(0);
-            if(enabled()&&state.snapshot==null&&latest!=null)try{if(latest.account.equals(owner.account()))state.snapshot=latest;}catch(Exception ignored){}
+            if(enabled()&&state.snapshot==null&&latest!=null&&latest.fresh())try{if(latest.account.equals(owner.account()))state.snapshot=latest;}catch(Exception ignored){}
             try{if(valid(state)){project(controller,state);if(selected.invoke(controller)==state.info&&hasAttachedHeader(controller)){repaintAttached(controller,state);return null;}}else{detach(controller,state);if(enabled())request(controller);if(state.pending&&!state.attempted&&selected.invoke(controller)==null)return null;}}catch(Exception e){failure("PROJECT",e);}
             return chain.proceed();
         }));
@@ -166,7 +168,7 @@ final class OHealthDeviceBridge implements AutoCloseable {
         State state=controllers.computeIfAbsent(controller,k->new State());
         if(!enabled()){try{detach(controller,state);refresh(controller,state);}catch(Exception e){failure("DISABLE",e);}return;}
         long cooldown=state.snapshot==null?5000:30000;
-        if(state.pending||SystemClock.elapsedRealtime()-state.requested<cooldown)return;
+        if(state.pending||state.requested!=0&&SystemClock.elapsedRealtime()-state.requested<cooldown)return;
         state.pending=true;state.requested=SystemClock.elapsedRealtime();
         String imageRevision=settings.getString(io.github.watchlink.appearance.WatchImageConfig.KEY,"");
         worker.execute(()->{try{
@@ -174,11 +176,21 @@ final class OHealthDeviceBridge implements AutoCloseable {
             if(!value.getString("identity","").matches("[0-9a-f]{64}"))throw new IllegalStateException("DEVICE_IDENTITY_MISSING");
             byte[] bytes=value.getByteArray("image");Snapshot prior=state.snapshot;
             Bitmap image=bytes==null?(!value.getBoolean("imageResolved")&&prior!=null&&Objects.equals(prior.data.getString("identity"),value.getString("identity"))?prior.image:null):(prior!=null&&prior.image!=null&&Arrays.equals(prior.imageBytes,bytes)?prior.image:BitmapFactory.decodeByteArray(bytes,0,bytes.length));
-            Snapshot snapshot=new Snapshot(account,value,bytes,image);
+            Snapshot snapshot=new Snapshot(account,value,bytes,image,SystemClock.elapsedRealtime());
             main.post(()->{state.pending=false;state.attempted=true;try{if(!enabled()||!account.equals(owner.account()))return;
                 if(!Objects.equals(imageRevision,settings.getString(io.github.watchlink.appearance.WatchImageConfig.KEY,""))){state.requested=0;request(controller);return;}
-                boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;latest=snapshot;project(controller,state);if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
-        }catch(Exception e){main.post(()->{state.pending=false;state.attempted=true;if(!closed)try{refresh(controller,state);}catch(Exception retry){failure("FALLBACK",retry);}});failure("READ",e);}});
+                boolean wasAttached=valid(state)&&hasAttachedHeader(controller);state.snapshot=snapshot;latest=snapshot;project(controller,state);
+                var weak = new java.lang.ref.WeakReference<>(controller);
+                main.postDelayed(() -> {
+                    Object target = weak.get();
+                    if (!closed && target!=null && state.snapshot==snapshot && !snapshot.fresh()) {
+                        try {
+                            if (hasAttachedHeader(target)) refresh(target,state);
+                        } catch(Exception e) { failure("REFRESH",e); }
+                    }
+                }, 60_000);
+                if(wasAttached)repaintAttached(controller,state);else{refresh(controller,state);ProbeLog.info("HEALTH_SYNC_DEVICE_NATIVE_VISIBLE");}}catch(Exception e){failure("REFRESH",e);}});
+        }catch(Exception e){main.post(()->{state.pending=false;state.attempted=true;if(!closed)try{if(latest==state.snapshot)latest=null;detach(controller,state);state.snapshot=null;refresh(controller,state);}catch(Exception retry){failure("FALLBACK",retry);}});failure("READ",e);}});
     }
 
     @SuppressWarnings("unchecked") private void project(Object controller,State state)throws Exception {
@@ -291,14 +303,20 @@ final class OHealthDeviceBridge implements AutoCloseable {
         if(SettingsPageRoute.accept(page)!=null)intent.putExtra(SettingsPageRoute.EXTRA,page);
         try{context.startActivity(intent,android.app.ActivityOptions.makeCustomAnimation(app.createPackageContext(BuildConfig.APPLICATION_ID,0),io.github.watchlink.R.anim.watchlink_enter,io.github.watchlink.R.anim.watchlink_behind).toBundle());}catch(android.content.pm.PackageManager.NameNotFoundException|ActivityNotFoundException|SecurityException e){failure("OPEN",e);}
     }
+    private SharedPreferences currentStatus(){
+        try {
+            return HealthSyncBridge.statusFor(app, settings, io.github.watchlink.healthsync.HuaweiHealthReader.hash(owner.account()));
+        } catch (Exception unavailable) { return null; }
+    }
     private String deviceActionsTitle(){
-        long at=app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).getLong("at",0);
-        return "手表管理"+(at>0?" · 最近同步 "+DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())):"");
+        var status=currentStatus();
+        long at=status==null?0:status.getLong("successAt",0);
+        return "手表管理"+(at>0?" · 最近成功同步 "+DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())):"");
     }
     private void actions(Context context,State state){if(!valid(state))return;new AlertDialog.Builder(context).setTitle(deviceActionsTitle()).setItems(new String[]{"立即同步健康数据","打开华为运动健康","打开 WatchLink"},(d,n)->{if(!valid(state))return;if(n==0)HealthSyncWake.send(app);else if(n==1)openHuawei(context);else openWatchLink(context,null);}).show();}
     private void about(Context context,State state){
-        Bundle b=state.snapshot.data;String status=app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).getString("status","");
-        String first=status==null?"":status.split("\\n",2)[0];String summary=first.matches("同步窗口：完成 [0-9]+，内容未变 [0-9]+，未完成 [0-9]+")?first:"尚无同步结果摘要";
+        Bundle b=state.snapshot.data;var prefs=currentStatus();String status=prefs==null?"":prefs.getString("status","");
+        String first=status==null?"":status.split("\\n",2)[0];String summary=first.isBlank()?"尚无同步结果摘要":first;
         new AlertDialog.Builder(context).setTitle("关于手表与同步").setMessage(b.getString("name","华为手表")+"\n"+b.getString("model","")+"\n"+(b.getBoolean("connected")?"已连接":"已断开连接")+" · "+(b.getInt("battery",-1)<0?"电量未知":b.getInt("battery")+"%")+(b.getBoolean("charging")?" · 充电中":"")+"\n"+summary).setPositiveButton("立即同步",(d,n)->{if(valid(state))HealthSyncWake.send(app);}).setNeutralButton("打开华为运动健康",(d,n)->openHuawei(context)).setNegativeButton("关闭",null).show();
     }
     private void openHuawei(Context context){HuaweiDeviceRoute.open(new HuaweiDeviceRoute.Launcher(){

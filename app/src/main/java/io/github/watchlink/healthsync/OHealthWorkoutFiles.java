@@ -45,7 +45,17 @@ public final class OHealthWorkoutFiles {
         JSONObject actual=new JSONObject(json);for(var e:columns(r).entrySet()){
             String[] expected=e.getValue().split(","),found=actual.optString(e.getKey(),"").split(",");if(expected.length!=found.length){io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_DATA_DIFF field="+e.getKey()+" expected="+expected.length+" actual="+found.length);return false;}
             int header=Integer.parseInt(expected[0])+1;
-            for(int i=0;i<expected.length;i++){if(i<header){if(!expected[i].equals(found[i])){io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_HEADER_DIFF field="+e.getKey()+" index="+i);return false;}}else if(Math.abs(Double.parseDouble(expected[i])-Double.parseDouble(found[i]))>(e.getKey().equals("gps")?.000002:.01)){io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_VALUE_DIFF field="+e.getKey()+" index="+i);return false;}}
+            for(int i=0;i<expected.length;i++){if(i<header){if(!expected[i].equals(found[i])){io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_HEADER_DIFF field="+e.getKey()+" index="+i);return false;}}else if(!sameValue(e.getKey(),i-header,Double.parseDouble(expected[i]),Double.parseDouble(found[i]))){io.github.watchlink.alarm.probe.ProbeLog.info("HEALTH_SYNC_WORKOUT_VALUE_DIFF field="+e.getKey()+" index="+i);return false;}}
         }return true;
+    }
+    static boolean sameValue(String key, int index, double expected, double actual) {
+        if (!Double.isFinite(expected) || !Double.isFinite(actual)) return false;
+        if (!key.equals("gps")) return Math.abs(expected - actual) <= .01;
+        // Native protobuf stores coordinates in millionths of a degree and speed as float.
+        return switch (index % 5) {
+            case 1, 2 -> Math.abs(expected - actual) <= .000002;
+            case 4 -> Float.isFinite((float)expected) && (float)expected == (float)actual;
+            default -> expected == actual;
+        };
     }
 }

@@ -203,7 +203,7 @@ public final class OHealthWriter {
         inserted+=changes.size();ProbeLog.info("HEALTH_SYNC_ACTIVITY_MINUTES_VERIFIED count="+minutes.size()+" changed="+changes.size());
     }
     private void verifyActivity(List<SyncRecord> records,long from,long until)throws Exception {
-        if(records.stream().noneMatch(r->r.kind()==SyncRecord.ACTIVITY_MINUTE))return;
+        if(records.stream().noneMatch(r->r.kind()==SyncRecord.ACTIVITY_MINUTE||r.kind()==SyncRecord.ACTIVITY))return;
         guard();int exact=0,additional=0;
         for(var r:records)if(r.kind()==SyncRecord.ACTIVITY) {
             if(!matches(r))throw new IllegalStateException("ACTIVITY_DAY_READBACK_MISMATCH");
@@ -211,6 +211,10 @@ public final class OHealthWriter {
                 if(!c.moveToFirst()||c.getLong(0)<r.value()||c.getLong(1)<r.distance()||c.getLong(2)<r.calories())throw new IllegalStateException("ACTIVITY_NATIVE_TOTAL_BELOW_SOURCE");
                 if(c.getLong(0)==r.value()&&c.getLong(1)==r.distance()&&c.getLong(2)==r.calories())exact++;else additional++;
             }
+        }
+        if (records.stream().noneMatch(r -> r.kind() == SyncRecord.ACTIVITY_MINUTE)) {
+            ProbeLog.info("HEALTH_SYNC_ACTIVITY_TOTALS_VERIFIED exactTotalDays="+exact+" additionalNativeDays="+additional);
+            return;
         }
         Object option=type("com.heytap.databaseengine.option.DataReadOption").getConstructor().newInstance();
         set(option,"setSsoid",account);set(option,"setDataTable",1001);set(option,"setStartTime",from);set(option,"setEndTime",until-1);set(option,"setGroupUnitType",11);set(option,"setReadSportMode",-2);
@@ -747,7 +751,7 @@ public final class OHealthWriter {
         });
     }
     private boolean uploadsAllowed() {
-        return settings.getBoolean(HealthSyncConfig.CLOUD, true);
+        return settings.getBoolean(HealthSyncConfig.CLOUD, HealthSyncConfig.CLOUD_DEFAULT);
     }
 
     private void protect(SyncBatch rows) throws Exception {

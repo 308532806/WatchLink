@@ -885,7 +885,7 @@ private fun LazyListScope.livePage(
     val liveSummary = when {
         !state.canToggleLiveWindow -> "请先启用模块或打开运动健康"
         needsUmsScope -> "需授权「智慧服务」以读取流体云"
-        else -> "静默同步取餐码、外卖、打车、导航、出行、快递与排号"
+        else -> "保留流体云原文，静默同步取餐、配送、打车、导航、行程、影票和排号。请在华为运动健康允许对应应用通知"
     }
     val gameSummary = when {
         !state.canToggleGameFlashback -> "请先启用模块或打开运动健康"
@@ -2201,7 +2201,7 @@ private fun RingHistoryItem(
                 })
             }
             when (close) {
-                "OUTBOUND" -> add("手机响铃结束后，手表提醒已自动关闭。")
+                "OUTBOUND" -> add("手机响铃结束后，手表提醒已提交关闭请求。")
                 "SENT" -> add("已通知手表关闭本次提醒。")
                 "UNCERTAIN" -> add("手表提醒关闭结果待核对。")
             }
@@ -2535,11 +2535,11 @@ private fun liveResultSimple(result: String?, source: String?): String {
         else -> ""
     }
     val msg = when (result) {
-        "OPENED" -> "已弹出实况窗"
+        "OPENED" -> "已提交实况窗"
         "SUBMITTED" -> "已提交实况窗状态（未确认手表展示）"
         "PENDING_RETRY" -> "实况窗状态待重试或重连恢复"
-        "UPDATED" -> "已静默更新"
-        "CLOSED" -> "已自动关闭"
+        "UPDATED" -> "已提交静默更新"
+        "CLOSED" -> "已提交关闭请求"
         "WATCH_DISCONNECTED" -> "未连接手表"
         "UNSUPPORTED_WATCH" -> "手表不支持"
         "DISABLED" -> "开关已关闭"
@@ -2563,9 +2563,9 @@ private fun liveDiagnosticsText(health: HealthHostControl.Reply?): String {
 
 private fun liveTestStateSummary(state: String, mode: String): String = when (state) {
     "IDLE" -> "发送模拟配送实况窗（35% 弹窗 → 6 秒静默更新至 80% → 14 秒关闭）。"
-    "OPENED" -> "已弹出 35% 模拟实况窗（${dispatchModeText(mode)}），6 秒后更新…"
-    "UPDATED" -> "已静默更新至 80%，即将自动关闭…"
-    "CLOSED" -> "实况窗测试已完成并关闭（${dispatchModeText(mode)}）。"
+    "OPENED" -> "已提交 35% 模拟实况窗（${dispatchModeText(mode)}），6 秒后更新…"
+    "UPDATED" -> "已提交 80% 静默更新，即将自动关闭…"
+    "CLOSED" -> "已提交测试实况窗关闭请求（${dispatchModeText(mode)}）。"
     "WATCH_UNAVAILABLE" -> "未检测到支持实况窗的已连接手表。"
     else -> "测试未成功，请确认手表连接或热重载后重试。"
 }

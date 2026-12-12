@@ -67,11 +67,11 @@ public final class WifiNetworkRecord {
      */
     public boolean isSupportedByWatch() {
         byte[] ssidBytes = ssid.getBytes(StandardCharsets.UTF_8);
-        if (ssidBytes.length == 0 || ssidBytes.length > 127) return false;
+        if (ssidBytes.length == 0 || ssidBytes.length > MAX_SSID_BYTES) return false;
         byte[] passBytes = password.getBytes(StandardCharsets.UTF_8);
         if (passBytes.length > MAX_PASSWORD_BYTES) return false;
         return switch (encodeType) {
-            case ENCODE_OPEN -> true;
+            case ENCODE_OPEN -> passBytes.length == 0;
             case ENCODE_WEP, ENCODE_PSK, ENCODE_SAE -> passBytes.length > 0;
             default -> false;
         };
@@ -115,7 +115,7 @@ public final class WifiNetworkRecord {
     public static int normalizeEncodeType(int encodeType) {
         return switch (encodeType) {
             case ENCODE_OPEN, ENCODE_WEP, ENCODE_PSK, ENCODE_EAP, ENCODE_SAE -> encodeType;
-            default -> ENCODE_OPEN;
+            default -> -1;
         };
     }
 

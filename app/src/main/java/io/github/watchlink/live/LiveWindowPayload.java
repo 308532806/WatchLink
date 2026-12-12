@@ -109,10 +109,9 @@ public record LiveWindowPayload(
 
     private static final int PROGRESS_COLOR = 0xFF317AF7;
     private static final int PROGRESS_BG_COLOR = 0x19000000;
-    private static final int MAX_TITLE_LEN = 48;
-    private static final int MAX_TEXT_LEN = 120;
-    private static final int MAX_CAPSULE_TITLE_LEN = 20;
-    private static final int MAX_CAPSULE_CONTENT_LEN = 24;
+    // Bound IPC volume (32 cards per refresh page), not the watch's display width.
+    private static final int MAX_TITLE_LEN = 256;
+    private static final int MAX_TEXT_LEN = 512;
     private static final int MAX_KEY_LEN = 160;
 
     public LiveWindowPayload {
@@ -131,24 +130,15 @@ public record LiveWindowPayload(
         if (title.isEmpty() && !text.isEmpty()) {
             title = truncate(text, MAX_TITLE_LEN);
         }
-        capsuleTitle = sanitizeText(capsuleTitle, MAX_CAPSULE_TITLE_LEN);
-        if (capsuleTitle.isEmpty()) capsuleTitle = truncate(title, MAX_CAPSULE_TITLE_LEN);
-        capsuleContent = sanitizeText(capsuleContent, MAX_CAPSULE_CONTENT_LEN);
-        if (capsuleContent.isEmpty()) capsuleContent = truncate(text.isEmpty() ? title : text, MAX_CAPSULE_CONTENT_LEN);
+        capsuleTitle = sanitizeText(capsuleTitle, MAX_TITLE_LEN);
+        if (capsuleTitle.isEmpty()) capsuleTitle = truncate(title, MAX_TITLE_LEN);
+        capsuleContent = sanitizeText(capsuleContent, MAX_TEXT_LEN);
+        if (capsuleContent.isEmpty()) capsuleContent = truncate(text.isEmpty() ? title : text, MAX_TEXT_LEN);
         eventType = normalizeEvent(eventType);
         businessKind = normalizeBusiness(businessKind, source, stableKey, eventType);
         progress = progress < 0 ? -1 : Math.min(100, progress);
         operation = (operation == OP_CREATE || operation == OP_UPDATE || operation == OP_CLOSE)
                 ? operation : OP_UPDATE;
-        if (EVENT_PICK_UP.equals(eventType) && !SOURCE_CLOCK_TIMER.equals(source) && operation != OP_CLOSE) {
-            title = WatchLiveTextFormatter.compactPickupLine(title);
-            text = WatchLiveTextFormatter.compactPickupLine(text);
-            WatchLiveTextFormatter.Pair cap = WatchLiveTextFormatter.compactPickupCapsule(capsuleTitle, capsuleContent);
-            capsuleTitle = cap.title();
-            capsuleContent = cap.content();
-            if (title.isEmpty() && !text.isEmpty()) title = text;
-            if (capsuleContent.isEmpty() && !text.isEmpty()) capsuleContent = text;
-        }
     }
 
     public boolean isValidForOpenOrUpdate() {
@@ -369,16 +359,26 @@ public record LiveWindowPayload(
                 prevSpace = false;
             }
             sb.append(c);
-            if (sb.length() >= maxLen) break;
+            if (sb.length() > maxLen) break;
         }
         int end = sb.length();
         while (end > 0 && sb.charAt(end - 1) == ' ') end--;
-        return sb.substring(0, end);
+        return truncate(sb.substring(0, end), maxLen);
     }
 
     private static String truncate(String s, int maxLen) {
         if (s == null || s.length() <= maxLen) return s == null ? "" : s;
-        return s.substring(0, maxLen).trim();
+        int end = maxLen - 1;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) end--;
+        // Never publish a cut-off ticket, parcel or flight identifier as a usable code.
+        if (identifierChar(s.charAt(end))) {
+            while (end > 0 && identifierChar(s.charAt(end - 1))) end--;
+        }
+        return s.substring(0, end).trim() + "…";
+    }
+
+    private static boolean identifierChar(char c) {
+        return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '-' || c == '·';
     }
 
     private static void field(StringBuilder sb, String key, String value) {

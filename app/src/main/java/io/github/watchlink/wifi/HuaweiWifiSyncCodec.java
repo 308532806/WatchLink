@@ -31,10 +31,10 @@ public final class HuaweiWifiSyncCodec {
         }
         byte[] ssidBytes = record.ssid().getBytes(StandardCharsets.UTF_8);
         byte[] passwordBytes = record.password().getBytes(StandardCharsets.UTF_8);
-        if (ssidBytes.length == 0 || ssidBytes.length > 127) {
+        if (ssidBytes.length == 0 || ssidBytes.length > WifiNetworkRecord.MAX_SSID_BYTES) {
             throw new IllegalArgumentException("SSID byte length out of bounds");
         }
-        if (passwordBytes.length > 127) {
+        if (passwordBytes.length > WifiNetworkRecord.MAX_PASSWORD_BYTES) {
             throw new IllegalArgumentException("Password byte length out of bounds");
         }
 

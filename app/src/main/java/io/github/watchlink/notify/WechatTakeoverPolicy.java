@@ -4,6 +4,11 @@ package io.github.watchlink.notify;
 public final class WechatTakeoverPolicy {
     private WechatTakeoverPolicy() {}
 
+    public static boolean canProxy(String key, String title, String text) {
+        return key != null && !key.isBlank() && key.length() <= 2048
+                && ((title != null && !title.isBlank()) || (text != null && !text.isBlank()));
+    }
+
     /** Normal messages retain the host's native action/identity pipeline. */
     public static boolean shouldReplace(boolean healthQuiet, boolean modeQuiet, int reminderStatus,
                                         boolean stagedQuiet, boolean burstQuiet) {

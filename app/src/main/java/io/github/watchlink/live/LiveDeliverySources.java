@@ -64,11 +64,15 @@ public final class LiveDeliverySources {
             a = new Alias(g, p, now); aliases.put(a.key, a); g.members.put(a.key, a);
         } else { g = a.group; a.payload = p; a.seen = now; }
         int stage = DeliveryStage.of(p);
+        boolean newer = g.last == null || p.observedElapsed() > g.last.observedElapsed();
+        boolean late = g.last != null && p.observedElapsed() >= 0 && p.observedElapsed() < g.last.observedElapsed();
+        // A terminal order without an ID cannot pin a reused notification to "delivered" forever.
+        if (!late && !DeliveryIdentity.valid(p.deliveryIdentity()) && changed && g.stage == 6
+                && (stage == 1 || stage == 2)) g.stage = 0;
         boolean olderStage = stage > 0 && stage < g.stage;
-        // A first observation of a second template is not evidence that it is newer. A real stage
-        // advance wins immediately; later changes at the same stage can update ETA and distance.
-        boolean select = !olderStage && (g.last == null || g.awaitingFresh || stage > g.stage
-                || (!first && changed));
+        boolean preferUms = g.last != null && "UMS".equals(p.source()) && !"UMS".equals(g.last.source());
+        boolean select = !late && !olderStage && (g.last == null || g.awaitingFresh || stage > g.stage
+                || changed && (!first || newer || preferUms));
         if (select) {
             g.stage = Math.max(g.stage, stage);
             g.last = p.withStableKey(g.canonical);

@@ -7,8 +7,9 @@ import java.util.Map;
 
 /** Bounded, single-owner handoff. A late peer cannot claim a notification already returned to native. */
 public final class NotificationHandoff<T> {
-    private record Pending<T>(String key, String session, T value, long deadline) {}
+    private record Pending<T>(String key, String session, T value, long deadline, long postTime) {}
     private final Map<Long, Pending<T>> pending = new LinkedHashMap<>();
+    private final Map<Long, Pending<T>> reserved = new LinkedHashMap<>();
     private final int capacity;
     private final long timeoutMs;
     private final long leaseMs;
@@ -56,20 +57,35 @@ public final class NotificationHandoff<T> {
 
     /** Zero means the caller retains ownership and must use the native path. */
     public synchronized long offer(String key, T value, long now) {
+        return offer(key, value, now, 0);
+    }
+
+    public synchronized long offer(String key, T value, long now, long postTime) {
         if (closed || key == null || value == null) return 0;
-        remove(key); // A newer Android update supersedes its pending predecessor.
-        if (pending.size() >= capacity) return 0;
+        remove(key, postTime);
+        if (pending.size() + reserved.size() >= capacity) return 0;
         long token = ++sequence;
-        pending.put(token, new Pending<>(key, isReady(now) ? session : null, value, now + timeoutMs));
+        pending.put(token, new Pending<>(key, isReady(now) ? session : null, value, now + timeoutMs, postTime));
         return token;
     }
 
     public synchronized T claim(long token, String peer, long now) {
+        if (!reserve(token, peer, now)) return null;
+        return reserved.remove(token).value();
+    }
+
+    /** Stop timeout recovery while dispatch is in progress. Only a definite refusal can resume native. */
+    public synchronized boolean reserve(long token, String peer, long now) {
         Pending<T> item = pending.get(token);
         if (closed || item == null || peer == null || peer.isEmpty() || now >= item.deadline()
-                || (item.session() != null && !item.session().equals(peer))) return null;
-        pending.remove(token);
-        return item.value();
+                || (item.session() != null && !item.session().equals(peer))) return false;
+        reserved.put(token, pending.remove(token));
+        return true;
+    }
+
+    public synchronized T finish(long token, boolean definitelyUnsent) {
+        Pending<T> item = reserved.remove(token);
+        return item != null && definitelyUnsent ? item.value() : null;
     }
 
     public synchronized T release(long token) {
@@ -81,7 +97,12 @@ public final class NotificationHandoff<T> {
 
     /** Dismissal cancels both late claims and native fallback. */
     public synchronized void remove(String key) {
-        pending.values().removeIf(item -> item.key().equals(key));
+        remove(key, Long.MAX_VALUE);
+    }
+
+    public synchronized void remove(String key, long postTime) {
+        pending.values().removeIf(item -> item.key().equals(key) && item.postTime() <= postTime);
+        reserved.values().removeIf(item -> item.key().equals(key) && item.postTime() <= postTime);
     }
 
     public synchronized List<T> drain() {
@@ -94,6 +115,7 @@ public final class NotificationHandoff<T> {
     public synchronized List<T> close() {
         closed = true;
         session = null;
+        reserved.clear();
         return drain();
     }
 }

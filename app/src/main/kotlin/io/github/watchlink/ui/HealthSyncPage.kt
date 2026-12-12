@@ -19,30 +19,6 @@ import io.github.watchlink.healthsync.HealthSyncConfig
 import io.github.watchlink.healthsync.HealthSyncControl
 import io.github.watchlink.setup.ModuleScope
 
-private data class SyncOptionSpec(
-    val key: String,
-    val title: String,
-    val summary: String,
-)
-
-private val dailySyncOptions = listOf(
-    SyncOptionSpec(HealthSyncConfig.ACTIVITY, "每日活动", "步数、热量与活动时长"),
-    SyncOptionSpec(HealthSyncConfig.HEART, "心率", "连续、静息、睡眠与步行平均心率"),
-    SyncOptionSpec(HealthSyncConfig.OXYGEN, "血氧", "单次与连续血氧饱和度"),
-    SyncOptionSpec(HealthSyncConfig.STRESS, "压力", "全天压力评估记录"),
-    SyncOptionSpec(HealthSyncConfig.SLEEP, "睡眠", "睡眠分期与夜间呼吸率"),
-    SyncOptionSpec(HealthSyncConfig.HRV, "HRV", "心率变异性（RMSSD）"),
-)
-
-private val specialtySyncOptions = listOf(
-    SyncOptionSpec(HealthSyncConfig.WORKOUT, "运动记录", "锻炼数据、心率与轨迹，自动补齐历史"),
-    SyncOptionSpec(HealthSyncConfig.SCALE, "体重与体脂", "体重秤与身体成分，自动补齐历史"),
-    SyncOptionSpec(HealthSyncConfig.WRIST, "皮肤温度与体温", "近 1 年腕温趋势与本地体温页面"),
-    SyncOptionSpec(HealthSyncConfig.ECG, "心电图（ECG）", "原始波形与华为心律结论，自动补齐历史"),
-)
-
-internal val allHealthSyncMetricKeys: List<String> = (dailySyncOptions + specialtySyncOptions).map { it.key }
-
 internal fun LazyListScope.healthSyncPage(
     state: WatchLinkUiState,
     onRefresh: () -> Unit,
@@ -68,14 +44,13 @@ private fun HealthSyncContent(
 
     var overrides by remember(settings) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     fun checked(key: String): Boolean =
-        overrides[key] ?: settings?.toggle(key) ?: (key == HealthSyncConfig.CLOUD)
+        overrides[key] ?: settings?.toggle(key) ?: (key == HealthSyncConfig.CLOUD && HealthSyncConfig.CLOUD_DEFAULT)
 
     val masterEnabled = overrides[HealthSyncConfig.ENABLED] ?: state.effectiveHealthSyncEnabled
     val deviceEnabled = checked(HealthSyncConfig.DEVICE)
     val nativePanelEnabled = checked(HealthSyncConfig.NATIVE_PANEL)
     val myDevicesCardEnabled = scope?.remoteMyDevicesCardEnabled() == true
     val cloudEnabled = checked(HealthSyncConfig.CLOUD)
-    val enabledMetricCount = allHealthSyncMetricKeys.count { checked(it) }
 
     val needsScope = (masterEnabled || deviceEnabled || nativePanelEnabled) && ohealthInstalled &&
         scope?.frameworkConnected() == true && !ohealthGranted
@@ -111,21 +86,7 @@ private fun HealthSyncContent(
         ModuleScope.writeHealthSyncSwitch(key, value) { ok ->
             if (ok) {
                 overrides = overrides + (key to value)
-                onRefresh()
-            } else {
-                saveNotice = "保存失败，请检查 LSPosed 框架连接"
-            }
-            saving = false
-        }
-    }
-
-    fun enableAllMetrics() {
-        if (!ohealthInstalled || saving) return
-        saving = true
-        saveNotice = null
-        ModuleScope.writeHealthSyncSwitches(allHealthSyncMetricKeys, true) { ok ->
-            if (ok) {
-                overrides = overrides + allHealthSyncMetricKeys.associateWith { true }
+                if (key == HealthSyncConfig.ENABLED) lastSyncRaw = null
                 onRefresh()
             } else {
                 saveNotice = "保存失败，请检查 LSPosed 框架连接"
@@ -151,9 +112,8 @@ private fun HealthSyncContent(
         !ohealthInstalled -> "未检测到 OPPO 健康"
         !remoteReady -> "请先在 LSPosed 启用模块并勾选宿主"
         masterEnabled && needsScope -> "需授权「OPPO 健康」作用域"
-        masterEnabled -> "自动同步华为数据，每 15 分钟补查；暂停 OPPO 手机计步并隐藏手机测量入口"
-        enabledMetricCount > 0 -> "已选 $enabledMetricCount 项内容，开启后自动同步"
-        else -> "将华为运动健康数据同步至 OPPO 健康"
+        masterEnabled -> "同步全部数据，每 15 分钟补查。OPPO 手机计步已停用，手机测量入口已隐藏"
+        else -> "导入全部健康数据和历史记录，同时停用 OPPO 手机计步并隐藏手机测量入口"
     }
 
     val (syncHeadline, syncDetail) = parseSyncStatus(lastSyncRaw)
@@ -164,17 +124,23 @@ private fun HealthSyncContent(
     ) {
         BasicComponent(
             title = "待测试功能（不稳定）",
-            summary = "关闭同步后，OPPO 健康仍会保留已导入的数据。" +
-                if (cloudEnabled) "当前允许上传 OPPO 云，可在下方关闭。" else "新导入的数据仅保存在本机。",
+            summary = "同步活动、心率、血氧、压力、睡眠、HRV、运动轨迹、体重体脂、温度和心电图。自动补齐可用历史，关闭后保留已导入数据。睡眠评分由 OPPO 健康计算。",
         )
-        // 1. Master switch, conditional scope authorization, and primary manual sync action
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                title = "开启健康数据同步",
+                title = "同步全部数据并停用手机计步",
                 summary = masterSummary,
                 checked = masterEnabled,
                 enabled = canToggleMaster,
                 onCheckedChange = { saveToggle(HealthSyncConfig.ENABLED, it) },
+            )
+            HorizontalDivider()
+            SwitchRow(
+                title = "允许同步到 OPPO 云",
+                summary = "仅影响新导入的数据。关闭后仅在本机保存，重新开启不会补传已受保护的记录。",
+                checked = cloudEnabled,
+                enabled = canEdit,
+                onCheckedChange = { saveToggle(HealthSyncConfig.CLOUD, it) },
             )
             ExpandableSection(visible = saveNotice != null) {
                 saveNotice?.let { err ->
@@ -207,7 +173,6 @@ private fun HealthSyncContent(
                 HorizontalDivider()
                 val actionSummary = when {
                     syncing -> "正在同步，请保持两端健康应用在后台运行…"
-                    enabledMetricCount == 0 -> "尚未开启同步内容，点击右侧一键全选"
                     syncHeadline != null -> if (syncDetail != null) {
                         "$syncHeadline · 点击${if (showSyncDetail) "收起" else "展开"}详情"
                     } else {
@@ -222,19 +187,11 @@ private fun HealthSyncContent(
                         { showSyncDetail = !showSyncDetail }
                     } else null,
                     endActions = {
-                        if (enabledMetricCount == 0) {
-                            TextButton(
-                                text = "一键全选",
-                                onClick = ::enableAllMetrics,
-                                enabled = canEdit,
-                            )
-                        } else {
-                            TextButton(
-                                text = if (syncing) "同步中…" else "同步",
-                                onClick = ::triggerSyncNow,
-                                enabled = !syncing && !saving,
-                            )
-                        }
+                        TextButton(
+                            text = if (syncing) "同步中…" else "同步",
+                            onClick = ::triggerSyncNow,
+                            enabled = !syncing && !saving,
+                        )
                     },
                 )
                 ExpandableSection(visible = showSyncDetail && !syncDetail.isNullOrBlank()) {
@@ -250,37 +207,6 @@ private fun HealthSyncContent(
             }
         }
 
-        // 2. Daily health metrics (7-day sync window)
-        SectionTitle("日常健康 · 自动补齐历史")
-        Card(Modifier.fillMaxWidth()) {
-            dailySyncOptions.forEachIndexed { index, option ->
-                if (index > 0) HorizontalDivider()
-                SwitchRow(
-                    title = option.title,
-                    summary = option.summary,
-                    checked = checked(option.key),
-                    enabled = ohealthInstalled && canEdit,
-                    onCheckedChange = { saveToggle(option.key, it) },
-                )
-            }
-        }
-
-        // 3. Workouts & specialized metrics (90-day / 1-year windows)
-        SectionTitle("运动与专项")
-        Card(Modifier.fillMaxWidth()) {
-            specialtySyncOptions.forEachIndexed { index, option ->
-                if (index > 0) HorizontalDivider()
-                SwitchRow(
-                    title = option.title,
-                    summary = option.summary,
-                    checked = checked(option.key),
-                    enabled = ohealthInstalled && canEdit,
-                    onCheckedChange = { saveToggle(option.key, it) },
-                )
-            }
-        }
-
-        // 4. OPPO Health integration & cloud behavior
         SectionTitle("OPPO 健康集成")
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
@@ -303,17 +229,8 @@ private fun HealthSyncContent(
                 enabled = ohealthInstalled && canEdit,
                 onCheckedChange = { saveToggle(HealthSyncConfig.NATIVE_PANEL, it) },
             )
-            HorizontalDivider()
-            SwitchRow(
-                title = "允许上传 OPPO 云",
-                summary = "关闭后同步记录仅保存在本机，已上传内容不受影响",
-                checked = cloudEnabled,
-                enabled = ohealthInstalled && canEdit,
-                onCheckedChange = { saveToggle(HealthSyncConfig.CLOUD, it) },
-            )
         }
 
-        // 5. Collapsible troubleshooting & interface checks
         SectionTitle("排障工具")
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(

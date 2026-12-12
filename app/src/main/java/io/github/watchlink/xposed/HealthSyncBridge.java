@@ -47,6 +47,10 @@ final class HealthSyncBridge implements AutoCloseable {
     private BroadcastReceiver receiver,sourceRefresh;
     private java.util.concurrent.ScheduledFuture<?> pendingWake,pendingHistory;
     private long pendingWakeAt;
+    private String cycleOwner = "";
+    private final SharedPreferences.OnSharedPreferenceChangeListener syncChanges = (prefs, key) -> {
+        if (HealthSyncConfig.ENABLED.equals(key) && HealthSyncConfig.mask(prefs) != 0) requestSoon(true);
+    };
     private volatile long lastAttempt,lastSourceSignal;
 
     HealthSyncBridge(XposedModule module, Context app, ClassLoader loader, SharedPreferences settings) {
@@ -108,10 +112,13 @@ final class HealthSyncBridge implements AutoCloseable {
                         } else if (!huawei && ("sync".equals(intent.getStringExtra("command")) || "single".equals(intent.getStringExtra("command")))) {
                             status=sync("single".equals(intent.getStringExtra("command")));
                         } else if (!huawei && "status".equals(intent.getStringExtra("command"))) {
-                            status=app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).getString("status","尚未同步");
+                            String account = new OHealthWriter(app,loader,()->true).accountToken();
+                            var prefs = statusFor(app, settings, account);
+                            status=prefs == null ? "尚未同步" : prefs.getString("status","尚未同步");
                         } else status="COMMAND_NOT_AVAILABLE";
                     } catch (Throwable e) {
                         status = failure(e);
+                        if (!huawei && "sync".equals(intent.getStringExtra("command"))) saveStatus(status);
                         if(pull) { HealthSyncTransport.fail(reply,intent.getStringExtra("nonce"),code(e)); return; }
                         ProbeLog.info("HEALTH_SYNC_PROBE_FAILED source=" + (huawei ? "HUAWEI" : "OHEALTH")
                                 + " error=" + e.getClass().getSimpleName());
@@ -127,6 +134,7 @@ final class HealthSyncBridge implements AutoCloseable {
             long now=android.os.SystemClock.elapsedRealtime();if(closed||HealthSyncConfig.mask(app,settings)==0||now-lastSourceSignal<3000)return;lastSourceSignal=now;
             worker.schedule(()->{if(!closed&&HealthSyncConfig.mask(app,settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app);},1500,TimeUnit.MILLISECONDS);
         }};app.registerReceiver(sourceRefresh,new IntentFilter("com.huawei.hihealth.action_data_refresh"),Context.RECEIVER_NOT_EXPORTED);}
+        if(!huawei && settings != null) settings.registerOnSharedPreferenceChangeListener(syncChanges);
         if(!huawei) worker.scheduleWithFixedDelay(()-> {
             if(closed||HealthSyncConfig.mask(app,settings)==0||!working.compareAndSet(false,true)) return;
             try { sync(false); } catch(Exception e) { saveStatus(failure(e)); } finally { working.set(false); }
@@ -154,19 +162,25 @@ final class HealthSyncBridge implements AutoCloseable {
     private String sync(boolean single) throws Exception { return sync(single,false); }
     private String sync(boolean single,boolean historyOnly) throws Exception {
         lastAttempt=android.os.SystemClock.elapsedRealtime();
+        cycleOwner = "";
+        String grant = settings.getString(HealthSyncConfig.GRANT, "");
         int mask=HealthSyncConfig.mask(app,settings);
         if(single) mask&=1<<io.github.watchlink.healthsync.SyncRecord.HEART;
         if(mask==0) throw new IllegalStateException("SYNC_DISABLED");
         io.github.watchlink.healthsync.CloudPolicyRuntime.requestLoad();
         var prefs=app.getSharedPreferences("watchlink_health_sync_windows_v2",Context.MODE_PRIVATE);
-        OHealthWriter writer=new OHealthWriter(app,loader,()->!closed,settings);
+        OHealthWriter writer=new OHealthWriter(app, loader,
+                () -> !closed && grant.equals(settings.getString(HealthSyncConfig.GRANT, "")), settings);
         String account=writer.accountToken();
+        cycleOwner = grant + ":" + account;
         boolean continueHistory=false;
         java.util.List<String> outcomes=new java.util.ArrayList<>();int unchanged=0,failed=0,changed=0,changedMask=0;
         var zone = java.time.ZoneId.systemDefault();
         var queue = new java.util.ArrayDeque<SyncWindowPlan.Window>();
         int windows = 0;
         try(HealthSyncSession session=HealthSyncSession.open(app)){
+        writer.checkAccount();
+        io.github.watchlink.healthsync.SyncBinding.check(prefs, grant, account, session.history().source());
         String prefix="history-hrv-v3:"+BuildConfig.VERSION_CODE+":"+account+":"+session.history().source()+":";
         String cursorKey = prefix + "pending:" + mask + ":" + zone.getId();
         long now = System.currentTimeMillis();
@@ -251,7 +265,7 @@ final class HealthSyncBridge implements AutoCloseable {
             try{sync(false,true);}catch(Exception e){saveStatus(failure(e));}finally{working.set(false);}
         },5,TimeUnit.SECONDS);
         String status=(continueHistory?"剩余数据正在分批同步\n":"")+"同步窗口：完成 "+changed+"，内容未变 "+unchanged+"，未完成 "+failed+"\n"+String.join("\n",outcomes);
-        if(status.length()>24000)status=status.substring(0,24000)+"\n更多窗口结果见宿主诊断日志";saveStatus(status);ProbeLog.info("HEALTH_SYNC_WINDOWS_RESULT changed="+changed+" unchanged="+unchanged+" failed="+failed+" durationMs="+(android.os.SystemClock.elapsedRealtime()-lastAttempt));return status;
+        if(status.length()>24000)status=status.substring(0,24000)+"\n更多窗口结果见宿主诊断日志";saveStatus(status, !single && failed==0 && changed+unchanged>0);ProbeLog.info("HEALTH_SYNC_WINDOWS_RESULT changed="+changed+" unchanged="+unchanged+" failed="+failed+" durationMs="+(android.os.SystemClock.elapsedRealtime()-lastAttempt));return status;
     }
     private static boolean historyDone(SharedPreferences prefs,String prefix,io.github.watchlink.healthsync.SyncWindowPlan.Window w,long now) {
         String key=prefix+w.key();
@@ -265,10 +279,24 @@ final class HealthSyncBridge implements AutoCloseable {
     }
     private static String code(Throwable e){while(e.getCause()!=null)e=e.getCause();String message=e.getMessage();return message!=null&&message.matches("[A-Z_]{3,80}")?message:"SOURCE_READ_FAILED";}
 
-    private void saveStatus(String status) {
-        app.getSharedPreferences("watchlink_health_sync_status_v1",Context.MODE_PRIVATE).edit()
-                .putString("status",status).putLong("at",System.currentTimeMillis()).apply();
+    private static final String STATUS = "watchlink_health_sync_status_v1";
+    static SharedPreferences statusFor(Context context, SharedPreferences settings, String account) {
+        if (settings == null || !settings.getBoolean(HealthSyncConfig.ENABLED,false)) return null;
+        String owner = settings.getString(HealthSyncConfig.GRANT, "") + ":" + account;
+        var prefs = context.getSharedPreferences(STATUS,Context.MODE_PRIVATE);
+        return owner.equals(prefs.getString("owner","")) ? prefs : null;
     }
+
+    private void saveStatus(String status) { saveStatus(status, false); }
+    private void saveStatus(String status, boolean success) {
+        var prefs = app.getSharedPreferences(STATUS,Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        var update = prefs.edit().putString("owner",cycleOwner).putString("status",status).putLong("at",now);
+        if (success) update.putLong("successAt",now);
+        else if (!cycleOwner.equals(prefs.getString("owner","")) || status.equals(ACCOUNT_CHANGED)) update.remove("successAt");
+        update.apply();
+    }
+    private static final String ACCOUNT_CHANGED = "同步已暂停，账号或手表已更换。确认两端账号后，请关闭再重新开启同步。";
     private static void reply(IBinder target,String status) {
         Parcel p=Parcel.obtain();
         try { p.writeString(status); target.transact(1,p,null,IBinder.FLAG_ONEWAY); }
@@ -283,6 +311,7 @@ final class HealthSyncBridge implements AutoCloseable {
         String code = message != null && message.matches("[A-Z_]{3,80}") ? message : e.getClass().getSimpleName();
         String site=java.util.Arrays.stream(e.getStackTrace()).filter(f->f.getClassName().startsWith("io.github.watchlink.")).findFirst().map(Object::toString).orElse("host");
         ProbeLog.info("HEALTH_SYNC_FAILED code=" + code + " at=" + site);
+        if (java.util.Set.of("SYNC_ACCOUNT_CHANGED", "SOURCE_ACCOUNT_CHANGED", "OPPO_ACCOUNT_CHANGED").contains(code)) return ACCOUNT_CHANGED;
         return "检查失败：" + code;
     }
 
@@ -320,6 +349,8 @@ final class HealthSyncBridge implements AutoCloseable {
 
     boolean busy() { return working.get() || installingPhoneSources; }
     @Override public void close() {
+        if (!huawei && settings != null) try { settings.unregisterOnSharedPreferenceChangeListener(syncChanges); } catch (RuntimeException ignored) {}
+
         closed = true;
         if(phoneSources!=null)phoneSources.close();
         if (receiver != null) try { app.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}

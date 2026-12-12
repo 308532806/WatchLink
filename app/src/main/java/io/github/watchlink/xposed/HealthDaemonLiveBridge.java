@@ -552,7 +552,10 @@ final class HealthDaemonLiveBridge {
         try {
             if (TargetProfile.CLOCK.packageName.equals(sbn.getPackageName())) return null;
             Notification n = sbn.getNotification();
-            if (n == null) return null;
+            if (n == null || !android.os.Process.myUserHandle().equals(sbn.getUser())
+                    || n.visibility == Notification.VISIBILITY_SECRET || n.fullScreenIntent != null
+                    || Notification.CATEGORY_CALL.equals(n.category) || Notification.CATEGORY_ALARM.equals(n.category)
+                    || Notification.CATEGORY_MESSAGE.equals(n.category)) return null;
             Bundle extras = n.extras;
             boolean promoted = callBool(isPromotedMethod, n);
             String template = extras == null ? null : extras.getString(Notification.EXTRA_TEMPLATE);

@@ -102,6 +102,7 @@ final class HealthSleepDndBridge {
     private volatile long lastFallAsleepAt;
     private volatile long lastWakeUpAt;
     private BroadcastReceiver screenOffRestoreReceiver;
+    private ScheduledFuture<?> pendingScreenOff;
     private ScheduledFuture<?> screenOffRestoreTask;
 
     HealthSleepDndBridge(Context app, HostSettings settings, ScheduledExecutorService worker,
@@ -118,6 +119,9 @@ final class HealthSleepDndBridge {
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols, HostStartupCapture early) {
         modeObserver.start();
+        settings.onSleepStopVideoChanged(enabled -> {
+            if (!Boolean.TRUE.equals(enabled) && installed) worker.execute(this::cancelScreenOff);
+        });
         hookReady = installSleepActionHook(installer, symbols, early);
         silentPushHookReady = installSilentReminderHook(installer, symbols);
         installed = true;
@@ -135,11 +139,23 @@ final class HealthSleepDndBridge {
                 + " source=HEALTH");
     }
 
+    boolean holdLiveForQuiet() {
+        return (settings.isNotifyMuteDndEnabled() && modeObserver.isDndActive())
+                || (settings.isNotifySilentFocusEnabled() && modeObserver.isFocusActive());
+    }
+
+    synchronized void cancelScreenOff() {
+        if (pendingScreenOff != null) pendingScreenOff.cancel(false);
+        pendingScreenOff = null;
+        restorePendingScreenTimeoutIfAny();
+    }
+
     boolean isSilentPushReady() { return installed && silentPushHookReady; }
 
     void close() {
         installed = false;
-        restorePendingScreenTimeoutIfAny();
+        settings.onSleepStopVideoChanged(null);
+        cancelScreenOff();
         modeObserver.close();
     }
 
@@ -327,6 +343,7 @@ final class HealthSleepDndBridge {
     private void handleSleepActionLocked(int action) {
         if (!installed) return;
         long nowWall = System.currentTimeMillis();
+        if (action == SleepDndCoordinator.ACTION_WAKE_UP) cancelScreenOff();
         String actionName = action == SleepDndCoordinator.ACTION_FALL_ASLEEP ? "FALL_ASLEEP" : "WAKE_UP";
         recordSleepTimestamp(action, nowWall);
         ProbeLog.info("HEALTH_SLEEP_ACTION source=HEALTH sleep_action=" + actionName);
@@ -454,7 +471,10 @@ final class HealthSleepDndBridge {
             } catch (RuntimeException unavailable) { /* The session may have ended. */ }
         }
         boolean returnedHome = targetInForeground && visibleTarget(targets) && returnToHomeScreen();
-        if (returnedHome) worker.schedule(this::triggerScreenOffViaTimeout, 400L, TimeUnit.MILLISECONDS);
+        if (returnedHome) {
+            if (pendingScreenOff != null) pendingScreenOff.cancel(false);
+            pendingScreenOff = worker.schedule(this::triggerScreenOffViaTimeout, 400L, TimeUnit.MILLISECONDS);
+        }
         if (returnedHome || stopped) {
             lastVideoStopElapsedMs = nowElapsed;
             if (updateLastEvent) {
@@ -516,7 +536,9 @@ final class HealthSleepDndBridge {
      * (or after a bounded safety timer).
      */
     private synchronized void triggerScreenOffViaTimeout() {
-        if (!installed || !hasWriteSettingsAccess()) return;
+        pendingScreenOff = null;
+        if (!installed || !settings.isSleepStopVideoEnabled() || !mediaActionsAllowed()
+                || !modeObserver.isScreenUnlocked() || !hasWriteSettingsAccess()) return;
         try {
             unregisterScreenOffRestoreLocked();
             BroadcastReceiver r = new BroadcastReceiver() {

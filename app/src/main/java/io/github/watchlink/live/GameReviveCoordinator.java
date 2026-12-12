@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 /**
  * Pure-Java state machine for Game Flashback revive/takeoff countdown reminders.
  * Schedules exactly one watch vibration alert {@code leadSec} seconds before countdown end
- * (configurable 0..30s; 0s = at revive completion), while preventing duplicate alerts on
+ * (configurable 0..300s; 0s = at revive completion), while preventing duplicate alerts on
  * short early-game revives and preventing false alerts when the player returns early.
  */
 public final class GameReviveCoordinator {
@@ -20,6 +20,7 @@ public final class GameReviveCoordinator {
     static final long EDGE_CLOSE_EARLY_TOLERANCE_MS = 2_500L;
     static final long EDGE_CLOSE_LATE_TOLERANCE_MS = 2_000L;
 
+    private static final Pattern MIN_SEC_PATTERN = Pattern.compile("(?<!\\d)(\\d{1,2})\\s*分(?:钟)?\\s*(\\d{1,2})\\s*秒");
     private static final Pattern SEC_PATTERN = Pattern.compile("(?<!\\d)(\\d{1,3})\\s*(?:秒|s|S|sec)(?![A-Za-z0-9])");
     private static final Pattern MMSS_PATTERN = Pattern.compile("(?<!\\d)(\\d{1,2}):(\\d{2})(?!\\d)");
 
@@ -100,6 +101,9 @@ public final class GameReviveCoordinator {
     }
 
     private final Map<String, Session> sessions = new LinkedHashMap<>();
+    private long nextGeneration;
+    private record AlertStamp(String source, long end) {}
+    private final Map<String, AlertStamp> lastAlerts = new LinkedHashMap<>();
 
     public static int clampLeadSec(int leadSec) {
         return Math.max(MIN_LEAD_SEC, Math.min(MAX_LEAD_SEC, leadSec));
@@ -110,6 +114,13 @@ public final class GameReviveCoordinator {
         if (candidates == null) return -1;
         for (String raw : candidates) {
             if (raw == null || raw.isEmpty()) continue;
+            Matcher mixed = MIN_SEC_PATTERN.matcher(raw);
+            if (mixed.find()) {
+                int seconds = Integer.parseInt(mixed.group(2));
+                int total = Integer.parseInt(mixed.group(1)) * 60 + seconds;
+                if (seconds < 60 && total <= 600) return total;
+                continue;
+            }
             Matcher sec = SEC_PATTERN.matcher(raw);
             if (sec.find()) {
                 try {
@@ -168,11 +179,17 @@ public final class GameReviveCoordinator {
         }
         int leadSec = clampLeadSec(rawLeadSec);
         String key = payload.stableKey();
-        int remainingSec = parseRemainingSeconds(payload.capsuleContent(), payload.text(), payload.title());
+        int remainingSec = parseRemainingSeconds(payload.text(), payload.title(), payload.capsuleContent());
         boolean completedText = isCompletionText(payload.capsuleContent(), payload.text(), payload.title());
         String actionLabel = inferActionLabel(payload.title(), payload.text(), payload.capsuleTitle(), payload.capsuleContent());
 
         Session session = sessions.get(key);
+        // A reused notification key can span several rounds without a removal.
+        if (session != null && remainingSec > 0 && (!actionLabel.equals(session.actionLabel)
+                || (session.alertFired && nowElapsedMs >= session.estimatedEndElapsedMs
+                && (remainingSec > session.lastRemainingSec || nowElapsedMs > session.estimatedEndElapsedMs + 2500)))) {
+            session = null;
+        }
         if (session == null) {
             if (remainingSec <= 0) {
                 // Static game flashback card without countdown seconds -> do not arm revive timer.
@@ -185,7 +202,7 @@ public final class GameReviveCoordinator {
             // If user's configured lead seconds >= total revive seconds, vibrate immediately once.
             if (leadSec > 0 && remainingSec <= leadSec) {
                 session.alertFired = true;
-                session.generation++;
+                session.generation = ++nextGeneration;
                 return new UpsertPlan(buildAlert(session, remainingSec, false), null, session.generation);
             }
             return scheduleNextLocked(session, nowElapsedMs, leadSec);
@@ -204,7 +221,7 @@ public final class GameReviveCoordinator {
         if (completedText || (remainingSec == 0 && session.lastRemainingSec > 0)) {
             session.lastRemainingSec = 0;
             session.alertFired = true;
-            session.generation++;
+            session.generation = ++nextGeneration;
             return new UpsertPlan(buildAlert(session, 0, true), null, session.generation);
         }
 
@@ -213,7 +230,7 @@ public final class GameReviveCoordinator {
             session.estimatedEndElapsedMs = nowElapsedMs + remainingSec * 1_000L;
             if (effLead > 0 && remainingSec <= effLead) {
                 session.alertFired = true;
-                session.generation++;
+                session.generation = ++nextGeneration;
                 return new UpsertPlan(buildAlert(session, remainingSec, false), null, session.generation);
             }
             return scheduleNextLocked(session, nowElapsedMs, leadSec);
@@ -252,7 +269,7 @@ public final class GameReviveCoordinator {
             int effLead = session.shortReviveFallback ? 0 : leadSec;
             if (effLead > 0 && remainingSec > 0 && remainingSec <= effLead) {
                 session.alertFired = true;
-                session.generation++;
+                session.generation = ++nextGeneration;
                 plans.put(session.stableKey, new UpsertPlan(buildAlert(session, remainingSec, false), null, session.generation));
             } else {
                 plans.put(session.stableKey, scheduleNextLocked(session, nowElapsedMs, leadSec));
@@ -283,6 +300,7 @@ public final class GameReviveCoordinator {
 
     public synchronized void clear() {
         sessions.clear();
+        lastAlerts.clear();
     }
 
     private UpsertPlan scheduleNextLocked(Session session, long nowElapsedMs, int leadSec) {
@@ -291,11 +309,18 @@ public final class GameReviveCoordinator {
         }
         int effLead = session.shortReviveFallback ? 0 : leadSec;
         long triggerAt = session.estimatedEndElapsedMs - effLead * 1_000L;
-        session.generation++;
+        session.generation = ++nextGeneration;
         return new UpsertPlan(null, Math.max(nowElapsedMs, triggerAt), session.generation);
     }
 
-    private static AlertAction buildAlert(Session session, int remainingSec, boolean completion) {
+    private AlertAction buildAlert(Session session, int remainingSec, boolean completion) {
+        // UMS and Android can announce the same countdown with different keys and rounding.
+        String identity = session.packageName + "/" + session.actionLabel;
+        AlertStamp last = lastAlerts.get(identity);
+        if (last != null && !last.source.equals(session.source)
+                && Math.abs(last.end - session.estimatedEndElapsedMs) <= 2500) return null;
+        lastAlerts.put(identity, new AlertStamp(session.source, session.estimatedEndElapsedMs));
+        if (lastAlerts.size() > 64) lastAlerts.remove(lastAlerts.keySet().iterator().next());
         String label = session.actionLabel;
         String shortLine;
         String detailText;
@@ -316,8 +341,8 @@ public final class GameReviveCoordinator {
                 session.stableKey,
                 session.packageName,
                 session.eventType,
-                WatchLiveTextFormatter.fitWithEllipsis(shortLine, WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS),
-                WatchLiveTextFormatter.fitWithEllipsis(detailText, WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS),
+                shortLine,
+                detailText,
                 capTitle,
                 capContent,
                 Math.max(0, remainingSec),

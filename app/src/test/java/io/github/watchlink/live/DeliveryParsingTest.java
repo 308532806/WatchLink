@@ -39,7 +39,8 @@ public class DeliveryParsingTest {
         var p = notification("{\"targetPackage\":\"com.sankuai.meituan\",\"orderId\":\"fixture-1\",\"mainContent\":\"骑手正在送货\",\"subContent\":\"5分钟\"}", "商家正在备餐", "");
         assertEquals(APP, p.packageName());
         assertEquals(PROXY, p.originPackage());
-        assertEquals("骑手正在送货", p.title());
+        assertEquals("商家正在备餐", p.text());
+        assertFalse(p.toSmartEdgeJson().contains("骑手正在送货"));
         assertTrue(p.notificationKey().contains(APP));
         assertTrue(p.toSmartEdgeJson().contains(APP));
         assertFalse(p.toSmartEdgeJson().contains(PROXY));

@@ -7,6 +7,36 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NotificationHandoffTest {
+    @Test public void reservedCallbackOnlyResumesForDefiniteRefusal() {
+        var h = ready();
+        long first = h.offer("key", "first", 1_000, 100);
+        assertTrue(h.reserve(first, "phone1", 1_100));
+        assertFalse(h.contains(first));
+        assertNull(h.release(first)); // timeout must not race a send in progress
+        assertEquals("first", h.finish(first, true));
+        assertNull(h.finish(first, true));
+        long second = h.offer("key", "second", 1_200, 110);
+        assertTrue(h.reserve(second, "phone1", 1_300));
+        assertNull(h.finish(second, false)); // accepted or unknown
+        assertNull(h.finish(second, true));
+    }
+
+    @Test public void supersessionAndRemovalCancelOnlyTheAffectedGeneration() {
+        var h = ready();
+        long first = h.offer("key", "old", 1_000, 100);
+        assertTrue(h.reserve(first, "phone1", 1_001));
+        long next = h.offer("key", "new", 1_002, 200);
+        assertNull(h.finish(first, true));
+        h.remove("key", 100);
+        assertTrue(h.reserve(next, "phone1", 1_003));
+        h.remove("key", 100);
+        assertEquals("new", h.finish(next, true));
+        long third = h.offer("key", "third", 1_004, 300);
+        assertTrue(h.reserve(third, "phone1", 1_005));
+        h.remove("key", 300);
+        assertNull(h.finish(third, true));
+    }
+
     private NotificationHandoff<String> ready() {
         var handoff = new NotificationHandoff<String>(2, 3_000, 10_000);
         handoff.updatePeer("phone1", true, 1_000);

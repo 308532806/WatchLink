@@ -141,10 +141,10 @@ public class PantanalFluidParserTest {
                 "com.tencent.mm", "");
         assertNotNull(cappuccino);
         assertEquals(LiveWindowPayload.EVENT_PICK_UP, cappuccino.eventType());
-        assertEquals("卡布奇诺 A633", cappuccino.title());
-        assertEquals("卡布奇诺 A633", cappuccino.text());
+        assertEquals("卡布奇诺 取餐码 A633", cappuccino.title());
+        assertEquals("卡布奇诺 取餐码 A633", cappuccino.text());
         assertEquals("卡布奇诺", cappuccino.capsuleTitle());
-        assertEquals("A633", cappuccino.capsuleContent());
+        assertEquals("取餐码 A633", cappuccino.capsuleContent());
 
         LiveWindowPayload taxi = PantanalFluidParser.parsePushData(1, 3, "", "taxi_card", "",
                 "{\"mainContent\":\"还有 3 分钟\"}", "", "");
@@ -227,7 +227,7 @@ public class PantanalFluidParserTest {
         assertEquals(0, tracker.activeCount());
     }
 
-    @Test public void parsesFlightTrainExpressParcelMovieAndGameFlashbackWithinTenCells() {
+    @Test public void parsesTravelProgressParcelMovieAndGameFlashbackWithoutDroppingState() {
         // Flight
         LiveWindowPayload flight = PantanalFluidParser.parseDecisionRow(
                 268452100L, "fl-1", "com.oplus.sceneservice", "TRAVEL", "flight",
@@ -235,8 +235,8 @@ public class PantanalFluidParserTest {
         assertNotNull(flight);
         assertFalse(flight.isGameFlashback());
         assertEquals(LiveWindowPayload.EVENT_TAXI, flight.eventType());
-        assertEquals("CA1234 B12", flight.text());
-        assertTrue(WatchLiveTextFormatter.halfCells(flight.text()) <= WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS);
+        assertEquals("CA1234", flight.title());
+        assertEquals("正在登机 B12", flight.text());
 
         // Train
         LiveWindowPayload train = PantanalFluidParser.parseDecisionRow(
@@ -244,8 +244,8 @@ public class PantanalFluidParserTest {
                 "{\"trainNo\":\"G123\",\"checkPort\":\"5B\",\"statusText\":\"开始检票\"}", "");
         assertNotNull(train);
         assertEquals(LiveWindowPayload.EVENT_TAXI, train.eventType());
-        assertEquals("G123 5B", train.text());
-        assertTrue(WatchLiveTextFormatter.halfCells(train.text()) <= WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS);
+        assertEquals("G123", train.title());
+        assertEquals("开始检票 5B", train.text());
 
         // Express delivery in transit
         LiveWindowPayload express = PantanalFluidParser.parseDecisionRow(
@@ -262,7 +262,6 @@ public class PantanalFluidParserTest {
         assertEquals(LiveWindowPayload.EVENT_PICK_UP, parcel.eventType());
         assertEquals("1-2-3456", parcel.capsuleContent());
         assertFalse(parcel.text().contains("取件码"));
-        assertTrue(WatchLiveTextFormatter.halfCells(parcel.text()) <= WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS);
 
         // Movie ticket
         LiveWindowPayload movie = PantanalFluidParser.parseDecisionRow(
@@ -271,7 +270,6 @@ public class PantanalFluidParserTest {
         assertNotNull(movie);
         assertEquals(LiveWindowPayload.EVENT_PICK_UP, movie.eventType());
         assertEquals("842190", movie.capsuleContent());
-        assertTrue(WatchLiveTextFormatter.halfCells(movie.text()) <= WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS);
 
         // Game Flashback via UMS Push
         LiveWindowPayload gameUms = PantanalFluidParser.parsePushData(
@@ -281,8 +279,9 @@ public class PantanalFluidParserTest {
         assertNotNull(gameUms);
         assertTrue(gameUms.isGameFlashback());
         assertEquals(LiveWindowPayload.EVENT_QUEUE, gameUms.eventType());
-        assertEquals("复活 28秒", gameUms.text());
-        assertEquals("28秒", gameUms.capsuleContent());
+        assertEquals("王者荣耀", gameUms.title());
+        assertEquals("复活倒计时 28秒", gameUms.text());
+        assertEquals("复活倒计时 28秒", gameUms.capsuleContent());
 
         // Game Flashback via Channel A ongoing game assistant notification
         LiveWindowPayload gameDaemon = PantanalFluidParser.parsePromotedNotification(

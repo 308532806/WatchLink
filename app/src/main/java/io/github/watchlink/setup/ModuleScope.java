@@ -369,40 +369,6 @@ public final class ModuleScope {
         writeRemoteBoolean(key, enabled, callback);
     }
 
-    public static void writeHealthSyncSwitches(List<String> keys, boolean enabled, Consumer<Boolean> callback) {
-        if (keys == null || keys.isEmpty()) throw new IllegalArgumentException("Empty sync switches");
-        List<String> copy = List.copyOf(keys);
-        for (String key : copy) {
-            if (!io.github.watchlink.healthsync.HealthSyncConfig.KEYS.contains(key))
-                throw new IllegalArgumentException("Unknown sync switch");
-        }
-        worker.execute(() -> {
-            listen();
-            boolean written = false;
-            XposedService service = framework;
-            if (service != null && supportsRemote(service)) {
-                try {
-                    SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
-                    SharedPreferences.Editor editor = prefs.edit();
-                    for (String key : copy) editor.putBoolean(key, enabled);
-                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
-                    if (written) {
-                        remotePrefsSupported = true;
-                        Map<String, Object> changes = new HashMap<>();
-                        for (String key : copy) changes.put(key, enabled);
-                        remoteSettings = remoteSettings.withValues(changes);
-                        ProbeLog.info("REMOTE_PREFS_SAVED");
-                        publish();
-                    }
-                } catch (RuntimeException error) {
-                    ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error);
-                }
-            }
-            boolean ok = written;
-            new Handler(Looper.getMainLooper()).post(() -> callback.accept(ok));
-        });
-    }
-
     static List<String> missingFrom(List<String> granted) {
         return missingPackages(REQUIRED_PACKAGES, granted);
     }
@@ -694,10 +660,15 @@ public final class ModuleScope {
             if (service != null && supportsRemote(service)) {
                 try {
                     SharedPreferences prefs = service.getRemotePreferences(WatchLinkPrefs.GROUP);
-                    written = prefs.edit()
-                            .putBoolean(key, enabled)
-                            .putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis())
-                            .commit();
+                    SharedPreferences.Editor editor = prefs.edit().putBoolean(key, enabled);
+                    if (io.github.watchlink.healthsync.HealthSyncConfig.ENABLED.equals(key)) {
+                        String grant = io.github.watchlink.healthsync.HealthSyncConfig.GRANT;
+                        if (enabled) editor.putString(grant, java.util.UUID.randomUUID().toString());
+                        else editor.remove(grant);
+                        // Stop old per-metric readers during rolling host upgrades.
+                        editor.putBoolean("health_sync_enabled", false);
+                    }
+                    written = editor.putLong(WatchLinkPrefs.KEY_UPDATED_AT, System.currentTimeMillis()).commit();
                     if (written) {
                         remotePrefsSupported = true;
                         remoteSettings = remoteSettings.withValues(Map.of(key, enabled));

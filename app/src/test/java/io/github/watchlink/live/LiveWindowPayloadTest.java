@@ -28,9 +28,6 @@ public class LiveWindowPayloadTest {
             assertSingleCompletedStatus(new LiveWindowPayload(LiveWindowPayload.SOURCE_UMS,
                     "title-only", "example.app", "已完成", "", "", "", event, -1, LiveWindowPayload.OP_CREATE));
         }
-        var pair = WatchLiveTextFormatter.compactPickupCapsule("已完成", "已完成");
-        assertEquals("", pair.title());
-        assertEquals("已完成", pair.content());
     }
 
     @Test public void relatedButDifferentFieldsAndOriginalMessageRepetitionsArePreserved() {
@@ -120,13 +117,13 @@ public class LiveWindowPayloadTest {
         assertEquals(1L, root.get("notification.live.type"));
         assertEquals("PICK_UP", root.get("notification.live.event"));
         assertEquals("库迪咖啡", root.get("notification.live.titleOverlay"));
-        assertEquals("A739 约2分钟", root.get("notification.live.contentOverlay"));
+        assertEquals("取餐码 A739 · 约2分钟", root.get("notification.live.contentOverlay"));
 
         @SuppressWarnings("unchecked")
         Map<String, Object> feature = (Map<String, Object>) root.get("notification.live.feature");
         assertNotNull(feature);
         assertEquals("库迪咖啡", feature.get("notification.live.feature.titleText"));
-        assertEquals("A739", feature.get("notification.live.feature.contentText"));
+        assertEquals("取餐码 A739", feature.get("notification.live.feature.contentText"));
 
         @SuppressWarnings("unchecked")
         Map<String, Object> capsule = (Map<String, Object>) root.get("notification.live.capsule");
@@ -134,7 +131,7 @@ public class LiveWindowPayloadTest {
         assertEquals(1L, capsule.get("notification.live.capsuleStatus"));
         assertEquals(Boolean.FALSE, capsule.get("notification.live.capsuleRemind"));
         assertEquals("库迪咖啡", capsule.get("notification.live.capsuleTitle"));
-        assertEquals("A739", capsule.get("notification.live.capsuleContent"));
+        assertEquals("取餐码 A739", capsule.get("notification.live.capsuleContent"));
 
         // Close sets capsuleStatus=0 and op=2.
         Map<String, Object> closeRoot = SimpleJson.parseObject(p.withOperation(LiveWindowPayload.OP_CLOSE).toSmartEdgeJson());
@@ -146,46 +143,25 @@ public class LiveWindowPayloadTest {
         assertEquals(Boolean.FALSE, closeCap.get("notification.live.capsuleRemind"));
     }
 
-    @Test public void compactsPickupLinesAndCapsulesToTenWatchCellsPreservingCode() {
-        // Real measured watch truncation baseline: space = 0.5 cell, CJK/ASCII = 1.0 cell, limit = 10.0 cells (20 half-cells).
-        assertEquals(20, WatchLiveTextFormatter.halfCells("卡布奇诺 取餐码 A6"));
+    @Test public void sourceFieldsSurviveAllOperationsWithoutWatchWidthRewriting() {
+        String title = "超级大杯冰生椰拿铁少冰无糖请到右侧窗口领取";
+        String text = "您的取餐码为 00004567-89-0123456789，请到柜台核对订单";
+        var payload = new LiveWindowPayload("UMS", "ums:1:cap", "com.tencent.mm", title, text,
+                title, text, LiveWindowPayload.EVENT_PICK_UP, -1, LiveWindowPayload.OP_CREATE);
+        for (int operation : new int[]{0, 1, 2}) {
+            var copy = payload.withOperation(operation).withObservation(120);
+            var root = SimpleJson.parseObject(copy.toSmartEdgeJson());
+            assertEquals(title, root.get("notification.live.titleOverlay"));
+            assertEquals(text, root.get("notification.live.contentOverlay"));
+            Map<?, ?> capsule = (Map<?, ?>) root.get("notification.live.capsule");
+            assertEquals(title, capsule.get("notification.live.capsuleTitle"));
+            assertEquals(text, capsule.get("notification.live.capsuleContent"));
+        }
+    }
 
-        // Exact reported case: "卡布奇诺 取餐码 A633" -> removes "取餐码" and fits in 8.5 cells.
-        assertEquals("卡布奇诺 A633", WatchLiveTextFormatter.compactPickupLine("卡布奇诺 取餐码 A633"));
-        assertTrue(WatchLiveTextFormatter.halfCells("卡布奇诺 A633") <= 20);
-
-        // Long product name must be ellipsized while keeping pickup code A633 intact within 10.0 cells.
-        String longProduct = WatchLiveTextFormatter.compactPickupLine("超级大杯冰生椰拿铁少冰 取餐码 A633");
-        assertEquals("超级大杯… A633", longProduct);
-        assertTrue(WatchLiveTextFormatter.halfCells(longProduct) <= 20);
-        assertTrue(longProduct.endsWith("A633"));
-
-        // Combined capsuleTitle + " " + capsuleContent must also stay within 10.0 cells with code intact.
-        LiveWindowPayload longCap = new LiveWindowPayload(
-                LiveWindowPayload.SOURCE_UMS, "ums:1:cap", "com.tencent.mm",
-                "生椰拿铁大杯少冰无糖", "生椰拿铁大杯少冰无糖 取餐码 A633",
-                "生椰拿铁大杯少冰无糖", "取餐码 A633",
-                LiveWindowPayload.EVENT_PICK_UP, -1, LiveWindowPayload.OP_CREATE);
-        assertEquals("生椰拿铁…", longCap.capsuleTitle());
-        assertEquals("A633", longCap.capsuleContent());
-        assertTrue(WatchLiveTextFormatter.halfCells(longCap.capsuleTitle() + " " + longCap.capsuleContent()) <= 20);
-        assertEquals("生椰拿铁… A633", longCap.text());
-
-        // Very long code leaves no room for product name: drop product name, preserve code intact.
-        WatchLiveTextFormatter.Pair longCodePair = WatchLiveTextFormatter.compactPickupCapsule("卡布奇诺", "取餐码 ABCD12345");
-        assertEquals("", longCodePair.title());
-        assertEquals("ABCD12345", longCodePair.content());
-
-        // Express parcel pickup code & travel/movie/game 10-cell formatters.
-        // "菜鸟驿站 1-2-34" would be 10.5 cells (21 half-cells) -> ellipsizes prefix to protect full code "1-2-34"!
-        String parcel = WatchLiveTextFormatter.compactPickupLine("菜鸟驿站 驿站取件码 1-2-34");
-        assertEquals("菜鸟… 1-2-34", parcel);
-        assertTrue(WatchLiveTextFormatter.halfCells(parcel) <= 20);
-        assertEquals("驿站 1-2-34", WatchLiveTextFormatter.compactPickupLine("驿站 驿站取件码 1-2-34"));
-        assertTrue(WatchLiveTextFormatter.halfCells(WatchLiveTextFormatter.compactFlightLine("CA1234", "B12", "登机中")) <= 20);
-        assertTrue(WatchLiveTextFormatter.halfCells(WatchLiveTextFormatter.compactTrainLine("G123", "检5B", "检票中")) <= 20);
-        assertTrue(WatchLiveTextFormatter.halfCells(WatchLiveTextFormatter.compactMovieLine("流浪地球3超长副标题", "842190", "")) <= 20);
-        assertEquals("复活 28秒", WatchLiveTextFormatter.compactGameFlashback("复活", 28, ""));
+    @Test public void transportBoundsDoNotCutIdsOrEmoji() {
+        assertEquals("取件码…", LiveWindowPayload.sanitizeText("取件码 0123456789", 8));
+        assertEquals("订单…", LiveWindowPayload.sanitizeText("订单🎟️已完成", 4));
     }
 
     @Test public void explicitRemindOverrideAllowsUpdateVibrationButNeverOnClose() {

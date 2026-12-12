@@ -52,7 +52,7 @@ public class TimerCardsTest {
         var paused = new Countdown(1, 100, 600_000, Countdown.Phase.PAUSED, 200_000);
         var change = sync(60_001, paused).get(0);
         assertEquals("已暂停 · 剩余 03:20", change.text());
-        assertEquals(Long.MAX_VALUE, cards.nextUpdate());
+        assertEquals(NOW + 60_001 + 900_000, cards.nextUpdate());
         assertTrue(sync(600_000, paused).isEmpty());
         assertEquals(1, sync(600_001, running(1, 700_001)).size());
         assertEquals(NOW + 630_001, cards.nextUpdate());
@@ -96,5 +96,17 @@ public class TimerCardsTest {
             assertEquals(1, tracker.activeCount());
             assertTrue(tracker.isActive(timers ? delivery.stableKey() : clock.stableKey()));
         }
+    }
+
+    @Test public void pausedTimerRenewsPresenceWithoutAnotherWatchUpdate() {
+        var paused = new Countdown(4, 100, 600_000, Countdown.Phase.PAUSED, 60_000);
+        var tracker = new io.github.watchlink.live.LiveWindowTracker();
+        assertNotNull(tracker.onUpsert(sync(0,paused).get(0),NOW));
+        for (int i=1; i<=4; i++) {
+            int elapsed = 900_000*i;
+            assertNull(tracker.onUpsert(sync(elapsed,paused).get(0),NOW+elapsed));
+            assertTrue(tracker.expireStale(NOW+elapsed,1_800_000).isEmpty());
+        }
+        assertEquals(1, tracker.expireStale(NOW+5_400_000,1_800_000).size());
     }
 }

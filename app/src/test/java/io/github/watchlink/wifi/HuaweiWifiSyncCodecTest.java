@@ -95,4 +95,15 @@ public class HuaweiWifiSyncCodecTest {
         assertNull(HuaweiWifiSyncCodec.capability241(""));
         assertNull(HuaweiWifiSyncCodec.capability241("ZZ"));
     }
+
+    @Test public void rejectsInvalidByteLengthAndUnsupportedTypes() {
+        assertTrue(new WifiNetworkRecord("A".repeat(32), "", 0, "", false, 0).isSupportedByWatch());
+        for (var invalid : java.util.List.of(
+                new WifiNetworkRecord("网".repeat(11), "", 0, "", false, 0),
+                new WifiNetworkRecord("Demo", "", 99, "", false, 0),
+                new WifiNetworkRecord("Demo", "invalid", 0, "", false, 0))) {
+            assertFalse(invalid.isSupportedByWatch());
+            assertThrows(IllegalArgumentException.class, () -> HuaweiWifiSyncCodec.encodePayload(invalid, true));
+        }
+    }
 }

@@ -57,7 +57,9 @@ public final class LiveSemanticThrottle {
     }
 
     private static double meters(LiveWindowPayload p) {
-        var match = NavigationText.METERS.matcher(content(p));
+        String guidance = p.businessKind().equals("NAVIGATION")
+                ? NavigationText.capsule(p.title(), p.text()) : content(p);
+        var match = NavigationText.METERS.matcher(guidance);
         if (!match.find()) return -1;
         double value = Double.parseDouble(match.group(1));
         String unit = match.group(2);

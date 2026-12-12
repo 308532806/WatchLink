@@ -36,7 +36,7 @@ public record WorkoutTrack(String coordinate,List<Point> points) {
         }
         return points.size()<2?empty():new WorkoutTrack(coordinate,new ArrayList<>(points.values()));
     }
-    private static long epoch(String raw,long start,long end){
+    static long epoch(String raw,long start,long end){
         if(raw==null)return 0;try{double value=Double.parseDouble(raw);if(!Double.isFinite(value))return 0;
             long millis=Math.round(value);if(millis>=start&&millis<=end)return millis;
             millis=Math.round(value*1000);return millis>=start&&millis<=end?millis:0;

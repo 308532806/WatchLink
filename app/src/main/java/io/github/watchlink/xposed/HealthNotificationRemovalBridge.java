@@ -46,7 +46,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private final Map<Object, Command> commands = new IdentityHashMap<>();
     private final ThreadLocal<Command> fallback = new ThreadLocal<>();
     private final ThreadLocal<Command> inFlight = new ThreadLocal<>();
-    private BroadcastReceiver receiver;
+    private volatile BroadcastReceiver receiver;
     private ScheduledFuture<?> poll;
     private Method factory, deleteCommand, deleteIdentity, send, dataContent;
     private volatile boolean installed;
@@ -89,6 +89,14 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     }
 
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols) {
+        // Daemon removal metadata also cancels local staging. It must not depend on the
+        // optional native 2/6 encoder or the remote removal toggle.
+        try {
+            registerSourceReceiver();
+        } catch (RuntimeException unavailable) {
+            ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE", unavailable);
+            return;
+        }
         // Resolve and validate the deletion contract independently of WeChat takeover.
         if (symbols == null || readiness == null || symbols.notifySendDataClass() == null
                 || symbols.notifySendDataClass().isEmpty()) {
@@ -205,18 +213,6 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
             installer.deoptimize(nativeMessage);
             installer.deoptimize(nativeDelete);
             installer.deoptimize(send);
-            receiver = new BroadcastReceiver() {
-                @Override public void onReceive(Context context, Intent intent) {
-                    if (!enabled() || intent == null || !EVENT.equals(intent.getAction())
-                            || getSentFromUid() != Process.myUid() || !HEALTH.equals(getSentFromPackage())) return;
-                    long elapsed = intent.getLongExtra("elapsed", -1);
-                    if (elapsed < 0 || now() < elapsed || now() - elapsed >= FRESH_MS) return;
-                    Intent copy = new Intent(intent);
-                    execute(() -> source(copy));
-                }
-            };
-            app.registerReceiver(receiver, new IntentFilter(EVENT), Context.RECEIVER_NOT_EXPORTED);
-            transport.setRemovalGuard(this::allowBundle);
             transport.setRemovalConnectionObserver(this::onConnectionChanged);
             installed = true;
             settings.onNotifyRemovalSyncChanged(value -> {
@@ -227,12 +223,32 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
             execute(this::configure);
             ProbeLog.info("HEALTH_NOTIFY_REMOVAL_READY source=PHONE");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError err) {
-            close();
+            disableRemoteRemoval();
             ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_UNAVAILABLE", err);
         }
     }
 
+    private void registerSourceReceiver() {
+        BroadcastReceiver listener = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null || !EVENT.equals(intent.getAction())
+                        || getSentFromUid() != Process.myUid() || !HEALTH.equals(getSentFromPackage())
+                        || !observeSource(intent.getBooleanExtra("removed", false))) return;
+                long elapsed = intent.getLongExtra("elapsed", -1);
+                if (elapsed < 0 || now() < elapsed || now() - elapsed >= FRESH_MS) return;
+                Intent copy = new Intent(intent);
+                execute(() -> source(copy));
+            }
+        };
+        app.registerReceiver(listener, new IntentFilter(EVENT), Context.RECEIVER_NOT_EXPORTED);
+        receiver = listener;
+        transport.setRemovalGuard(this::allowBundle);
+    }
+
     private boolean enabled() { return installed && settings.isNotifyRemovalSyncEnabled(); }
+    private boolean observeSource(boolean removed) {
+        return enabled() || (receiver != null && removed && settings.isNotifyDisconnectStageEnabled());
+    }
     private static long now() { return SystemClock.elapsedRealtime(); }
     private String freshTarget() {
         return enabled() && refreshed > 0 && now() - refreshed < FRESH_MS && transport.isWatchConnected() ? target : null;
@@ -304,8 +320,8 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         }
     }
     private boolean allowBundle(Bundle bundle) {
-        return !enabled() || !ledger.removed(bundle.getString("data_extra_noty_key"),
-                bundle.getLong("data_extra_noty_posttime", 0));
+        return !observeSource(true) || !ledger.removed(HealthDisconnectNotificationBridge.sourceKey(bundle),
+                HealthDisconnectNotificationBridge.postTime(bundle));
     }
     /** Record an actual native submission even when the periodic capability snapshot was stale. */
     private void submitted(Command sent, String rawDevice) {
@@ -347,17 +363,20 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     }
 
     private void source(Intent intent) {
-        if (!enabled() || intent.getLongExtra("elapsed", 0) < acceptEventsAfter
+        boolean removed = intent.getBooleanExtra("removed", false);
+        if (!observeSource(removed) || intent.getLongExtra("elapsed", 0) < acceptEventsAfter
                 || now() - intent.getLongExtra("elapsed", 0) >= FRESH_MS) return;
         long session = intent.getLongExtra("session", 0);
         if (!ledger.sourceSession(session)) return;
         String key = intent.getStringExtra("key");
         long postTime = intent.getLongExtra("post", 0);
-        boolean removed = intent.getBooleanExtra("removed", false);
         if (!ledger.source(key, intent.getIntExtra("id", 0), postTime, removed, now()) || !removed) return;
+        // The host DELETE omits postTime. Match the daemon's SBN generation even when remote
+        // deletion is disabled. Never submit a remote withdrawal on the staging toggle alone.
+        transport.cancelStaged(key, postTime);
+        if (!enabled()) return;
         String sourceApp = "source_app=" + (intent.getBooleanExtra("dingTalk", false) ? "DINGTALK" : "OTHER");
         ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SOURCE_REMOVED source=PHONE " + sourceApp);
-        transport.cancelStaged(key, postTime);
         refresh(); // Notification activity can resume before the periodic worker after deep sleep.
         String current = freshTarget();
         if (current == null) {
@@ -397,9 +416,10 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                 }
                 NotificationWireIdentity posted;
                 synchronized (this) { posted = wireIdentities.get(identity); }
-                String match = posted == null ? "UNKNOWN" : posted.comparison(
-                        NotificationWireIdentity.deleted((byte[]) dataContent.invoke(command)));
+                NotificationWireIdentity deletion = NotificationWireIdentity.deleted((byte[]) dataContent.invoke(command));
+                String match = posted == null ? "UNKNOWN" : posted.comparison(deletion);
                 ProbeLog.info("HEALTH_NOTIFY_REMOVAL_IDENTITY source=PHONE " + sourceApp(identity.pkg()) + " result=" + match);
+                if (posted == null || !posted.matches(deletion)) continue;
                 responseUntil = now() + FRESH_MS;
                 if (Boolean.TRUE.equals(send.invoke(sender, command, 2))) {
                     ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SUBMITTED source=PHONE " + sourceApp(identity.pkg()));
@@ -430,17 +450,20 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private void execute(Runnable runnable) {
         try { worker.execute(runnable); } catch (RuntimeException ignored) {}
     }
-    @Override public synchronized void close() {
+    private synchronized void disableRemoteRemoval() {
         installed = false;
         settings.onNotifyRemovalSyncChanged(null);
         if (poll != null) { poll.cancel(false); poll = null; }
+        transport.setRemovalConnectionObserver(null);
+        invalidate();
+    }
+    @Override public synchronized void close() {
+        disableRemoteRemoval();
         if (receiver != null) {
             try { app.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
             receiver = null;
         }
         transport.setRemovalGuard(null);
-        transport.setRemovalConnectionObserver(null);
-        invalidate();
     }
 
     /** Daemon-side capture: metadata only, registered receivers only, no component/process startup. */
@@ -453,8 +476,12 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         Capture(Context app, HostSettings settings, ScheduledExecutorService worker) {
             this.app = app; this.settings = settings; this.worker = worker;
         }
+        private boolean observeSource(boolean removed) {
+            return !closed && (settings.isNotifyRemovalSyncEnabled()
+                    || (removed && settings.isNotifyDisconnectStageEnabled()));
+        }
         void accept(StatusBarNotification sbn, boolean removed) {
-            if (closed || !settings.isNotifyRemovalSyncEnabled() || sbn == null
+            if (!observeSource(removed) || sbn == null
                     || !Process.myUserHandle().equals(sbn.getUser())) return;
             Notification n = sbn.getNotification();
             if (n == null || "call".equals(n.category) || "imcall".equals(n.category)
@@ -465,7 +492,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                     .putExtra("key", sbn.getKey()).putExtra("id", sbn.getId())
                     .putExtra("post", sbn.getPostTime()).putExtra("removed", removed);
             try { worker.execute(() -> {
-                if (!closed && settings.isNotifyRemovalSyncEnabled()) {
+                if (observeSource(removed)) {
                     try { DailyAlarmWire.send(app, intent); }
                     catch (RuntimeException err) { ProbeLog.failure("HEALTH_NOTIFY_REMOVAL_FAILED", err); }
                 }

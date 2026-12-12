@@ -72,12 +72,14 @@ final class OHealthMetricCards implements AutoCloseable, Application.ActivityLif
             }));
             handles.add(HealthSyncHooks.hook(module,click,"healthsync.metric.open."+key).intercept(chain->{
                 if(enabled(feature)&&chain.getArg(0) instanceof Context context){
-                    open(context,feature);return null;
+                    Binding active = bound.get(owner.commonCard(chain.getThisObject()));
+                    open(context,feature,active == null ? null : active.data);return null;
                 }return chain.proceed();
             }));
         }
         ready=true;
-        main.post(()->{if(closed)return;for(Activity home:new ArrayList<>(homes.keySet()))scan(home.getWindow().getDecorView());for(var e:new ArrayList<>(bound.entrySet()))if(e.getKey().isAttachedToWindow()){route(e.getKey(),e.getValue());if(!e.getValue().loading)load(e.getKey(),e.getValue());}View pending=pendingOpen.get();pendingOpen.clear();if(pending!=null&&pending.isAttachedToWindow()&&enabled(HealthSyncConfig.WRIST))open(pending.getContext(),HealthSyncConfig.WRIST);});
+        main.post(()->{if(closed)return;for(Activity home:new ArrayList<>(homes.keySet()))scan(home.getWindow().getDecorView());for(var e:new ArrayList<>(bound.entrySet()))if(e.getKey().isAttachedToWindow()){route(e.getKey(),e.getValue());if(!e.getValue().loading)load(e.getKey(),e.getValue());}View pending=pendingOpen.get();pendingOpen.clear();Binding b=bound.get(pending);
+            if(pending!=null && b!=null && pending.isAttachedToWindow() && enabled(b.feature))open(pending.getContext(),b.feature,b.data);});
     }
     private static Method unique(Class<?> c,Class<?> result,Class<?>...args){var methods=Arrays.stream(c.getDeclaredMethods()).filter(m->m.getReturnType()==result&&Arrays.equals(args,m.getParameterTypes())).toList();if(methods.size()!=1)throw new IllegalStateException("METRIC_CARD_CONTRACT");return methods.get(0);}
     private void ensure(Object card,String feature)throws Exception {View root=owner.commonCard(card);if(root==null||!enabled(feature))return;Binding b=bound.get(root);if(b==null||!b.feature.equals(feature)||b.card!=null&&b.card!=card){if(b!=null)b.restore();b=new Binding(card,feature,root);bound.put(root,b);}else b.card=card;route(root,b);if(ready&&!b.loading&&(b.lastRead==0||SystemClock.elapsedRealtime()-b.lastRead>=30000))load(root,b);else repaint(root);}
@@ -109,19 +111,22 @@ final class OHealthMetricCards implements AutoCloseable, Application.ActivityLif
                 if(current==state.installed&&state.installed!=null)continue;
                 state.original=current;state.clickable=target.isClickable();
                 state.installed=v->{if(!enabled(b.feature)){if(state.original!=null)state.original.onClick(v);return;}
-                    if(!ready){pendingOpen=new java.lang.ref.WeakReference<>(root);return;}open(v.getContext(),b.feature);};
+                    if(!ready){pendingOpen=new java.lang.ref.WeakReference<>(root);return;}open(v.getContext(),b.feature,b.data);};
                 target.setOnClickListener(state.installed);
             }catch(Exception e){ProbeLog.info("HEALTH_SYNC_CARD_ROUTE_FAILED error="+e.getClass().getSimpleName());}
         });
     }
-    private void open(Context context,String feature){
+    private void open(Context context,String feature, Metric data){
         try{
             Intent intent=new Intent().setClassName(app.getPackageName(),feature.equals(HealthSyncConfig.HRV)?"com.heytap.health.hrv.hrv.HrvHistoryActivity":OHealthWristPage.ACTIVITY);
-            if(feature.equals(HealthSyncConfig.HRV))intent.putExtra("allDay",true).putExtra("currentDayTime",System.currentTimeMillis());
+            if(data!=null && !data.account().equals(owner.account())) data=null;
+            if(feature.equals(HealthSyncConfig.HRV)) {
+                intent.putExtra("allDay",true).putExtra("currentDayTime",data==null?System.currentTimeMillis():data.timestamp());
+            } else if(data!=null) intent.putExtra(OHealthWristPage.MODE_EXTRA,"体温".equals(data.title())?2:1);
             Context target=context;while(target instanceof ContextWrapper w&&!(target instanceof Activity)&&w.getBaseContext()!=target)target=w.getBaseContext();
             if(!(target instanceof Activity))intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);ProbeLog.info("HEALTH_SYNC_CARD_OPENED kind="+feature);
-        }catch(RuntimeException e){ProbeLog.info("HEALTH_SYNC_CARD_OPEN_FAILED error="+e.getClass().getSimpleName());}
+        }catch(Exception e){ProbeLog.info("HEALTH_SYNC_CARD_OPEN_FAILED error="+e.getClass().getSimpleName());}
     }
     /** Main-thread invalidation; an in-flight stale read queues one fresh read on completion. */
     void invalidateAndRefresh(){
@@ -137,11 +142,15 @@ final class OHealthMetricCards implements AutoCloseable, Application.ActivityLif
         if(b.feature.equals(HealthSyncConfig.WRIST)){
             var s=owner.loadWrist();
             if(s.body().isEmpty()&&s.points().isEmpty()){main.post(()->{if(bound.get(root)==b&&b.revision==revision&&!closed){b.data=null;repaint(root);}});return;}
-            boolean skin=!s.points().isEmpty();var list=skin?s.points():s.body();var p=list.get(list.size()-1);
+            boolean skin=!s.points().isEmpty() && (s.body().isEmpty()
+                    || s.points().get(s.points().size()-1).time() >= s.body().get(s.body().size()-1).time());
+            var list=skin?s.points():s.body();var p=list.get(list.size()-1);
             data=new Metric(s.account(),skin?"皮肤温度":"体温",String.format(Locale.getDefault(),"%.1f℃",p.value()/100.0),p.time(),false,null);
         }else data=loadHrv();
         main.post(()->{if(bound.get(root)==b&&b.revision==revision&&!closed){b.data=data;repaint(root);}});
-    }catch(Exception e){ProbeLog.info("HEALTH_SYNC_CARD_READ_FAILED kind="+b.feature+" error="+e.getClass().getSimpleName());}finally{main.post(()->{b.loading=false;if(!closed&&bound.get(root)==b&&b.lastRead==0&&root.isAttachedToWindow()&&enabled(b.feature))load(root,b);});}});}catch(RejectedExecutionException ignored){b.loading=false;}}
+    }catch(Exception e){
+            main.post(()->{if(bound.get(root)==b&&b.revision==revision&&!closed){b.data=null;repaint(root);}});
+            ProbeLog.info("HEALTH_SYNC_CARD_READ_FAILED kind="+b.feature+" error="+e.getClass().getSimpleName());}finally{main.post(()->{b.loading=false;if(!closed&&bound.get(root)==b&&b.lastRead==0&&root.isAttachedToWindow()&&enabled(b.feature))load(root,b);});}});}catch(RejectedExecutionException ignored){b.loading=false;}}
     private List<HrvCardData.Point> hrvPoints(long start,long end,String uid)throws Exception {
         List<HrvCardData.Point> points=new ArrayList<>();
         for(Object row:owner.read(1073,start,end,uid)){
@@ -167,10 +176,9 @@ final class OHealthMetricCards implements AutoCloseable, Application.ActivityLif
             LocalDate selected=LocalDate.parse(Integer.toString(date),DateTimeFormatter.BASIC_ISO_DATE);
             long start=selected.atStartOfDay(zone).toInstant().toEpochMilli(),end=selected.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
             day=HrvCardData.latestDay(hrvPoints(start,end-1,uid),zone,now);
-            if(day==null)return new Metric(uid,"HRV",average+" ms",start,true,null);
+            if(day==null)return new Metric(uid,"HRV 日均",average+" ms",start,true,null);
         }
-        boolean today=day.start()==LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();
-        return new Metric(uid,"HRV",(today?day.average():day.lastValue())+" ms",day.latest(),false,day);
+        return new Metric(uid,"HRV 日均",day.average()+" ms",day.latest(),false,day);
     }
     private void repaint(View root){Binding b=bound.get(root);if(b==null)return;if(!enabled(b.feature)){bound.remove(root);b.restore();return;}if(b.data==null){painting=true;try{b.restore();}finally{painting=false;}return;}if(b.pending)return;b.pending=true;main.post(()->{
         b.pending=false;if(bound.get(root)!=b||!root.isAttachedToWindow()||!enabled(b.feature))return;

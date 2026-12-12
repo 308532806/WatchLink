@@ -6,6 +6,8 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 /**
  * Pure-Java bounded staging queue for phone notifications that arrive during brief watch
@@ -19,7 +21,7 @@ public final class DisconnectNotificationQueue<T> {
     public static final long TTL_MS = 60_000L;
     public static final int MAX_STAGED = 5;
 
-    public enum Submission { GONE, ACCEPTED, FAILED }
+    public enum Submission { GONE, ACCEPTED, FAILED, UNKNOWN }
 
     public record DeliveryItem<T>(
             String dedupKey,
@@ -38,10 +40,12 @@ public final class DisconnectNotificationQueue<T> {
 
     private final long ttlMs;
     private final int maxStaged;
+    private final ToLongFunction<T> postTime;
     private final LinkedHashMap<String, Entry<T>> entries = new LinkedHashMap<>();
     private long revision;
     private String inFlightKey;
     private boolean frozen;
+    private String target;
 
     /** Seal an empty queue as the final reload check so a racing push can take the native path. */
     public synchronized boolean freezeIfEmpty(long now) {
@@ -55,11 +59,32 @@ public final class DisconnectNotificationQueue<T> {
     }
 
     public DisconnectNotificationQueue(long ttlMs, int maxStaged) {
+        this(ttlMs, maxStaged, ignored -> 0);
+    }
+
+    public DisconnectNotificationQueue(ToLongFunction<T> postTime) {
+        this(TTL_MS, MAX_STAGED, postTime);
+    }
+
+    private DisconnectNotificationQueue(long ttlMs, int maxStaged, ToLongFunction<T> postTime) {
         if (ttlMs <= 0L) throw new IllegalArgumentException("ttlMs must be positive");
         if (maxStaged <= 0) throw new IllegalArgumentException("maxStaged must be positive");
         this.ttlMs = ttlMs;
         this.maxStaged = maxStaged;
+        this.postTime = postTime;
     }
+
+    /** Keep the last confirmed target while offline. Only the worker may confirm a live route. */
+    public synchronized boolean confirmTarget(String token) {
+        if (token == null || token.isBlank() || !token.equals(target)) {
+            entries.clear();
+            target = token == null || token.isBlank() ? null : token;
+            return false;
+        }
+        return true;
+    }
+
+    public synchronized boolean hasTarget() { return target != null; }
 
     /**
      * Evaluates whether an incoming ACTION_NOTIFICATION_PUSH bundle represents an ordinary user
@@ -110,6 +135,10 @@ public final class DisconnectNotificationQueue<T> {
     public synchronized int stage(String dedupKey, T payload, long nowElapsedMs, boolean originallySilent) {
         if (frozen || dedupKey == null || dedupKey.isEmpty() || payload == null) return entries.size();
         pruneExpiredLocked(nowElapsedMs);
+        Entry<T> previous = entries.get(dedupKey);
+        if (previous != null && postTime.applyAsLong(previous.payload()) > postTime.applyAsLong(payload)) {
+            return entries.size(); // Delayed native post cannot replace a newer silent proxy (or vice versa).
+        }
         entries.remove(dedupKey);
         entries.put(dedupKey, new Entry<>(dedupKey, payload, nowElapsedMs, originallySilent, ++revision));
         while (entries.size() > maxStaged) {
@@ -160,6 +189,14 @@ public final class DisconnectNotificationQueue<T> {
     public synchronized boolean removeByKey(String dedupKey) {
         if (dedupKey == null || dedupKey.isEmpty()) return false;
         return entries.remove(dedupKey) != null;
+    }
+
+    /** An unversioned host DELETE cannot cancel a versioned post. The listener has the real post time. */
+    public synchronized boolean cancelPosted(String key, long removedPostTime) {
+        return removeMatching(key, payload -> {
+            long posted = postTime.applyAsLong(payload);
+            return posted > 0 && removedPostTime >= posted;
+        });
     }
 
     /** Generation-aware cancellation: an old removal must not erase a newer replacement. */
@@ -232,21 +269,27 @@ public final class DisconnectNotificationQueue<T> {
      */
     public Submission deliverIfCurrent(DeliveryItem<T> item, long nowElapsedMs,
                                     java.util.function.BooleanSupplier submit) {
+        return submitIfCurrent(item, nowElapsedMs, () -> submit.getAsBoolean() ? Submission.ACCEPTED : Submission.FAILED);
+    }
+
+    /** Unobserved submissions must not be retried or counted as successful deliveries. */
+    public Submission submitIfCurrent(DeliveryItem<T> item, long nowElapsedMs, Supplier<Submission> submit) {
         synchronized (this) {
             pruneExpiredLocked(nowElapsedMs);
             Entry<T> current = entries.get(item.dedupKey());
             if (current == null || current.revision() != item.revision()) return Submission.GONE;
             inFlightKey = item.dedupKey();
         }
-        boolean accepted = false;
+        Submission result = Submission.FAILED;
         try {
-            accepted = submit.getAsBoolean();
-            return accepted ? Submission.ACCEPTED : Submission.FAILED;
+            result = submit.get();
+            return result;
         } finally {
             synchronized (this) {
                 inFlightKey = null;
                 Entry<T> current = entries.get(item.dedupKey());
-                if (accepted && current != null && current.revision() == item.revision()) entries.remove(item.dedupKey());
+                if (result != Submission.FAILED && current != null && current.revision() == item.revision())
+                    entries.remove(item.dedupKey());
             }
         }
     }
@@ -264,11 +307,15 @@ public final class DisconnectNotificationQueue<T> {
 
     /** Atomically claims only the still-current item immediately before dispatch. */
     public synchronized boolean takeForDelivery(DeliveryItem<T> item, long nowElapsedMs) {
-        pruneExpiredLocked(nowElapsedMs);
-        Entry<T> current = entries.get(item.dedupKey());
-        if (current == null || current.revision() != item.revision()) return false;
+        if (!isCurrent(item, nowElapsedMs)) return false;
         entries.remove(item.dedupKey());
         return true;
+    }
+
+    public synchronized boolean isCurrent(DeliveryItem<T> item, long nowElapsedMs) {
+        pruneExpiredLocked(nowElapsedMs);
+        Entry<T> current = entries.get(item.dedupKey());
+        return current != null && current.revision() == item.revision();
     }
 
     private void pruneExpiredLocked(long nowElapsedMs) {

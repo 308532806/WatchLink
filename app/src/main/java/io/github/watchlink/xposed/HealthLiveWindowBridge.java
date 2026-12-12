@@ -73,6 +73,8 @@ final class HealthLiveWindowBridge {
 
     private final Context app;
     private final HostSettings settings;
+    private java.util.function.BooleanSupplier quietMode = () -> false;
+    void setQuietMode(java.util.function.BooleanSupplier quiet) { quietMode = quiet; }
     private final ScheduledExecutorService worker;
     private HealthCooperativeReadiness readiness;
     private HealthLiveIconSync iconSync;
@@ -109,6 +111,7 @@ final class HealthLiveWindowBridge {
     private DaemonState lastDaemonState;
 
     private BroadcastReceiver wireReceiver;
+    private HealthLiveAccess liveAccess;
     private Method liveMgrSingleton;
     private Method liveMgrSendJson;
     private boolean handleIntentReady;
@@ -211,6 +214,7 @@ final class HealthLiveWindowBridge {
     void install(AlarmObserverInstaller installer, HealthSymbolResolver.Symbols symbols,
                  HealthCooperativeReadiness readiness) {
         this.readiness = readiness;
+        liveAccess = HealthLiveAccess.resolve(installer, symbols);
         handleIntentReady = checkHandleIntentService();
         resolveDirectFallback(installer, symbols);
         iconSync = new HealthLiveIconSync(app, worker, installer, symbols);
@@ -425,7 +429,8 @@ final class HealthLiveWindowBridge {
         deliveryDevice = target;
         if (!recoverCards(target, now)) { scheduleDelivery(); return; }
         for (LiveWindowDelivery.Attempt attempt : delivery.due(now)) {
-            if (attempt.payload().operation() != LiveWindowPayload.OP_CLOSE && !settings.isLiveWindowEnabled()) {
+            if (attempt.payload().operation() != LiveWindowPayload.OP_CLOSE
+                    && (!settings.isLiveWindowEnabled() || liveAccess == null || !liveAccess.allows(attempt.payload()))) {
                 tracker.onRemove(attempt.key());
                 delivery.offer(attempt.payload().withOperation(LiveWindowPayload.OP_CLOSE), now);
                 continue;
@@ -611,6 +616,8 @@ final class HealthLiveWindowBridge {
                 testState = "UPDATED";
                 lastResult = "UPDATED";
                 ProbeLog.info("HEALTH_LIVE_TEST source=TEST live_op=UPDATE mode=" + updMode);
+            } else {
+                lastResult = testState = "FAILED";
             }
         }, TEST_UPDATE_DELAY_MS, TimeUnit.MILLISECONDS);
 
@@ -635,6 +642,10 @@ final class HealthLiveWindowBridge {
         if (current != null) {
             String mode = dispatchJson(current.withOperation(LiveWindowPayload.OP_CLOSE).toSmartEdgeJson());
             lastDispatchMode = mode;
+            if (!isDispatchSuccess(mode) || "FAILED".equals(testState)) {
+                lastResult = testState = "FAILED";
+                return;
+            }
         }
         testState = "CLOSED";
         lastResult = "CLOSED";
@@ -655,15 +666,16 @@ final class HealthLiveWindowBridge {
 
     private record LiveAdmission(io.github.watchlink.live.LiveCardJournal.Card identity, boolean added) {}
     private LiveAdmission prepareNotificationAdmission(LiveWindowPayload p) {
-        if (!installed || !settings.isLiveWindowEnabled() || p.isGameFlashback()
+        if (!installed || !settings.isLiveWindowEnabled() || quietMode.getAsBoolean() || p.isGameFlashback()
                 || p.operation() == LiveWindowPayload.OP_CLOSE || !observationOrder.isCurrent(p)) return null;
+        if (liveAccess == null || !liveAccess.allows(p)) return null;
         String support = readWatchSupport();
         if ("WATCH_DISCONNECTED".equals(support) || "UNSUPPORTED".equals(support)) return null;
         pumpDelivery(); // Establish target routing before accepting ownership of this notification.
         String target = readiness == null ? null : readiness.connectedToken();
         if (target == null || !recoverCards(target, SystemClock.elapsedRealtime())) { scheduleDelivery(); return null; }
         String key = LiveDeliverySources.eligible(p) ? LiveDeliverySources.keyFor(p)
-                : LivePickupSources.eligible(p) ? "pickup:" + p.pickupIdentity()
+                : LivePickupSources.eligible(p) ? LivePickupSources.keyFor(p)
                 : LiveTaskSources.eligible(p) ? LiveTaskSources.keyFor(p) : p.stableKey();
         boolean aliasCapacity = LiveDeliverySources.eligible(p) ? deliverySources.canTrack(p.stableKey())
                 : LivePickupSources.eligible(p) ? pickupSources.canTrack(p.stableKey())
@@ -677,7 +689,14 @@ final class HealthLiveWindowBridge {
     }
 
     private void handleIncomingLocked(LiveWindowPayload incoming) {
+        if (incoming.operation() != LiveWindowPayload.OP_CLOSE && !incoming.isGameFlashback()
+                && "UMS".equals(incoming.source()) && quietMode.getAsBoolean()) return;
         if (!observationOrder.accept(incoming)) return;
+        if (incoming.operation() != LiveWindowPayload.OP_CLOSE && reliableCard(incoming)
+                && (liveAccess == null || !liveAccess.allows(incoming))) {
+            // Revoke only this source. Its last close must still be delivered.
+            incoming = incoming.withOperation(LiveWindowPayload.OP_CLOSE);
+        }
         try {
             handleSourceIncomingLocked(incoming);
         } finally {
@@ -744,7 +763,7 @@ final class HealthLiveWindowBridge {
             // Retire the exact legacy source-key ID, including cards left by a previous host process.
             // Only IDs reconstructed from a current authenticated source are addressed.
             if (!pickupSources.contains(incoming.stableKey()) && LivePickupSources.eligible(incoming)
-                    && !incoming.stableKey().equals("pickup:" + incoming.pickupIdentity())) {
+                    && !incoming.stableKey().equals(LivePickupSources.keyFor(incoming))) {
                 LiveWindowPayload previous = tracker.onRemove(incoming.stableKey());
                 dispatchCard(previous != null ? previous : incoming.withOperation(LiveWindowPayload.OP_CLOSE));
             }

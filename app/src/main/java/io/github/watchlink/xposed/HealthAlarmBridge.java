@@ -174,6 +174,7 @@ final class HealthAlarmBridge extends BroadcastReceiver {
         HealthSleepDndBridge sleepDnd = new HealthSleepDndBridge(app, settings, worker, readiness);
         sleepDnd.install(installer, symbols, early);
         sleepDndBridge = sleepDnd;
+        live.setQuietMode(sleepDnd::holdLiveForQuiet);
 
         HealthDisconnectNotificationBridge disconnectNotify =
                 new HealthDisconnectNotificationBridge(app, settings, worker, readiness, sleepDnd);
@@ -935,7 +936,10 @@ final class HealthAlarmBridge extends BroadcastReceiver {
             case HealthHostControl.ENABLE_SLEEP_PAUSE_MEDIA -> settings.setLocalSleepPauseMediaFallback(true);
             case HealthHostControl.DISABLE_SLEEP_PAUSE_MEDIA -> settings.setLocalSleepPauseMediaFallback(false);
             case HealthHostControl.ENABLE_SLEEP_STOP_VIDEO -> settings.setLocalSleepStopVideoFallback(true);
-            case HealthHostControl.DISABLE_SLEEP_STOP_VIDEO -> settings.setLocalSleepStopVideoFallback(false);
+            case HealthHostControl.DISABLE_SLEEP_STOP_VIDEO -> {
+                settings.setLocalSleepStopVideoFallback(false);
+                if (sleepDndBridge != null) sleepDndBridge.cancelScreenOff();
+            }
             case HealthHostControl.ENABLE_MYDEVICES_CARD -> {
                 settings.setLocalMyDevicesCardFallback(true);
                 if (watchStatusCollector != null) pushWatchStatusToMyDevices(watchStatusCollector.snapshot(), true);

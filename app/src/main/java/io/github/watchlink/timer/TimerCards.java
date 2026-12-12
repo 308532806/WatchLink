@@ -36,7 +36,9 @@ public final class TimerCards {
                     int op = previous == null ? LiveWindowPayload.OP_CREATE : LiveWindowPayload.OP_UPDATE;
                     updates.add(format(timer, elapsed, wall, zone, op));
                     long left = timer.remaining(elapsed);
-                    long due = Long.MAX_VALUE;
+                    // Confirm a paused timer before Health's orphan timeout. Identical cards
+                    // refresh lastSeen without producing another watch update.
+                    long due = elapsed + io.github.watchlink.live.LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS / 2;
                     if (timer.phase() == Countdown.Phase.RUNNING) {
                         long delay = left < 30_000 ? left : Math.min(left, left >= 120_000 ? 60_000 : 30_000);
                         due = elapsed + delay;

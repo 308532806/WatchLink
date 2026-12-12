@@ -45,7 +45,7 @@ public class GameReviveCoordinatorTest {
         assertNotNull(p2.immediateAlert());
         assertFalse(p2.immediateAlert().completionAlert());
         assertEquals(5, p2.immediateAlert().remainingSec());
-        assertTrue(WatchLiveTextFormatter.halfCells(p2.immediateAlert().title()) <= WatchLiveTextFormatter.MAX_WATCH_HALF_CELLS);
+        assertEquals("即将复活 5秒", p2.immediateAlert().title());
 
         // Subsequent ticks 4s -> 1s -> 0s and final close must NOT fire again.
         assertNull(coord.onUpsert(gameCard("ums:g1", "复活 3秒", "复活 3秒", "3秒"), t0 + 27_000L, 5).immediateAlert());

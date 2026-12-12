@@ -18,6 +18,7 @@ import android.service.notification.StatusBarNotification;
 import androidx.annotation.RequiresApi;
 import io.github.watchlink.BuildConfig;
 import io.github.watchlink.alarm.probe.ProbeLog;
+import io.github.watchlink.notify.DisconnectNotificationQueue.Submission;
 import io.github.watchlink.notify.WechatNotificationLedger;
 import io.github.watchlink.notify.WechatTakeoverPolicy;
 import io.github.watchlink.notify.NotificationHandoff;
@@ -43,6 +44,7 @@ final class HealthWechatTakeover {
     private static final int MSG_TYPE_WECHAT = 3;
     private static final int MSG_TYPE_OTHER = 127;
     static final String PROXY = "watchlink_wechat_proxy";
+    static final String SOURCE_KEY = "watchlink_wechat_source_key";
     static final String QUIET = "watchlink_wechat_quiet";
     private static final String BASE_KEY = "watchlink_wechat_base_key";
     private static final String FINGERPRINT = "watchlink_wechat_fingerprint";
@@ -50,12 +52,14 @@ final class HealthWechatTakeover {
     private static final String HEALTH = "com.huawei.health";
     private static final String EVENT = BuildConfig.APPLICATION_ID + ".wechat.EVENT_V2";
     private static final String STATE = BuildConfig.APPLICATION_ID + ".wechat.STATE_V2";
-    private static final String HANDOFF = BuildConfig.APPLICATION_ID + ".wechat.HANDOFF_V1";
+    private static final String HANDOFF = BuildConfig.APPLICATION_ID + ".wechat.HANDOFF_V2";
     private static final int CLAIM = IBinder.FIRST_CALL_TRANSACTION;
     private static final int RELEASE = CLAIM + 1;
+    private static final int COMMIT = CLAIM + 2;
+    private static final int REFUSED = CLAIM + 3;
     private static final String PUSH = "com.huawei.bone.ACTION_NOTIFICATION_PUSH";
     private static final String DELETE = "com.huawei.bone.ACTION_NOTIFICATION_DELETE";
-    private static final String PROVIDER = "com.huawei.hwdevice.outofprocess.util.NotificationContentProviderUtil";
+    static final String PROVIDER = "com.huawei.hwdevice.outofprocess.util.NotificationContentProviderUtil";
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
@@ -122,6 +126,9 @@ final class HealthWechatTakeover {
                             + " link=" + proxy.containsKey("pingList"));
                     return result;
                 }
+                // Replays have already been classified on the PhoneService worker. Keep the
+                // original receiver and send in one call for the disconnect submission guard.
+                if (transport.isReplaying()) return chain.proceed();
                 if (installed && settings.isWechatSilentTakeoverEnabled()
                         && chain.getArg(0) instanceof Bundle original
                         && isNativeMessage(original, Boolean.TRUE.equals(chain.getArg(1)),
@@ -150,7 +157,8 @@ final class HealthWechatTakeover {
                     try {
                         worker.execute(() -> {
                             try {
-                                if (!"post".equals(copy.getStringExtra("op")) || claimCapture(copy)) receive(copy);
+                                if ("post".equals(copy.getStringExtra("op"))) receiveCapture(copy);
+                                else receive(copy);
                             }
                             catch (Exception err) { ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err); }
                             finally { pending.finish(); }
@@ -188,27 +196,41 @@ final class HealthWechatTakeover {
         }
     }
 
-    /** Worker-only ownership acknowledgement; delivery failures after acceptance remain unchanged. */
-    private boolean claimCapture(Intent event) {
+    /** Preflight the available content before reserving the callback. Unknown sends are never retried. */
+    private void receiveCapture(Intent event) throws Exception {
+        String expectedPeer = event.getStringExtra("session");
+        if (!installed || !settings.isWechatSilentTakeoverEnabled()
+                || (expectedPeer != null && !captureSession.equals(expectedPeer))
+                || !DailyAlarmWire.inWindow(event.getLongExtra("at", 0),
+                        event.getLongExtra("elapsed", -1), Capture.HANDOFF_TIMEOUT_MS)
+                || event.getStringExtra("quietReason") == null
+                || !WechatTakeoverPolicy.canProxy(event.getStringExtra("key"),
+                        event.getStringExtra("title"), event.getStringExtra("text"))) {
+            transfer(event, RELEASE);
+            return;
+        }
+        if (!transfer(event, CLAIM)) return;
+        boolean owned = false;
+        try {
+            owned = proxyPost(event, null);
+        } finally {
+            transfer(event, owned ? COMMIT : REFUSED);
+        }
+    }
+
+    private boolean transfer(Intent event, int operation) {
         Bundle extras = event.getExtras();
         IBinder gate = extras == null ? null : extras.getBinder("handoff");
         if (gate == null) return false;
-        String expectedPeer = event.getStringExtra("session");
-        boolean accept = installed && settings.isWechatSilentTakeoverEnabled()
-                && (expectedPeer == null || captureSession.equals(expectedPeer))
-                && DailyAlarmWire.inWindow(event.getLongExtra("at", 0),
-                        event.getLongExtra("elapsed", -1), Capture.HANDOFF_TIMEOUT_MS);
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(HANDOFF);
             data.writeLong(event.getLongExtra("token", 0));
             data.writeString(captureSession);
-            if (!gate.transact(accept ? CLAIM : RELEASE, data, reply, 0)) return false;
+            if (!gate.transact(operation, data, reply, 0)) return false;
             reply.readException();
-            boolean claimed = accept && reply.readInt() == 1;
-            if (claimed) ProbeLog.info("WECHAT_CAPTURE_HANDOFF_ACCEPTED source=PHONE");
-            return claimed;
+            return reply.readInt() == 1;
         } catch (RemoteException | RuntimeException err) {
             ProbeLog.failure("WECHAT_CAPTURE_HANDOFF_FAILED", err);
             return false;
@@ -234,7 +256,9 @@ final class HealthWechatTakeover {
         String key = event.getStringExtra("key");
         if (key == null || key.isEmpty() || key.length() > 2048) return;
         if ("remove".equals(op)) {
-            WechatNotificationLedger.Entry old = ledger.remove(key);
+            long postTime = event.getLongExtra("postTime", 0);
+            transport.cancelStaged(key, postTime);
+            WechatNotificationLedger.Entry old = ledger.remove(key, postTime);
             if (old != null) {
                 // Both types may have a staged or previously delivered copy.
                 deleteRoute(old, MSG_TYPE_WECHAT);
@@ -242,24 +266,29 @@ final class HealthWechatTakeover {
             }
             return;
         }
-        if (!"post".equals(op) || !settings.isWechatSilentTakeoverEnabled()) return;
-        // Capture supplies a real mode reason; PhoneService supplies forceQuiet only after its
-        // worker has evaluated Health's collaboration setting. Never synthesize a normal type 3.
-        if (!event.getBooleanExtra("forceQuiet", false) && event.getStringExtra("quietReason") == null) return;
+    }
+
+    /** False means a definite refusal with no submission. Restore the original host callback. */
+    private boolean proxyPost(Intent event, Bundle replay) throws Exception {
+        String key = event.getStringExtra("key");
+        String title = bounded(event.getStringExtra("title"), 256);
+        String text = bounded(event.getStringExtra("text"), 2048);
+        if (!WechatTakeoverPolicy.canProxy(key, title, text)) return false;
+        if (!installed || !settings.isWechatSilentTakeoverEnabled()) return false;
         if (!allowed()) {
             ledger.clear();
             ProbeLog.info("WECHAT_PROXY_SKIPPED reason=HEALTH_SWITCH_OFF");
-            return;
+            return true;
         }
-        String title = bounded(event.getStringExtra("title"), 256);
-        String text = bounded(event.getStringExtra("text"), 2048);
-        if (title.isEmpty() && text.isEmpty()) return;
+        long postTime = event.getLongExtra("postTime", 0);
         long when = event.getLongExtra("when", 0);
-        WechatNotificationLedger.Entry entry = ledger.offer(key, title, text, when);
-        if (entry == null) return;
         presentation.prepare();
-        Bundle bundle = identity(entry, MSG_TYPE_OTHER);
         String link = presentation.sourceWatchLink(event.getStringExtra("pingList"));
+        if (!allowed()) return true;
+        WechatNotificationLedger.Entry entry = ledger.offer(key, title, text, when, postTime, replay != null);
+        if (entry == null) return true; // Duplicate or superseded.
+        Bundle bundle = identity(entry, MSG_TYPE_OTHER);
+        bundle.putString(SOURCE_KEY, key);
         if (link != null) bundle.putString(NATIVE_LINK, link);
         bundle.putInt("title_type", 3);
         bundle.putString("title", title.isEmpty() ? "微信" : title);
@@ -267,7 +296,7 @@ final class HealthWechatTakeover {
         bundle.putString("text", text);
         bundle.putString("data_channel_id", "watchlink_wechat_proxy");
         bundle.putLong("data_extra_noty_when", when);
-        bundle.putLong("data_extra_noty_posttime", event.getLongExtra("postTime", System.currentTimeMillis()));
+        bundle.putLong("data_extra_noty_posttime", postTime);
         bundle.putInt("data_extra_reminder_status", 0);
         bundle.putBoolean(QUIET, true);
         String reason = event.getStringExtra("quietReason");
@@ -275,13 +304,16 @@ final class HealthWechatTakeover {
             bundle.putBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_PUSH, true);
             bundle.putString(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_REASON, reason);
         }
-        applyQuiet(bundle);
         selectRoute(bundle, entry);
-        if (!allowed()) { ledger.remove(key); return; }
-        boolean sent = transport.dispatchSyntheticWatchNotification(new Intent(PUSH).putExtras(bundle));
-        if (!sent) ledger.remove(key);
-        ProbeLog.info("WECHAT_PROXY_DISPATCH source=PHONE accepted=" + sent
-                + " silent=" + bundle.getBoolean(QUIET));
+        if (replay != null) {
+            replay.clear();
+            replay.putAll(bundle);
+            return true;
+        }
+        Submission result = transport.dispatchWechat(new Intent(PUSH).putExtras(bundle));
+        if (result == Submission.FAILED) ledger.remove(key, postTime);
+        ProbeLog.info("WECHAT_PROXY_DISPATCH source=PHONE result=" + result + " silent=true");
+        return result != Submission.FAILED;
     }
 
     private boolean allowed() throws Exception {
@@ -299,8 +331,24 @@ final class HealthWechatTakeover {
     }
 
     private boolean prepareReplay(Bundle bundle) {
-        if (!bundle.getBoolean(PROXY, false)) return true;
+        boolean proxy = bundle.getBoolean(PROXY, false);
         try {
+            if (!proxy) {
+                if (!installed || !settings.isWechatSilentTakeoverEnabled()
+                        || !isNativeMessage(bundle, false, false)) return true;
+                String key = sourceKey(bundle);
+                long postTime = HealthDisconnectNotificationBridge.postTime(bundle);
+                if (key != null && ledger.newerThan(key, postTime)) return false;
+                if (!allowed()) return false;
+                if (shouldReplace(bundle)) {
+                    Intent event = nativeEvent(bundle, false);
+                    if (event == null || !WechatTakeoverPolicy.canProxy(key, event.getStringExtra("title"),
+                            event.getStringExtra("text"))) return true;
+                    return proxyPost(event, bundle) && bundle.getBoolean(PROXY, false);
+                }
+                retireProxy(key, postTime);
+                return true;
+            }
             WechatNotificationLedger.Entry entry = ledger.current(bundle.getString(BASE_KEY), bundle.getString(FINGERPRINT));
             if (!allowed() || entry == null) return false;
             applyQuiet(bundle);
@@ -372,26 +420,14 @@ final class HealthWechatTakeover {
                               boolean wechatCall, boolean otherCall) {
         if (installed && settings.isWechatSilentTakeoverEnabled()) {
             try {
-                boolean silent = WechatTakeoverPolicy.shouldReplace(false,
-                        quietPolicy.wouldBeSilentByMode(original),
-                        original.getInt("data_extra_reminder_status", 15),
-                        original.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_STAGED, false),
-                        original.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST, false));
-                if (!silent) {
-                    Bundle decision = new Bundle(original);
-                    applyQuiet(decision);
-                    silent = decision.getBoolean(QUIET, false);
-                }
-                if (silent) {
-                    original.putBoolean(QUIET, true);
-                    original.putInt("data_extra_reminder_status", 0);
-                    processNative(original, false);
+                String key = sourceKey(original);
+                long postTime = HealthDisconnectNotificationBridge.postTime(original);
+                if (key != null && ledger.newerThan(key, postTime)) return;
+                if (shouldReplace(original) && processNative(original, false)) {
                     ProbeLog.info("WECHAT_NATIVE_BLOCKED source=PHONE route=MESSAGE");
                     return;
                 }
-                String key = sourceKey(original);
-                WechatNotificationLedger.Entry old = key == null ? null : ledger.remove(key);
-                if (old != null) deleteRoute(old, MSG_TYPE_OTHER);
+                retireProxy(key, postTime);
             } catch (Exception err) {
                 ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err);
             }
@@ -407,6 +443,21 @@ final class HealthWechatTakeover {
                 ProbeLog.failure("WECHAT_NATIVE_RESUME_FAILED", err);
             } finally { resumingNative.remove(); }
         });
+    }
+
+    private boolean shouldReplace(Bundle original) throws Exception {
+        if (WechatTakeoverPolicy.shouldReplace(false, quietPolicy.wouldBeSilentByMode(original),
+                original.getInt("data_extra_reminder_status", 15),
+                original.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_STAGED, false),
+                original.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST, false))) return true;
+        Bundle decision = new Bundle(original);
+        applyQuiet(decision);
+        return decision.getBoolean(QUIET, false);
+    }
+
+    private void retireProxy(String key, long postTime) {
+        WechatNotificationLedger.Entry old = key == null ? null : ledger.remove(key, postTime);
+        if (old != null) deleteRoute(old, MSG_TYPE_OTHER);
     }
 
     private static String sourceKey(Bundle bundle) {
@@ -436,28 +487,32 @@ final class HealthWechatTakeover {
     }
 
     /** Already on the worker: keep delivery ordered ahead of a later removal event. */
-    private void processNative(Bundle copy, boolean removal) {
-        if (!installed) return;
+    private boolean processNative(Bundle copy, boolean removal) {
+        if (!installed) return false;
         try {
-            String key = sourceKey(copy);
-            if (key == null) {
-                ProbeLog.info("WECHAT_PROXY_SKIPPED reason=MISSING_ID");
-                return;
-            }
-            Intent event = new Intent(EVENT).putExtra("op", removal ? "remove" : "post")
-                    .putExtra("key", key).putExtra("at", System.currentTimeMillis())
-                    .putExtra("elapsed", SystemClock.elapsedRealtime())
-                    .putExtra("title", copy.getString("title"))
-                    .putExtra("text", copy.getString("text"))
-                    .putExtra("pingList", copy.getString("pingList"))
-                    .putExtra("when", copy.getLong("data_extra_noty_when", 0))
-                    .putExtra("postTime", copy.getLong("data_extra_noty_posttime", System.currentTimeMillis()))
-                    .putExtra("quietReason", copy.getString(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_REASON))
-                    .putExtra("forceQuiet", copy.getInt("data_extra_reminder_status", 15) == 0
-                            || copy.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_STAGED, false)
-                            || copy.getBoolean(HealthSleepDndBridge.EXTRA_WATCHLINK_FORCE_SILENT_BURST, false));
+            Intent event = nativeEvent(copy, removal);
+            if (event == null) return false;
+            if (!removal) return proxyPost(event, null);
             receive(event);
-        } catch (Exception err) { ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err); }
+            return true;
+        } catch (Exception err) {
+            ProbeLog.failure("WECHAT_TAKEOVER_EVENT_FAILED", err);
+            return false;
+        }
+    }
+
+    private static Intent nativeEvent(Bundle copy, boolean removal) {
+        String key = sourceKey(copy);
+        if (key == null) return null;
+        return new Intent(EVENT).putExtra("op", removal ? "remove" : "post")
+                .putExtra("key", key).putExtra("at", System.currentTimeMillis())
+                .putExtra("elapsed", SystemClock.elapsedRealtime())
+                .putExtra("title", copy.getString("title"))
+                .putExtra("text", copy.getString("text"))
+                .putExtra("pingList", copy.getString("pingList"))
+                .putExtra("when", copy.getLong("data_extra_noty_when", 0))
+                .putExtra("postTime", HealthDisconnectNotificationBridge.postTime(copy))
+                .putExtra("quietReason", copy.getString(HealthSleepDndBridge.EXTRA_WATCHLINK_SILENT_REASON));
     }
 
     private void sendState(boolean ready, boolean request) {
@@ -535,14 +590,26 @@ final class HealthWechatTakeover {
         private long lastHello;
         private final Binder gate = new Binder() {
             @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-                if (code != CLAIM && code != RELEASE) return super.onTransact(code, data, reply, flags);
+                if (code != CLAIM && code != RELEASE && code != COMMIT && code != REFUSED)
+                    return super.onTransact(code, data, reply, flags);
                 data.enforceInterface(HANDOFF);
                 if (Binder.getCallingUid() != Process.myUid()) throw new SecurityException("Handoff UID");
                 long token = data.readLong();
                 String peer = data.readString();
-                boolean accepted = code == CLAIM && !closed && settings.isWechatSilentTakeoverEnabled()
-                        && handoffs.claim(token, peer, SystemClock.elapsedRealtime()) != null;
-                if (!accepted) fallback(token);
+                boolean accepted = false;
+                if (code == COMMIT) handoffs.finish(token, false);
+                else if (code == REFUSED) {
+                    main.post(() -> {
+                        Runnable resume = handoffs.finish(token, true);
+                        if (resume != null) resume.run();
+                    });
+                } else {
+                    accepted = code == CLAIM && !closed && settings.isWechatSilentTakeoverEnabled()
+                            && handoffs.reserve(token, peer, SystemClock.elapsedRealtime());
+                    // Lost final replies are ambiguous. Release memory without a second alert.
+                    if (accepted) main.postDelayed(() -> handoffs.finish(token, false), 10_000);
+                    else fallback(token);
+                }
                 reply.writeNoException();
                 reply.writeInt(accepted ? 1 : 0);
                 return true;
@@ -583,7 +650,7 @@ final class HealthWechatTakeover {
         }
         boolean post(StatusBarNotification sbn, String quietReason, Runnable resumeNative) {
             // Every update, including a new non-silent one, supersedes a pending older version.
-            if (sbn != null) handoffs.remove(sbn.getKey());
+            if (sbn != null) handoffs.remove(sbn.getKey(), sbn.getPostTime());
             if (closed || !settings.isWechatSilentTakeoverEnabled()
                     || quietReason == null || !ordinary(sbn)) return false;
             if (!handoffs.isReady(SystemClock.elapsedRealtime())) {
@@ -593,8 +660,8 @@ final class HealthWechatTakeover {
             }
             Notification n = sbn.getNotification();
             // Group summaries duplicate child notifications. Ongoing/call notifications retain native routing.
-            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return true;
-            long token = handoffs.offer(sbn.getKey(), resumeNative, SystemClock.elapsedRealtime());
+            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return false;
+            long token = handoffs.offer(sbn.getKey(), resumeNative, SystemClock.elapsedRealtime(), sbn.getPostTime());
             if (token == 0) return false;
             String peer = handoffs.session(token);
             // Main-loop deadline also works when the daemon worker is blocked or shutting down.
@@ -616,9 +683,14 @@ final class HealthWechatTakeover {
                             CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
                             if (lines != null && lines.length > 0) body = lines[lines.length - 1];
                         }
+                        String text = bounded(body, 2048);
+                        if (!WechatTakeoverPolicy.canProxy(sbn.getKey(), title, text)) {
+                            fallback(token);
+                            return;
+                        }
                         Intent event = event("post", sbn).putExtra("title", title)
-                                .putExtra("text", bounded(body, 2048)).putExtra("when", n.when)
-                                .putExtra("postTime", sbn.getPostTime()).putExtra("quietReason", quietReason)
+                                .putExtra("text", text).putExtra("when", n.when)
+                                .putExtra("quietReason", quietReason)
                                 .putExtra("session", peer).putExtra("token", token);
                         Bundle ownership = new Bundle();
                         ownership.putBinder("handoff", gate);
@@ -648,7 +720,7 @@ final class HealthWechatTakeover {
         }
         void remove(StatusBarNotification sbn) {
             if (sbn == null || !WECHAT.equals(sbn.getPackageName())) return;
-            handoffs.remove(sbn.getKey());
+            handoffs.remove(sbn.getKey(), sbn.getPostTime());
             if (closed) return;
             try { worker.execute(() -> { if (!closed) DailyAlarmWire.send(app, event("remove", sbn)); }); }
             catch (RuntimeException ignored) {}
@@ -663,6 +735,7 @@ final class HealthWechatTakeover {
         }
         private Intent event(String op, StatusBarNotification sbn) {
             return DailyAlarmWire.route(EVENT, HEALTH).putExtra("op", op).putExtra("key", sbn.getKey())
+                    .putExtra("postTime", sbn.getPostTime())
                     .putExtra("at", System.currentTimeMillis()).putExtra("elapsed", SystemClock.elapsedRealtime());
         }
         void close() {

@@ -10,6 +10,63 @@ import java.util.List;
 import org.junit.Test;
 
 public class DisconnectNotificationQueueTest {
+    @Test public void nativeAndQuietUpdatesShareTheSourceGenerationBeforeChoosingVibration() {
+        record Post(long time, String route) {}
+        var queue = new DisconnectNotificationQueue<Post>(Post::time);
+        queue.stage("wechat", new Post(100, "native"), 1, false);
+        queue.stage("other", new Post(110, "native"), 2, false);
+        queue.stage("wechat", new Post(120, "proxy"), 3, true);
+        // The older Health post and its removal can both arrive after the daemon's newer proxy.
+        queue.stage("wechat", new Post(100, "native"), 4, false);
+        assertFalse(queue.cancelPosted("wechat", 0));
+        assertFalse(queue.cancelPosted("wechat", 100));
+        var batch = queue.snapshotForDelivery(5);
+        assertEquals(2, batch.size());
+        assertEquals("other", batch.get(0).dedupKey());
+        assertFalse(batch.get(0).forceSilent());
+        assertEquals("proxy", batch.get(1).payload().route());
+        assertTrue(batch.get(1).forceSilent());
+        assertTrue(queue.replacePending("wechat", new Post(140, "native"), 6, false));
+        assertFalse(queue.isCurrent(batch.get(1), 7));
+        assertTrue(queue.replacePending("wechat", new Post(120, "proxy"), 8, true));
+        assertEquals("native", queue.snapshotForDelivery(9).get(1).payload().route());
+        assertFalse(queue.cancelPosted("wechat", 120));
+        assertTrue(queue.cancelPosted("wechat", 140));
+    }
+
+    @Test public void stagedMessagesRequireTheSameConfirmedWatchThroughoutReplay() {
+        var queue = new DisconnectNotificationQueue<String>();
+        assertFalse(queue.hasTarget());
+        assertFalse(queue.confirmTarget(null));
+        assertFalse(queue.confirmTarget("watch-a"));
+        assertTrue(queue.hasTarget());
+        queue.stage("a", "one", 1_000, false);
+        queue.stage("b", "two", 1_100, false);
+        assertTrue(queue.confirmTarget("watch-a"));
+        var batch = queue.snapshotForDelivery(6_000);
+        assertTrue(queue.takeForDelivery(batch.get(0), 6_001));
+        assertFalse(queue.confirmTarget("watch-b"));
+        assertFalse(queue.isCurrent(batch.get(1), 6_100));
+        assertTrue(queue.isEmpty(6_101));
+        queue.stage("b", "other watch", 7_000, false);
+        assertFalse(queue.confirmTarget(null));
+        assertFalse(queue.hasTarget());
+        assertTrue(queue.isEmpty(7_001));
+    }
+
+    @Test public void retryAfter59SecondsCannotExtendExpiryAndUnknownDoesNotRetry() {
+        var queue = new DisconnectNotificationQueue<String>();
+        queue.stage("a", "native", 0, false);
+        var item = queue.snapshotForDelivery(59_000).get(0);
+        assertEquals(FAILED, queue.submitIfCurrent(item, 59_000, () -> FAILED));
+        assertEquals(0, queue.snapshotForDelivery(59_005).get(0).stagedAtElapsedMs());
+        assertTrue(queue.isEmpty(60_001));
+        queue.stage("a", "proxy", 61_000, true);
+        var next = queue.snapshotForDelivery(61_001).get(0);
+        assertEquals(UNKNOWN, queue.submitIfCurrent(next, 61_002, () -> UNKNOWN));
+        assertEquals(GONE, queue.submitIfCurrent(next, 61_003, () -> { throw new AssertionError(); }));
+    }
+
     @Test public void replayRefusalDoesNotRefreshExpiryAndLaterSuccessConsumesOnlyThatRevision() {
         var q = new DisconnectNotificationQueue<String>(1000, 5);
         q.stage("a", "first", 100, false);

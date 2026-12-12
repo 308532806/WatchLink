@@ -4,6 +4,18 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class WechatNotificationLedgerTest {
+    @Test public void delayedNativeMessageAndUnversionedDeleteCannotRetireNewerProxy() {
+        var ledger = new WechatNotificationLedger();
+        var current = ledger.offer("k", "sender", "new", 1, 200, false);
+        assertTrue(ledger.newerThan("k", 100));
+        assertNull(ledger.remove("k", 0));
+        assertNull(ledger.remove("k", 100));
+        assertNull(ledger.offer("k", "sender", "old", 1, 100, false));
+        assertNull(ledger.offer("k", "sender", "new", 1, 200, false));
+        assertEquals(current, ledger.offer("k", "sender", "new", 1, 200, true));
+        assertEquals(current, ledger.remove("k", 200));
+    }
+
     @Test public void disablingInvalidatesStagedMessagesEvenAfterReenablingWithSameContent() {
         var ledger = new WechatNotificationLedger();
         var old = ledger.offer("key", "sender", "message", 10);
