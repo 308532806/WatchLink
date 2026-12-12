@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.watchlink.appearance.WatchImageProcessor
 import io.github.watchlink.appearance.WatchImageProcessor.Mode
 import io.github.watchlink.setup.ModuleScope
@@ -82,7 +83,12 @@ internal fun WatchImageSettings(remoteReady: Boolean, savedHash: String?) {
         } finally { rendering = false }
     }
     Card(Modifier.fillMaxWidth()) {
-        BasicComponent("自定义手表卡片图", "替换设备空间与 OPPO 健康中的手表展示图，只影响手机端显示")
+        Text(
+            text = "替换设备空间与 OPPO 健康中的手表展示图，只影响手机端显示",
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            color = InterfaceColors.onSurfaceVariantSummary,
+            fontSize = 14.sp,
+        )
         val shown = if (source == null) stored else preview
         shown?.let { bitmap ->
             Image(bitmap.asImageBitmap(), "手表卡片图片预览",

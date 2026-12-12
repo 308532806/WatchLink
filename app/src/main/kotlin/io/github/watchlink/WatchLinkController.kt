@@ -117,12 +117,6 @@ internal object WatchLinkController {
         }
     }
 
-    fun resetUiProtection() {
-        ModuleScope.resetUiProtection { ok ->
-            ui = ui.copy(message = if (ok) "已允许重试界面增强，请热重载或重启对应宿主" else "重试设置未保存，请检查 LSPosed 连接")
-        }
-    }
-
     fun refreshNow() {
         scope.launch { refreshAll(forceScope = true) }
     }

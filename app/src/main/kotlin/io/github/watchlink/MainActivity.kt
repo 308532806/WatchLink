@@ -189,6 +189,5 @@ internal fun WatchLinkHostScreen(
         onPredictiveBackEnable = WatchLinkController::setPredictiveBackEnabled,
         onInterfaceStyleChange = WatchLinkController::setInterfaceStyle,
         onAppearanceModeChange = WatchLinkController::setAppearanceMode,
-        onResetUiProtection = WatchLinkController::resetUiProtection,
     )
 }

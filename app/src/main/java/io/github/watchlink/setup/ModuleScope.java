@@ -684,26 +684,6 @@ public final class ModuleScope {
         });
     }
 
-    /**
-     * Triggers LSPosed API 102 controlled hot reload on running hosts (Clock, Calendar, WirelessSettings,
-     * UMS, Health :PhoneService, and Health :DaemonService).
-     */
-    public static void resetUiProtection(Consumer<Boolean> callback) {
-        worker.execute(() -> {
-            listen();
-            boolean ok = false;
-            try {
-                XposedService service = framework;
-                if (service != null && supportsRemote(service)) {
-                    ok = service.getRemotePreferences(WatchLinkPrefs.GROUP).edit()
-                            .putString(WatchLinkPrefs.KEY_UI_RECOVERY_TOKEN, java.util.UUID.randomUUID().toString()).commit();
-                }
-            } catch (RuntimeException error) { ProbeLog.failure("REMOTE_PREFS_WRITE_FAILED", error); }
-            boolean result = ok;
-            new Handler(Looper.getMainLooper()).post(() -> callback.accept(result));
-        });
-    }
-
     public record HotReloadResult(String status, Map<String,String> processes) {}
 
     /** Worker-thread state. A timeout reports each unanswered process independently. */
@@ -728,6 +708,7 @@ public final class ModuleScope {
         }
     }
 
+    /** Triggers LSPosed API 102 controlled hot reload on running hosts. */
     public static void hotReloadTargets(Context owner, boolean onlyStale, Consumer<HotReloadResult> callback) {
         Context app = owner.getApplicationContext();
         worker.execute(() -> {

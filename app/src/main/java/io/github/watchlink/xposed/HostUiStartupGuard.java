@@ -52,7 +52,7 @@ final class HostUiStartupGuard implements AutoCloseable {
             int failures = same ? prefs.getInt("failures", 0) : 0;
             if (failures >= StartupWindow.LIMIT) {
                 ProbeLog.info("UI_STARTUP_BLOCKED group=" + group);
-                main.post(() -> Toast.makeText(app, "WatchLink 已暂停异常的界面增强，可在状态与诊断中重试", Toast.LENGTH_LONG).show());
+                notifyPaused(app);
                 return;
             }
             long death = 0; boolean crash = false;
@@ -79,12 +79,16 @@ final class HostUiStartupGuard implements AutoCloseable {
                     .putLong("start", now).putLong("end", now + 60_000L).putBoolean("pending", allowed).commit();
             allowed &= saved;
             ProbeLog.info((allowed ? "UI_STARTUP_ARMED" : "UI_STARTUP_BLOCKED") + " group=" + group);
-            if (!allowed) main.post(() -> Toast.makeText(app,
-                    "WatchLink 已暂停异常的界面增强，可在状态与诊断中重试", Toast.LENGTH_LONG).show());
+            if (!allowed) notifyPaused(app);
         } catch (RuntimeException unavailable) {
             allowed = false;
             ProbeLog.failure("UI_STARTUP_UNAVAILABLE group=" + group, unavailable);
         }
+    }
+
+    private void notifyPaused(Context app) {
+        main.post(() -> Toast.makeText(app,
+                "WatchLink 已暂停异常的界面增强，更新模块或对应应用后会自动重试", Toast.LENGTH_LONG).show());
     }
 
     static HostUiStartupGuard open(Context app, SharedPreferences remote, String group) {

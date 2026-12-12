@@ -532,7 +532,6 @@ internal fun WatchLinkScreen(
     onPredictiveBackEnable: (Boolean) -> Unit,
     onInterfaceStyleChange: (InterfaceStyle) -> Unit,
     onAppearanceModeChange: (AppearanceMode) -> Unit,
-    onResetUiProtection: () -> Unit,
 ) {
     InterfaceTheme(state.interfaceStyle, state.appearanceMode) {
         val scroll = rememberLazyListState()
@@ -566,6 +565,7 @@ internal fun WatchLinkScreen(
                             WatchLinkPage.APPEARANCE -> {
                                 item("appearance-title") { SectionTitle("界面风格") }
                                 appearancePage(state.interfaceStyle, onInterfaceStyleChange, state.appearanceMode, onAppearanceModeChange)
+                                item("watch-card-image-title") { SectionTitle("自定义手表卡片图") }
                                 item("watch-card-image") {
                                     WatchImageSettings(state.scope?.remotePrefsSupported() == true,
                                         state.scope?.settings()?.string(io.github.watchlink.appearance.WatchImageConfig.KEY))
@@ -642,7 +642,7 @@ internal fun WatchLinkScreen(
                                 diagnosticsPage(
                                     state, onStartTest, onCancelTest, onStartLiveTest, onCancelLiveTest,
                                     onRequestHostScope, onRequestAllScopes,
-                                    onOpenPage, onWechatSilentTakeoverEnable, onShare, onResetUiProtection,
+                                    onOpenPage, onWechatSilentTakeoverEnable, onShare,
                                 )
                             }
                             WatchLinkPage.COMPATIBILITY -> compatibilityPage(state, onRawCommandDebugEnable)
@@ -1895,7 +1895,6 @@ private fun LazyListScope.diagnosticsPage(
     onOpenPage: (WatchLinkPage) -> Unit,
     onWechatSilentTakeoverEnable: (Boolean) -> Unit,
     onShare: () -> Unit,
-    onResetUiProtection: () -> Unit,
 ) {
     val health = state.healthHost
     val clock = state.clockHost
@@ -2019,13 +2018,6 @@ private fun LazyListScope.diagnosticsPage(
                     summary = if (scope.requestPending()) "等待 LSPosed 授权" else "向 LSPosed 申请尚未勾选的宿主",
                     modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button, onClick = onRequestAllScopes))
             }
-        }
-    }
-
-    item("ui-protection") {
-        Card(Modifier.fillMaxWidth()) {
-            BasicComponent(title = "界面启动保护", summary = "OPPO 健康界面增强与设备空间面板连续两次在启动窗口内崩溃时自动暂停。强停和系统回收不计入。")
-            TextButton("重试已降级的界面增强", onResetUiProtection, enabled = state.scope?.remotePrefsSupported() == true)
         }
     }
 
