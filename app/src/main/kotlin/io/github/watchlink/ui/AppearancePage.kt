@@ -33,7 +33,7 @@ internal fun LazyListScope.appearancePage(
             }
         }
     }
-    item("appearance-mode-title") { BasicComponent(title = "深浅色模式") }
+    item("appearance-mode-title") { SectionTitle("深浅色模式") }
     item("appearance-mode") {
         Card(Modifier.fillMaxWidth().selectableGroup()) {
             AppearanceMode.entries.forEachIndexed { index, choice ->
@@ -48,8 +48,5 @@ internal fun LazyListScope.appearancePage(
                 )
             }
         }
-    }
-    item("interface-style-note") {
-        BasicComponent(title = "立即生效", summary = "界面风格与深浅色模式立即生效并本地保存")
     }
 }

@@ -176,9 +176,9 @@ final class OHealthMetricCards implements AutoCloseable, Application.ActivityLif
             LocalDate selected=LocalDate.parse(Integer.toString(date),DateTimeFormatter.BASIC_ISO_DATE);
             long start=selected.atStartOfDay(zone).toInstant().toEpochMilli(),end=selected.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
             day=HrvCardData.latestDay(hrvPoints(start,end-1,uid),zone,now);
-            if(day==null)return new Metric(uid,"HRV 日均",average+" ms",start,true,null);
+            if(day==null)return new Metric(uid,"HRV",average+" ms",start,true,null);
         }
-        return new Metric(uid,"HRV 日均",day.average()+" ms",day.latest(),false,day);
+        return new Metric(uid,"HRV",day.average()+" ms",day.latest(),false,day);
     }
     private void repaint(View root){Binding b=bound.get(root);if(b==null)return;if(!enabled(b.feature)){bound.remove(root);b.restore();return;}if(b.data==null){painting=true;try{b.restore();}finally{painting=false;}return;}if(b.pending)return;b.pending=true;main.post(()->{
         b.pending=false;if(bound.get(root)!=b||!root.isAttachedToWindow()||!enabled(b.feature))return;
