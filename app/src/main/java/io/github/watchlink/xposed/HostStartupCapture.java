@@ -73,7 +73,20 @@ final class HostStartupCapture {
     }
     private void remove(String key, long at, long elapsed) { events.put(key, null, at, elapsed); }
 
+    private boolean hasType(String name) {
+        try {
+            type(name);
+            return true;
+        } catch (ClassNotFoundException | LinkageError absent) {
+            return false;
+        }
+    }
+
     private void calendar() throws ReflectiveOperationException {
+        if (!hasType("m9.k")) {
+            calendarService();
+            return;
+        }
         // Actual 17.6.30 defining class from docs/calendar-compat-17.6.30.md.
         Class<?> controller = type("m9.k");
         primary = controller.getDeclaredMethod("t", Context.class, type("m9.c"), type("m9.k$c"), type("m9.d"));
@@ -90,6 +103,34 @@ final class HostStartupCapture {
         Class<?> lock = type(CalendarSymbolResolver.LOCK_SCREEN);
         observe(lock.getDeclaredMethod("onCreate", Bundle.class), "calendar.early.lock.create",
                 (owner, args, result, at, elapsed) -> { calendarLock = owner; emit("lock", null, owner, new Object[0], at, elapsed); });
+        observe(lock.getDeclaredMethod("onDestroy"), "calendar.early.lock.destroy",
+                (owner, args, result, at, elapsed) -> {
+                    if (calendarLock == owner) { calendarLock = null; remove("lock", at, elapsed); }
+                });
+    }
+
+    /** Calendar 17.9+ launches ForceAlert from the unobfuscated service entry point. */
+    private void calendarService() throws ReflectiveOperationException {
+        Class<?> service = type(CalendarSymbolResolver.FORCE_ALERT_SERVICE);
+        Method onStart = service.getDeclaredMethod("onStartCommand", Intent.class, int.class, int.class);
+        if (Modifier.isStatic(onStart.getModifiers()) || onStart.getReturnType() != int.class) {
+            throw new NoSuchMethodException("Calendar service shape");
+        }
+        primary = onStart;
+        secondary = null;
+        observe(primary, "calendar.early.service", (owner, args, result, at, elapsed) -> {
+            if (args.length == 0 || !(args[0] instanceof Intent intent)) return;
+            java.io.Serializable info = intent.getSerializableExtra("notification_info");
+            if (info != null) {
+                emit("service:" + java.util.UUID.randomUUID(), primary, null,
+                        new Object[]{info}, at, elapsed);
+            }
+        });
+        Class<?> lock = type(CalendarSymbolResolver.LOCK_SCREEN);
+        observe(lock.getDeclaredMethod("onCreate", Bundle.class), "calendar.early.lock.create",
+                (owner, args, result, at, elapsed) -> {
+                    calendarLock = owner; emit("lock", null, owner, new Object[0], at, elapsed);
+                });
         observe(lock.getDeclaredMethod("onDestroy"), "calendar.early.lock.destroy",
                 (owner, args, result, at, elapsed) -> {
                     if (calendarLock == owner) { calendarLock = null; remove("lock", at, elapsed); }

@@ -268,18 +268,29 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         ledger.target(null); commands.clear(); wireIdentities.clear(); responseUntil = 0; epoch++;
     }
     void onConnectionChanged(boolean connected) {
-        if (!connected) disconnect();
-        else execute(this::reconcile);
+        if (!connected) {
+            stopPolling();
+            disconnect();
+        } else execute(() -> {
+            reconcile();
+            startPolling();
+        });
     }
+
+    private synchronized void stopPolling() {
+        if (poll != null) { poll.cancel(false); poll = null; }
+    }
+
+    private synchronized void startPolling() {
+        if (!installed || !enabled() || poll != null || !transport.isWatchConnected()) return;
+        poll = worker.scheduleWithFixedDelay(this::reconcile, 5, 5, TimeUnit.SECONDS);
+    }
+
     private void configure() {
-        synchronized (this) {
-            if (poll != null) { poll.cancel(false); poll = null; }
-        }
+        stopPolling();
         if (!enabled()) return;
         reconcile();
-        synchronized (this) {
-            if (enabled()) poll = worker.scheduleWithFixedDelay(this::reconcile, 5, 5, TimeUnit.SECONDS);
-        }
+        startPolling();
     }
     private void reconcile() {
         refresh();

@@ -108,6 +108,7 @@ internal data class WatchLinkUiState(
     val liveWindowSaving: Boolean = false,
     val gameFlashbackSaving: Boolean = false,
     val purificationSaving: Boolean = false,
+    val watchFaceSaving: Boolean = false,
     val notifyMuteDndSaving: Boolean = false,
     val notifySilentPushSaving: Boolean = false,
     val notifySilentFocusSaving: Boolean = false,
@@ -392,6 +393,18 @@ internal data class WatchLinkUiState(
     val canToggleRawCommandDebug: Boolean
         get() = canWriteHealth
 
+    val effectiveWatchFaceForceTrialEnabled: Boolean
+        get() = toggle(WatchLinkPrefs.KEY_WATCHFACE_FORCE_TRIAL_ENABLED)
+
+    val effectiveWatchFaceDumpEnabled: Boolean
+        get() = toggle(WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED)
+
+    val effectiveWatchFaceDumpDir: String
+        get() = scope?.remoteWatchFaceDumpDir() ?: ""
+
+    val canToggleWatchFace: Boolean
+        get() = scope?.remotePrefsSupported() == true && !watchFaceSaving
+
     val effectiveNotifyRemovalSyncEnabled: Boolean
         get() = toggle(WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED)
 
@@ -446,6 +459,7 @@ internal enum class WatchLinkPage(val title: String) {
     REMINDERS("提醒同步"),
     LIVE("实况窗"),
     PURIFICATION("运动健康净化"),
+    WATCH_FACE("表盘试用与保存"),
     NOTIFICATIONS("通知管理"),
     SLEEP("入睡联动"),
     HEALTH_SYNC("健康数据同步"),
@@ -474,6 +488,9 @@ internal fun WatchLinkScreen(
     onGameFlashbackLeadSec: (Int) -> Unit,
     onPurificationSwitches: (List<String>, Boolean) -> Unit,
     onPurificationHours: (String, Int) -> Unit,
+    onWatchFaceForceTrialEnable: (Boolean) -> Unit,
+    onWatchFaceDumpEnable: (Boolean) -> Unit,
+    onWatchFaceDumpDir: (String) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
     onNotifySilentFocusEnable: (Boolean) -> Unit,
@@ -590,6 +607,12 @@ internal fun WatchLinkScreen(
                                 onRefresh = onRefresh,
                             )
                             WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitches, onPurificationHours)
+                            WatchLinkPage.WATCH_FACE -> watchFacePage(
+                                state = state,
+                                onForceTrialEnable = onWatchFaceForceTrialEnable,
+                                onDumpEnable = onWatchFaceDumpEnable,
+                                onDumpDir = onWatchFaceDumpDir,
+                            )
                             WatchLinkPage.LIVE -> livePage(
                                 state = state,
                                 onLiveWindowEnable = onLiveWindowEnable,
@@ -681,6 +704,7 @@ private fun LazyListScope.homePage(
             WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
             WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
+            WatchLinkPage.WATCH_FACE to "强制启用试用并保存表盘文件",
         ),
         "应用与诊断" to listOf(
             WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",

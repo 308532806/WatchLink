@@ -1,0 +1,98 @@
+name: Sync upstream dev
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == '308532806/WatchLink'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Merge upstream dev
+        id: merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/maimaiguanfan/WatchLink.git
+          git fetch --no-tags upstream dev
+          UPSTREAM_SHA=$(git rev-parse upstream/dev)
+          echo "sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor upstream/dev HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream/dev ($UPSTREAM_SHA)."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          if git merge --no-edit upstream/dev; then
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "clean=false" >> "$GITHUB_OUTPUT"
+            git diff --name-only --diff-filter=U | sort -u > /tmp/watchlink-conflicts.txt || true
+            git merge --abort || true
+          fi
+      - name: Select JDK 17
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.clean == 'true'
+        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Install the Android SDK platform and build tools
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.clean == 'true'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
+      - name: Verify the merged main tree
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.clean == 'true'
+        run: ./gradlew test assembleDebug :app:lintDebug --stacktrace
+      - name: Push merged main
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.clean == 'true'
+        run: git push origin HEAD:main
+      - name: Report merge conflict
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.clean == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          short=${UPSTREAM_SHA:0:8}
+          title="上游同步冲突：${short}"
+          files=$(tr '\n' ' ' < /tmp/watchlink-conflicts.txt || true)
+          existing=$(gh issue list --state open --search "${title} in:title" --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            body=$(printf '自动同步 `maimaiguanfan/WatchLink@%s` 时发生合并冲突，主分支保持未变更。\n\n冲突文件：%s\n\n请手动合并上游 `dev`，保留表盘试用/转储及本地适配改动后推送到 `main`。' "$UPSTREAM_SHA" "$files")
+            gh issue create --title "$title" --body "$body"
+          else
+            echo "Issue #$existing already tracks this conflict."
+          fi
+          exit 1
+      - name: Report verification failure
+        if: failure() && steps.merge.outputs.changed == 'true' && steps.merge.outputs.clean == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          short=${UPSTREAM_SHA:0:8}
+          title="上游同步验证失败：${short}"
+          existing=$(gh issue list --state open --search "${title} in:title" --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            body=$(printf '自动合并 `maimaiguanfan/WatchLink@%s` 后测试或构建失败，结果尚未推送到 `main`。请查看本次 Actions 日志修复兼容问题。' "$UPSTREAM_SHA")
+            gh issue create --title "$title" --body "$body"
+          else
+            echo "Issue #$existing already tracks this failure."
+          fi

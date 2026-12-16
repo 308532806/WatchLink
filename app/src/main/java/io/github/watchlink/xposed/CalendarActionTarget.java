@@ -21,16 +21,26 @@ final class CalendarActionTarget {
 
     private final WeakReference<Object> nativeBean;
     private final WeakReference<Object> nativeListener;
+    private final WeakReference<Object> nativeInfo;
     final Occurrence occurrence;
 
     CalendarActionTarget(Object bean, Object listener, Occurrence occurrence) {
+        this(bean, listener, null, occurrence);
+    }
+
+    CalendarActionTarget(Object bean, Object listener, Object info, Occurrence occurrence) {
         nativeBean = new WeakReference<>(bean);
         nativeListener = new WeakReference<>(listener);
+        nativeInfo = new WeakReference<>(info);
         this.occurrence = occurrence;
     }
 
     boolean sameArguments(Object bean, Object listener) {
         return nativeBean.get() == bean && nativeListener.get() == listener;
+    }
+
+    boolean sameNativeInfo(Object info) {
+        return info != null && nativeInfo.get() == info;
     }
 
     Object listener() {
@@ -61,11 +71,11 @@ final class CalendarActionTarget {
              type = type.getSuperclass()) {
             for (Field field : type.getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers()) != staticFields) continue;
-                if (field.getType() == listenerType) {
+                if (listenerType.isAssignableFrom(field.getType())) {
                     field.setAccessible(true);
                     if (boundListener || field.get(ui) != listener) return false;
                     boundListener = true;
-                } else if (field.getType() == beanType) {
+                } else if (beanType.isAssignableFrom(field.getType())) {
                     field.setAccessible(true);
                     if (boundBean || field.get(ui) != bean) return false;
                     boundBean = true;

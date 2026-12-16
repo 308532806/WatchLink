@@ -112,7 +112,8 @@ final class HealthWatchImageResolver implements AutoCloseable {
         if (lookupKey.equals(lastLookupKey)) {
             if (cachedIcon != null && cachedIcon.valid()) return cachedIcon;
             long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastAttemptElapsedMs < 30_000L) return null;
+            // A failed filesystem scan is expensive; retry less often while the key is unchanged.
+            if (now - lastAttemptElapsedMs < 120_000L) return null;
         }
         // A miss for a new model must not expose the previous model's bitmap on retry.
         cachedIcon = null;

@@ -17,6 +17,28 @@ import static org.junit.Assume.assumeTrue;
 public class CalendarSymbolResolverTest {
     private static final String PULLED_CALENDAR_APK = "/tmp/watchlink-apks/calendar.apk";
 
+    @Test public void extendedCacheRoundTripPreservesServiceRecordAccessors() {
+        CalendarSymbolResolver.Symbols original = new CalendarSymbolResolver.Symbols(
+                "", "vu2", "onStartCommand", "f", "", "ju2", "getTitle", "getTargetId", "",
+                "ku2", "c", "b", "k", "f", "pm6", "u", "v", "i", "a", true,
+                "f", "b", "pu2", "b", "DEX_SCAN");
+        assertTrue(original.extended());
+        Map<String, String> encoded = original.toMap();
+        CalendarSymbolResolver.Symbols restored = CalendarSymbolResolver.Symbols.fromCache(encoded);
+        assertNotNull(restored);
+        assertEquals("CACHE", restored.source());
+        assertTrue(restored.extended());
+        assertTrue(restored.actionContractVerified());
+        assertEquals("onStartCommand", restored.showUiMethod());
+        assertEquals("pu2", restored.recordClass());
+        assertEquals("b", restored.recordInfo());
+        assertEquals("f", restored.serviceRecords());
+        assertEquals("b", restored.serviceShowing());
+        assertTrue(restored.stopRingNoArgMethod().isEmpty());
+        assertTrue(restored.applicationGetter().isEmpty());
+        assertTrue(restored.fluidCheckInterface().isEmpty());
+    }
+
     @Test public void cacheRoundTripPreservesResolvedContractAndRejectsIncompleteEntries() {
         CalendarSymbolResolver.Symbols original = new CalendarSymbolResolver.Symbols(
                 "t", "m9.k", "t", "w", "v", "m9.c", "l", "k", "m9.k$c", "m9.d",

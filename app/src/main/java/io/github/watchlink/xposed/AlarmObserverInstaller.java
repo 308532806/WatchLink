@@ -311,9 +311,11 @@ final class AlarmObserverInstaller {
             if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Clock application");
             clockApplication = ClockValueAccessor.bind(application, appGetter, application, true);
         } else if (target == TargetProfile.CALENDAR) {
-            Class<?> application = target(CalendarSymbolResolver.APPLICATION);
-            if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Calendar application");
-            getter = staticMethod(application, appGetter, Application.class);
+            if (appGetter != null && !appGetter.isEmpty()) {
+                Class<?> application = target(CalendarSymbolResolver.APPLICATION);
+                if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Calendar application");
+                getter = staticMethod(application, appGetter, Application.class);
+            }
         } else if (target == TargetProfile.WIRELESS_SETTINGS || target == TargetProfile.UMS
                 || target == TargetProfile.MY_DEVICES) {
             return null;
