@@ -26,7 +26,7 @@ import java.util.zip.ZipFile;
  * on a future host update it scans the APK DEX structurally and caches the result.
  */
 final class WatchFaceSymbolResolver {
-    static final String SCHEMA = "watchface-v1";
+    static final String SCHEMA = "watchface-v2";
     private static final String D_TRYOUT_BEAN = "Lcom/huawei/watchface/mvp/model/datatype/TryoutBean;";
     private static final String D_FILE = "Ljava/io/File;";
     private static final String D_STRING = "Ljava/lang/String;";
@@ -37,13 +37,17 @@ final class WatchFaceSymbolResolver {
 
     record Symbols(String tryOutClass, String startMethod, String paidMethod, String supportMethod,
                    String btManagerClass, String btSupportMethod,
+                   String btOperateMethod,
                    String filePullerClass, String deleteFileMethod,
-                   String decryptClass, String decryptMethod, String source) {
+                   String decryptClass, String decryptMethod,
+                   String signatureClass, String signatureMethod, String source) {
         boolean complete() {
             return notEmpty(tryOutClass) && notEmpty(startMethod) && notEmpty(paidMethod)
                     && notEmpty(supportMethod) && notEmpty(btManagerClass) && notEmpty(btSupportMethod)
+                    && notEmpty(btOperateMethod)
                     && notEmpty(filePullerClass) && notEmpty(deleteFileMethod)
-                    && notEmpty(decryptClass) && notEmpty(decryptMethod);
+                    && notEmpty(decryptClass) && notEmpty(decryptMethod)
+                    && notEmpty(signatureClass) && notEmpty(signatureMethod);
         }
 
         Map<String, String> toMap() {
@@ -54,10 +58,13 @@ final class WatchFaceSymbolResolver {
             map.put("supportMethod", empty(supportMethod));
             map.put("btManagerClass", empty(btManagerClass));
             map.put("btSupportMethod", empty(btSupportMethod));
+            map.put("btOperateMethod", empty(btOperateMethod));
             map.put("filePullerClass", empty(filePullerClass));
             map.put("deleteFileMethod", empty(deleteFileMethod));
             map.put("decryptClass", empty(decryptClass));
             map.put("decryptMethod", empty(decryptMethod));
+            map.put("signatureClass", empty(signatureClass));
+            map.put("signatureMethod", empty(signatureMethod));
             return map;
         }
 
@@ -66,9 +73,11 @@ final class WatchFaceSymbolResolver {
             Symbols symbols = new Symbols(map.getOrDefault("tryOutClass", ""),
                     map.getOrDefault("startMethod", ""), map.getOrDefault("paidMethod", ""),
                     map.getOrDefault("supportMethod", ""), map.getOrDefault("btManagerClass", ""),
-                    map.getOrDefault("btSupportMethod", ""), map.getOrDefault("filePullerClass", ""),
+                    map.getOrDefault("btSupportMethod", ""), map.getOrDefault("btOperateMethod", ""),
+                    map.getOrDefault("filePullerClass", ""),
                     map.getOrDefault("deleteFileMethod", ""), map.getOrDefault("decryptClass", ""),
-                    map.getOrDefault("decryptMethod", ""), "CACHE");
+                    map.getOrDefault("decryptMethod", ""), map.getOrDefault("signatureClass", ""),
+                    map.getOrDefault("signatureMethod", ""), "CACHE");
             return symbols.complete() ? symbols : null;
         }
 
@@ -103,24 +112,35 @@ final class WatchFaceSymbolResolver {
             Class<?> tryOut = Class.forName("com.huawei.watchface.l2", false, loader);
             Class<?> bean = Class.forName("com.huawei.watchface.mvp.model.datatype.TryoutBean", false, loader);
             Class<?> bt = Class.forName("com.huawei.watchface.api.HwWatchFaceBtManager", false, loader);
+            Class<?> info = Class.forName("com.huawei.watchface.mvp.model.datatype.WatchResourcesInfo", false, loader);
+            Class<?> callback = Class.forName("com.huawei.watchface.utils.callback.IBaseResponseCallback", false, loader);
             Class<?> puller = Class.forName("com.huawei.watchface.mvp.model.filedownload.FilePuller", false, loader);
             Class<?> drm = Class.forName("com.huawei.watchface.o0", false, loader);
+            Class<?> signature = Class.forName("com.huawei.watchface.m2", false, loader);
             if (tryOut.getClassLoader() != loader || bean.getClassLoader() != loader
-                    || bt.getClassLoader() != loader || puller.getClassLoader() != loader
-                    || drm.getClassLoader() != loader) return null;
+                    || bt.getClassLoader() != loader || info.getClassLoader() != loader
+                    || callback.getClassLoader() != loader || puller.getClassLoader() != loader
+                    || drm.getClassLoader() != loader || signature.getClassLoader() != loader) return null;
             java.lang.reflect.Method start = tryOut.getDeclaredMethod("f", bean);
             java.lang.reflect.Method paid = tryOut.getDeclaredMethod("e", String.class, String.class);
             java.lang.reflect.Method support = tryOut.getDeclaredMethod("m");
             java.lang.reflect.Method btSupport = bt.getDeclaredMethod("isSupportTryOut");
+            java.lang.reflect.Method btOperate = bt.getDeclaredMethod("operateDevice",
+                    info, int.class, callback, boolean.class, boolean.class);
             java.lang.reflect.Method delete = puller.getDeclaredMethod("deleteFile", String.class);
             java.lang.reflect.Method decrypt = drm.getDeclaredMethod("a", File.class);
+            java.lang.reflect.Method requestSignature = signature.getDeclaredMethod("a",
+                    String.class, String.class, int.class, boolean.class);
             if (start.getReturnType() != void.class || paid.getReturnType() != void.class
                     || support.getReturnType() != boolean.class || btSupport.getReturnType() != boolean.class
+                    || btOperate.getReturnType() != void.class
                     || delete.getReturnType() != void.class || decrypt.getReturnType() != byte[].class
+                    || requestSignature.getReturnType() != boolean.class
                     || !Modifier.isStatic(decrypt.getModifiers())) return null;
             return new Symbols(tryOut.getName(), start.getName(), paid.getName(), support.getName(),
-                    bt.getName(), btSupport.getName(), puller.getName(), delete.getName(),
-                    drm.getName(), decrypt.getName(), "FAST_PATH");
+                    bt.getName(), btSupport.getName(), btOperate.getName(),
+                    puller.getName(), delete.getName(), drm.getName(), decrypt.getName(),
+                    signature.getName(), requestSignature.getName(), "FAST_PATH");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError miss) {
             return null;
         }
@@ -132,10 +152,13 @@ final class WatchFaceSymbolResolver {
         Set<String> startMethods = new HashSet<>();
         Set<String> paidMethods = new HashSet<>();
         Set<String> supportMethods = new HashSet<>();
+        Set<String> btOperateMethods = new HashSet<>();
         Set<String> pullerClasses = new HashSet<>();
         Set<String> deleteMethods = new HashSet<>();
         Set<String> decryptClasses = new HashSet<>();
         Set<String> decryptMethods = new HashSet<>();
+        Set<String> signatureClasses = new HashSet<>();
+        Set<String> signatureMethods = new HashSet<>();
         try {
             for (String source : sources) {
                 if (source == null) continue;
@@ -153,8 +176,10 @@ final class WatchFaceSymbolResolver {
                                     boolean startMarker = false;
                                     boolean paidMarker = false;
                                     boolean supportMarker = false;
+                                    boolean btOperateMarker = false;
                                     boolean pullerMarker = false;
                                     boolean decryptMarker = false;
+                                    boolean signatureMarker = false;
                                     boolean drmTag = false;
                                     for (Instruction insn : method.getImplementation().getInstructions()) {
                                         if (!(insn instanceof ReferenceInstruction ref)
@@ -163,8 +188,10 @@ final class WatchFaceSymbolResolver {
                                         if ("startTryOutService -- enter".equals(value)) startMarker = true;
                                         else if ("dealTryoutWatchPaidSuccess -- enter.hitopId:".equals(value)) paidMarker = true;
                                         else if ("isSystemParamsSupportTryOut -- supportTryOutJson:".equals(value)) supportMarker = true;
+                                        else if ("operateDevice() enter.".equals(value)) btOperateMarker = true;
                                         else if ("deleteFile pathName is empty".equals(value)) pullerMarker = true;
                                         else if ("getDecryptFile() --encryptFile do not exists".equals(value)) decryptMarker = true;
+                                        else if ("requestWatchfaceSignature hiTopId:".equals(value)) signatureMarker = true;
                                         else if ("DrmGcmUtils".equals(value)) drmTag = true;
                                     }
                                     if (startMarker && D_VOID.equals(method.getReturnType())
@@ -185,6 +212,10 @@ final class WatchFaceSymbolResolver {
                                         tryOutClasses.add(className);
                                         supportMethods.add(method.getName());
                                     }
+                                    if (btOperateMarker && D_VOID.equals(method.getReturnType())
+                                            && method.getParameterTypes().size() == 5) {
+                                        btOperateMethods.add(method.getName());
+                                    }
                                     if (pullerMarker && D_VOID.equals(method.getReturnType())
                                             && method.getParameterTypes().size() == 1
                                             && D_STRING.contentEquals(method.getParameterTypes().get(0))) {
@@ -197,6 +228,15 @@ final class WatchFaceSymbolResolver {
                                         decryptClasses.add(className);
                                         decryptMethods.add(method.getName());
                                     }
+                                    if (signatureMarker && D_BOOLEAN.equals(method.getReturnType())
+                                            && method.getParameterTypes().size() == 4
+                                            && D_STRING.contentEquals(method.getParameterTypes().get(0))
+                                            && D_STRING.contentEquals(method.getParameterTypes().get(1))
+                                            && "I".contentEquals(method.getParameterTypes().get(2))
+                                            && D_BOOLEAN.contentEquals(method.getParameterTypes().get(3))) {
+                                        signatureClasses.add(className);
+                                        signatureMethods.add(method.getName());
+                                    }
                                 }
                             }
                         }
@@ -208,8 +248,9 @@ final class WatchFaceSymbolResolver {
         }
         return new Symbols(unique(tryOutClasses), unique(startMethods), unique(paidMethods),
                 unique(supportMethods), "com.huawei.watchface.api.HwWatchFaceBtManager", "isSupportTryOut",
+                unique(btOperateMethods),
                 unique(pullerClasses), unique(deleteMethods), unique(decryptClasses),
-                unique(decryptMethods), "DEX_SCAN");
+                unique(decryptMethods), unique(signatureClasses), unique(signatureMethods), "DEX_SCAN");
     }
 
     private static Symbols merge(Symbols primary, Symbols fallback) {
@@ -219,10 +260,13 @@ final class WatchFaceSymbolResolver {
                 pick(primary.supportMethod(), fallback.supportMethod()),
                 pick(primary.btManagerClass(), fallback.btManagerClass()),
                 pick(primary.btSupportMethod(), fallback.btSupportMethod()),
+                pick(primary.btOperateMethod(), fallback.btOperateMethod()),
                 pick(primary.filePullerClass(), fallback.filePullerClass()),
                 pick(primary.deleteFileMethod(), fallback.deleteFileMethod()),
                 pick(primary.decryptClass(), fallback.decryptClass()),
                 pick(primary.decryptMethod(), fallback.decryptMethod()),
+                pick(primary.signatureClass(), fallback.signatureClass()),
+                pick(primary.signatureMethod(), fallback.signatureMethod()),
                 primary.source());
     }
 

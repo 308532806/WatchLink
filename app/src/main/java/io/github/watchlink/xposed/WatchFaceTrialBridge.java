@@ -31,6 +31,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private volatile boolean forceTrialEnabled;
     private volatile boolean dumpEnabled;
     private volatile String dumpDirUri = "";
+    private final ThreadLocal<Boolean> normalOperateBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private final ThreadLocal<Boolean> normalSignatureBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     WatchFaceTrialBridge(HealthPurificationBridge host, Application app, SharedPreferences remote) {
         this.host = host;
@@ -71,6 +73,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (closed) return;
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
+            host.attempt("WATCHFACE_NORMAL_INSTALL", () -> installNormalInstall(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
@@ -120,6 +123,66 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (closed || !forceTrialEnabled) return chain.proceed();
             host.hit("watchface_trial_bt_support");
             return Boolean.TRUE;
+        }, true);
+    }
+
+    private void installNormalInstall(WatchFaceSymbolResolver.Symbols symbols)
+            throws ReflectiveOperationException {
+        if (empty(symbols.btManagerClass()) || empty(symbols.btOperateMethod())
+                || empty(symbols.signatureClass()) || empty(symbols.signatureMethod()))
+            throw new NoSuchMethodException("Watchface normal install symbols unavailable");
+        Class<?> info = host.type("com.huawei.watchface.mvp.model.datatype.WatchResourcesInfo");
+        Class<?> callback = host.type("com.huawei.watchface.utils.callback.IBaseResponseCallback");
+        Method operate = host.method(symbols.btManagerClass(), symbols.btOperateMethod(), void.class,
+                info, int.class, callback, boolean.class, boolean.class);
+        Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
+                boolean.class, String.class, String.class, int.class, boolean.class);
+        host.add(requestSignature, "watchface.normal_signature", chain -> {
+            if (closed || !forceTrialEnabled || normalSignatureBypass.get()) return chain.proceed();
+            Object opArg = chain.getArg(2);
+            if (!(opArg instanceof Integer op) || op != 1) return chain.proceed();
+            Object id = chain.getArg(0);
+            Object version = chain.getArg(1);
+            if (!(id instanceof String) || !(version instanceof String)) return chain.proceed();
+            boolean vip = Boolean.TRUE.equals(chain.getArg(3));
+            normalSignatureBypass.set(Boolean.TRUE);
+            try {
+                Object result = requestSignature.invoke(chain.getThisObject(), id, version, 0, vip);
+                host.hit("watchface_normal_signature");
+                return result;
+            } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                Throwable cause = wrapped.getCause();
+                if (cause instanceof RuntimeException runtime) throw runtime;
+                if (cause instanceof Error error) throw error;
+                host.failure("WATCHFACE_NORMAL_SIGNATURE", cause);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                host.failure("WATCHFACE_NORMAL_SIGNATURE", error);
+            } finally {
+                normalSignatureBypass.remove();
+            }
+            return chain.proceed();
+        }, true);
+        host.add(operate, "watchface.normal_apply", chain -> {
+            if (closed || !forceTrialEnabled || normalOperateBypass.get()) return chain.proceed();
+            Object opArg = chain.getArg(1);
+            if (!(opArg instanceof Integer op) || op != 5) return chain.proceed();
+            normalOperateBypass.set(Boolean.TRUE);
+            try {
+                Object result = operate.invoke(chain.getThisObject(), chain.getArg(0), 1,
+                        chain.getArg(2), chain.getArg(3), chain.getArg(4));
+                host.hit("watchface_normal_apply");
+                return result;
+            } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                Throwable cause = wrapped.getCause();
+                if (cause instanceof RuntimeException runtime) throw runtime;
+                if (cause instanceof Error error) throw error;
+                host.failure("WATCHFACE_NORMAL_APPLY", cause);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                host.failure("WATCHFACE_NORMAL_APPLY", error);
+            } finally {
+                normalOperateBypass.remove();
+            }
+            return chain.proceed();
         }, true);
     }
 
