@@ -37,6 +37,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private final Handler trialRefreshHandler = new Handler(Looper.getMainLooper());
     private volatile int trialRefreshGeneration;
     private Runnable trialRefreshTask;
+    private Runnable trialKeepAliveTask;
     private Object trialRefreshManager;
     private Object trialRefreshInfo;
     private String trialRefreshSignature = "";
@@ -86,21 +87,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (closed) return;
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
-            host.attempt("WATCHFACE_NORMAL_INSTALL", () -> {
-                ProbeLog.info("WATCHFACE_STAGE normal_install_enter");
-                try {
-                    installNormalInstall(symbols);
-                } catch (Throwable error) {
-                    ProbeLog.info("WATCHFACE_STAGE normal_install_throw=" + error.getClass().getName());
-                    if (error instanceof RuntimeException runtime) throw runtime;
-                    if (error instanceof LinkageError linkage) throw linkage;
-                    if (error instanceof ReflectiveOperationException reflective) throw reflective;
-                    throw new RuntimeException(error);
-                }
-                ProbeLog.info("WATCHFACE_STAGE normal_install_exit");
-            });
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
-            ProbeLog.info("WATCHFACE_STAGE install_exit");
+            host.attempt("WATCHFACE_KEEPALIVE", () -> installTrialKeepAlive(symbols));
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
         }
@@ -285,6 +273,77 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         }
     }
 
+    private void installTrialKeepAlive(WatchFaceSymbolResolver.Symbols symbols)
+            throws ReflectiveOperationException {
+        if (empty(symbols.btManagerClass()))
+            throw new NoSuchMethodException("Watchface keepalive symbols unavailable");
+        Class<?> info = host.type("com.huawei.watchface.mvp.model.datatype.WatchResourcesInfo");
+        Class<?> callback = host.type("com.huawei.watchface.utils.callback.IBaseResponseCallback");
+        Class<?> managerClass = host.type(symbols.btManagerClass());
+        Method getInstance = host.method(symbols.btManagerClass(), "getInstance", managerClass,
+                android.content.Context.class);
+        Method getInfo = host.method(symbols.btManagerClass(), "getTryOutWatchFaceInfo", info);
+        Method getTrialName = host.method(symbols.btManagerClass(),
+                "getTryOutWatchFacePackageName", String.class);
+        Method operate = host.method(symbols.btManagerClass(), "operateDevice", void.class,
+                info, int.class, callback);
+        Object manager = getInstance.invoke(null, application);
+        if (manager == null) throw new IllegalStateException("Watchface manager unavailable");
+        synchronized (this) {
+            if (trialKeepAliveTask != null) trialRefreshHandler.removeCallbacks(trialKeepAliveTask);
+            final int generation = ++trialRefreshGeneration;
+            trialKeepAliveTask = new Runnable() {
+                private long lastSent;
+                private String lastTrial = "";
+                private int sent;
+
+                @Override public void run() {
+                    if (closed || generation != trialRefreshGeneration) return;
+                    try {
+                        if (forceTrialEnabled) {
+                            Object value = getTrialName.invoke(manager);
+                            String trial = value instanceof String ? (String) value : "";
+                            if (!trial.isEmpty()) {
+                                long now = android.os.SystemClock.elapsedRealtime();
+                                if (!trial.equals(lastTrial)) {
+                                    lastTrial = trial;
+                                    lastSent = now;
+                                    sent = 0;
+                                    ProbeLog.info("WATCHFACE_KEEPALIVE_DETECTED id=" + trial);
+                                } else if (now - lastSent >= 180000L) {
+                                    Object infoObject = getInfo.invoke(manager);
+                                    if (infoObject != null) {
+                                        operate.invoke(manager, infoObject, 5, (Object) null);
+                                        lastSent = now;
+                                        sent++;
+                                        ProbeLog.info("WATCHFACE_KEEPALIVE_SENT id=" + trial
+                                                + " n=" + sent);
+                                    }
+                                }
+                            } else if (!lastTrial.isEmpty()) {
+                                ProbeLog.info("WATCHFACE_KEEPALIVE_CLEARED id=" + lastTrial);
+                                lastTrial = "";
+                                lastSent = 0;
+                                sent = 0;
+                            }
+                        }
+                    } catch (Throwable error) {
+                        ProbeLog.info("WATCHFACE_KEEPALIVE_FAILED "
+                                + error.getClass().getSimpleName());
+                    }
+                    synchronized (WatchFaceTrialBridge.this) {
+                        if (!closed && generation == trialRefreshGeneration
+                                && trialKeepAliveTask != null) {
+                            trialRefreshHandler.postDelayed(trialKeepAliveTask, 15000L);
+                        }
+                    }
+                }
+            };
+            trialRefreshHandler.postDelayed(trialKeepAliveTask, 10000L);
+            ProbeLog.info("WATCHFACE_KEEPALIVE_READY");
+        }
+    }
+
     private void installDump(WatchFaceSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
         if (empty(symbols.filePullerClass()) || empty(symbols.deleteFileMethod())
                 || empty(symbols.decryptClass()) || empty(symbols.decryptMethod()))
@@ -443,6 +502,10 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         if (trialRefreshTask != null) {
             trialRefreshHandler.removeCallbacks(trialRefreshTask);
             trialRefreshTask = null;
+        }
+        if (trialKeepAliveTask != null) {
+            trialRefreshHandler.removeCallbacks(trialKeepAliveTask);
+            trialKeepAliveTask = null;
         }
         if (remote != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(listener); }
