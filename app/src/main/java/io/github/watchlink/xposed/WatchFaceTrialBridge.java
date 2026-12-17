@@ -47,6 +47,21 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private Method trialSetSignature;
     private Method trialGetTryOutName;
     private Method trialOperate;
+    private final java.util.concurrent.atomic.AtomicBoolean localProbeSent =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private Method localSetId;
+    private Method localSetVersion;
+    private Method localSetName;
+    private Method localSetSize;
+    private Method localSetType;
+    private Method localSetScreen;
+    private Method localSetTag;
+    private Method localSetExpand;
+    private Method localSetSignature;
+    private Method localGetType;
+    private Method localGetScreen;
+    private Method localGetSize;
+    private Method localGetExpand;
 
     WatchFaceTrialBridge(HealthPurificationBridge host, Application app, SharedPreferences remote) {
         this.host = host;
@@ -161,6 +176,20 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         trialSetSignature = host.method(info.getName(), "setWatchfaceSignature", void.class, String.class);
         trialGetTryOutName = host.method(symbols.btManagerClass(),
                 "getTryOutWatchFacePackageName", String.class);
+        Class<?> resources = info;
+        localGetType = host.method(resources.getName(), "getWatchInfoType", int.class);
+        localGetScreen = host.method(resources.getName(), "getWatchScreen", String.class);
+        localGetSize = host.method(resources.getName(), "getWatchInfoSize", int.class);
+        localGetExpand = host.method(resources.getName(), "getWatchExpandType", int.class);
+        localSetId = host.method(resources.getName(), "setWatchInfoId", void.class, String.class);
+        localSetVersion = host.method(resources.getName(), "setWatchInfoVersion", void.class, String.class);
+        localSetName = host.method(resources.getName(), "setWatchInfoName", void.class, String.class);
+        localSetSize = host.method(resources.getName(), "setWatchInfoSize", void.class, int.class);
+        localSetType = host.method(resources.getName(), "setWatchInfoType", void.class, int.class);
+        localSetScreen = host.method(resources.getName(), "setWatchScreen", void.class, String.class);
+        localSetTag = host.method(resources.getName(), "setWatchfaceTag", void.class, int.class);
+        localSetExpand = host.method(resources.getName(), "setWatchExpandType", void.class, int.class);
+        localSetSignature = host.method(resources.getName(), "setWatchfaceSignature", void.class, String.class);
         ProbeLog.info("WATCHFACE_STAGE resolve_done");
         ProbeLog.info("WATCHFACE_STAGE sig_hook_begin");
         host.add(requestSignature, "watchface.normal_signature", chain -> {
@@ -242,8 +271,42 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 ProbeLog.info("WATCHFACE_REFRESH_ARMED id=" + trialRefreshId
                         + " sigLen=" + signature.length());
             }
+            if (localProbeSent.compareAndSet(false, true)) {
+                probeLocalInstall(manager, info, operate);
+            }
         } catch (Throwable error) {
             ProbeLog.info("WATCHFACE_REFRESH_ARM_FAILED " + error);
+        }
+    }
+
+    private void probeLocalInstall(Object manager, Object info, Method operate) {
+        try {
+            java.lang.reflect.Constructor<?> ctor = info.getClass().getDeclaredConstructor();
+            try {
+                ctor.setAccessible(true);
+            } catch (RuntimeException ignored) {
+                // already accessible
+            }
+            Object local = ctor.newInstance();
+            String id = "2" + String.format(java.util.Locale.US, "%08d", 1001);
+            localSetId.invoke(local, id);
+            localSetVersion.invoke(local, "1.0.0");
+            localSetName.invoke(local, "WatchLink Local Probe");
+            localSetSignature.invoke(local, "");
+            localSetTag.invoke(local, 0);
+            Object type = localGetType.invoke(info);
+            if (type instanceof Integer value) localSetType.invoke(local, value);
+            Object screen = localGetScreen.invoke(info);
+            if (screen instanceof String value) localSetScreen.invoke(local, value);
+            Object size = localGetSize.invoke(info);
+            if (size instanceof Integer value) localSetSize.invoke(local, value);
+            Object expand = localGetExpand.invoke(info);
+            if (expand instanceof Integer value) localSetExpand.invoke(local, value);
+            ProbeLog.info("WATCHFACE_LOCAL_PROBE_SEND id=" + id);
+            operate.invoke(manager, local, 1, null, false, false);
+            ProbeLog.info("WATCHFACE_LOCAL_PROBE_RETURNED id=" + id);
+        } catch (Throwable error) {
+            ProbeLog.info("WATCHFACE_LOCAL_PROBE_FAILED " + error);
         }
     }
 
