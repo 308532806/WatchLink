@@ -150,8 +150,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 info, int.class, callback, boolean.class, boolean.class);
         Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
                 boolean.class, String.class, String.class, int.class, boolean.class);
-        trialGetSignature = host.method(info, "getWatchfaceSignature", String.class);
-        trialSetSignature = host.method(info, "setWatchfaceSignature", void.class, String.class);
+        trialGetSignature = host.method(info.getName(), "getWatchfaceSignature", String.class);
+        trialSetSignature = host.method(info.getName(), "setWatchfaceSignature", void.class, String.class);
         trialGetTryOutName = host.method(symbols.btManagerClass(),
                 "getTryOutWatchFacePackageName", String.class);
         host.add(requestSignature, "watchface.normal_signature", chain -> {
