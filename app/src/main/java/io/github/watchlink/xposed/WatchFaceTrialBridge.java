@@ -85,10 +85,15 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             }
             ProbeLog.info("HEALTH_PURIFY_WATCHFACE_SYMBOLS source=" + symbols.source());
             if (closed) return;
+            try {
+                installTrialKeepAlive(symbols);
+            } catch (Throwable error) {
+                ProbeLog.info("WATCHFACE_KEEPALIVE_INIT_FAILED "
+                        + error.getClass().getSimpleName());
+            }
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
-            host.attempt("WATCHFACE_KEEPALIVE", () -> installTrialKeepAlive(symbols));
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
         }
@@ -287,8 +292,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 "getTryOutWatchFacePackageName", String.class);
         Method operate = host.method(symbols.btManagerClass(), "operateDevice", void.class,
                 info, int.class, callback);
-        Object manager = getInstance.invoke(null, application);
-        if (manager == null) throw new IllegalStateException("Watchface manager unavailable");
         synchronized (this) {
             if (trialKeepAliveTask != null) trialRefreshHandler.removeCallbacks(trialKeepAliveTask);
             final int generation = ++trialRefreshGeneration;
@@ -301,30 +304,35 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                     if (closed || generation != trialRefreshGeneration) return;
                     try {
                         if (forceTrialEnabled) {
-                            Object value = getTrialName.invoke(manager);
-                            String trial = value instanceof String ? (String) value : "";
-                            if (!trial.isEmpty()) {
-                                long now = android.os.SystemClock.elapsedRealtime();
-                                if (!trial.equals(lastTrial)) {
-                                    lastTrial = trial;
-                                    lastSent = now;
-                                    sent = 0;
-                                    ProbeLog.info("WATCHFACE_KEEPALIVE_DETECTED id=" + trial);
-                                } else if (now - lastSent >= 180000L) {
-                                    Object infoObject = getInfo.invoke(manager);
-                                    if (infoObject != null) {
-                                        operate.invoke(manager, infoObject, 5, (Object) null);
+                            Object activeManager = getInstance.invoke(null, application);
+                            if (activeManager == null) {
+                                ProbeLog.info("WATCHFACE_KEEPALIVE_NO_MANAGER");
+                            } else {
+                                Object value = getTrialName.invoke(activeManager);
+                                String trial = value instanceof String ? (String) value : "";
+                                if (!trial.isEmpty()) {
+                                    long now = android.os.SystemClock.elapsedRealtime();
+                                    if (!trial.equals(lastTrial)) {
+                                        lastTrial = trial;
                                         lastSent = now;
-                                        sent++;
-                                        ProbeLog.info("WATCHFACE_KEEPALIVE_SENT id=" + trial
-                                                + " n=" + sent);
+                                        sent = 0;
+                                        ProbeLog.info("WATCHFACE_KEEPALIVE_DETECTED id=" + trial);
+                                    } else if (now - lastSent >= 180000L) {
+                                        Object infoObject = getInfo.invoke(activeManager);
+                                        if (infoObject != null) {
+                                            operate.invoke(activeManager, infoObject, 5, (Object) null);
+                                            lastSent = now;
+                                            sent++;
+                                            ProbeLog.info("WATCHFACE_KEEPALIVE_SENT id=" + trial
+                                                    + " n=" + sent);
+                                        }
                                     }
+                                } else if (!lastTrial.isEmpty()) {
+                                    ProbeLog.info("WATCHFACE_KEEPALIVE_CLEARED id=" + lastTrial);
+                                    lastTrial = "";
+                                    lastSent = 0;
+                                    sent = 0;
                                 }
-                            } else if (!lastTrial.isEmpty()) {
-                                ProbeLog.info("WATCHFACE_KEEPALIVE_CLEARED id=" + lastTrial);
-                                lastTrial = "";
-                                lastSent = 0;
-                                sent = 0;
                             }
                         }
                     } catch (Throwable error) {
