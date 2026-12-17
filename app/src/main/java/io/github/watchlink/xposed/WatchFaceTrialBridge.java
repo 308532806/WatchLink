@@ -86,8 +86,21 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (closed) return;
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
-            host.attempt("WATCHFACE_NORMAL_INSTALL", () -> installNormalInstall(symbols));
+            host.attempt("WATCHFACE_NORMAL_INSTALL", () -> {
+                ProbeLog.info("WATCHFACE_STAGE normal_install_enter");
+                try {
+                    installNormalInstall(symbols);
+                } catch (Throwable error) {
+                    ProbeLog.info("WATCHFACE_STAGE normal_install_throw=" + error.getClass().getName());
+                    if (error instanceof RuntimeException runtime) throw runtime;
+                    if (error instanceof LinkageError linkage) throw linkage;
+                    if (error instanceof ReflectiveOperationException reflective) throw reflective;
+                    throw new RuntimeException(error);
+                }
+                ProbeLog.info("WATCHFACE_STAGE normal_install_exit");
+            });
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
+            ProbeLog.info("WATCHFACE_STAGE install_exit");
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
         }
@@ -150,10 +163,13 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 info, int.class, callback, boolean.class, boolean.class);
         Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
                 boolean.class, String.class, String.class, int.class, boolean.class);
+        ProbeLog.info("WATCHFACE_STAGE resolve_begin");
         trialGetSignature = host.method(info.getName(), "getWatchfaceSignature", String.class);
         trialSetSignature = host.method(info.getName(), "setWatchfaceSignature", void.class, String.class);
         trialGetTryOutName = host.method(symbols.btManagerClass(),
                 "getTryOutWatchFacePackageName", String.class);
+        ProbeLog.info("WATCHFACE_STAGE resolve_done");
+        ProbeLog.info("WATCHFACE_STAGE sig_hook_begin");
         host.add(requestSignature, "watchface.normal_signature", chain -> {
             if (closed || !forceTrialEnabled) return chain.proceed();
             Object opArg = chain.getArg(2);
@@ -176,6 +192,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             }
             return chain.proceed();
         }, true);
+        ProbeLog.info("WATCHFACE_STAGE sig_hook_done");
+        ProbeLog.info("WATCHFACE_STAGE apply_hook_begin");
         host.add(operate, "watchface.normal_apply", chain -> {
             if (closed || !forceTrialEnabled || normalOperateBypass.get()) return chain.proceed();
             Object opArg = chain.getArg(1);
@@ -199,6 +217,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             }
             return chain.proceed();
         }, true);
+        ProbeLog.info("WATCHFACE_STAGE apply_hook_done");
     }
 
     private void armTrialRefresh(Object manager, Object info, Method operate) {
