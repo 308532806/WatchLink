@@ -49,6 +49,11 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private Method trialOperate;
     private final java.util.concurrent.atomic.AtomicBoolean localProbeSent =
             new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean designerScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile byte[] lastFaceBytes;
+    private volatile String lastFaceName = "";
+    private volatile Object webActivity;
     private Method localSetId;
     private Method localSetVersion;
     private Method localSetName;
@@ -110,6 +115,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
+            host.attempt("WATCHFACE_WEB_ACTIVITY", () -> installWebActivityHook());
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
         }
@@ -218,6 +224,9 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         ProbeLog.info("WATCHFACE_STAGE sig_hook_done");
         ProbeLog.info("WATCHFACE_STAGE apply_hook_begin");
         host.add(operate, "watchface.normal_apply", chain -> {
+            Object opArgPre = chain.getArg(1);
+            boolean trialStart = opArgPre instanceof Integer && ((Integer) opArgPre) == 5;
+            if (trialStart && !closed && dumpEnabled) scheduleDesignerInstall();
             if (closed || !forceTrialEnabled || normalOperateBypass.get()) return chain.proceed();
             Object opArg = chain.getArg(1);
             if (!(opArg instanceof Integer op) || op != 5) return chain.proceed();
@@ -427,11 +436,11 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         if (!Modifier.isStatic(decrypt.getModifiers()))
             throw new NoSuchMethodException("Watchface decrypt method is not static");
         host.add(delete, "watchface.dump.delete", chain -> {
-            if (!closed && dumpEnabled) {
+            if (!closed) {
                 Object arg = chain.getArg(0);
                 if (arg instanceof String path) {
                     try {
-                        dumpWatchFace(path, decrypt);
+                        captureWatchFace(path, decrypt);
                     } catch (ReflectiveOperationException | RuntimeException | LinkageError | IOException error) {
                         host.failure("WATCHFACE_DUMP", error);
                     }
@@ -441,7 +450,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         }, true);
     }
 
-    private void dumpWatchFace(String path, Method decrypt)
+    private void captureWatchFace(String path, Method decrypt)
             throws ReflectiveOperationException, IOException {
         if (path == null || path.isEmpty()) return;
         File source = new File(path);
@@ -456,36 +465,119 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         } else {
             outputName = name + ".hwt";
         }
-        File directory = resolveTreeDirectory(dumpDirUri);
-        if (directory == null) {
-            host.event("WATCHFACE_DUMP_UNSUPPORTED_DIR");
-            return;
-        }
-        if (!directory.exists() && !directory.mkdirs()) {
-            host.event("WATCHFACE_DUMP_MKDIR_FAILED");
-            return;
-        }
         byte[] bytes = (byte[]) decrypt.invoke(null, source);
         if (bytes == null || bytes.length == 0) {
             host.event("WATCHFACE_DUMP_EMPTY");
             return;
         }
-        File temp = new File(directory, outputName + ".part");
-        try (FileOutputStream out = new FileOutputStream(temp)) {
-            out.write(bytes);
+        lastFaceName = outputName;
+        lastFaceBytes = bytes;
+        ProbeLog.info("WATCHFACE_CAPTURED name=" + outputName + " bytes=" + bytes.length);
+        if (!dumpEnabled) return;
+        writeDump(bytes, outputName);
+    }
+
+    private void writeDump(byte[] bytes, String outputName) {
+        File directory = resolveTreeDirectory(dumpDirUri);
+        if (directory == null) {
+            try {
+                File base = application.getExternalFilesDir(null);
+                if (base != null) directory = new File(base, "WatchLink");
+            } catch (RuntimeException ignored) {
+            }
         }
-        File target = new File(directory, outputName);
-        if (target.exists() && !target.delete()) {
-            temp.delete();
-            host.event("WATCHFACE_DUMP_REPLACE_FAILED");
+        if (directory == null) {
+            host.event("WATCHFACE_DUMP_UNSUPPORTED_DIR");
             return;
         }
-        if (!temp.renameTo(target)) {
-            temp.delete();
-            host.event("WATCHFACE_DUMP_RENAME_FAILED");
+        if (!directory.exists() && !directory.mkdirs() && !directory.exists()) {
+            host.event("WATCHFACE_DUMP_MKDIR_FAILED");
             return;
         }
-        host.event("WATCHFACE_DUMP_OK file=" + outputName);
+        try {
+            File temp = new File(directory, outputName + ".part");
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(bytes);
+            }
+            File target = new File(directory, outputName);
+            if (target.exists() && !target.delete()) {
+                temp.delete();
+                host.event("WATCHFACE_DUMP_REPLACE_FAILED");
+                return;
+            }
+            if (!temp.renameTo(target)) {
+                temp.delete();
+                host.event("WATCHFACE_DUMP_RENAME_FAILED");
+                return;
+            }
+            host.event("WATCHFACE_DUMP_OK file=" + outputName);
+        } catch (IOException error) {
+            host.failure("WATCHFACE_DUMP", error);
+        }
+    }
+
+    private void installWebActivityHook() throws ReflectiveOperationException {
+        Method onCreate = host.method("com.huawei.watchface.api.WebViewActivity", "onCreate",
+                void.class, android.os.Bundle.class);
+        host.add(onCreate, "watchface.web_activity", chain -> {
+            if (!closed) webActivity = chain.getThisObject();
+            return chain.proceed();
+        }, true);
+        ProbeLog.info("WATCHFACE_WEB_ACTIVITY_READY");
+    }
+
+    private void scheduleDesignerInstall() {
+        if (!designerScheduled.compareAndSet(false, true)) return;
+        trialRefreshHandler.postDelayed(() -> {
+            try {
+                runDesignerInstall();
+            } catch (Throwable error) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED " + error.getClass().getSimpleName());
+            } finally {
+                designerScheduled.set(false);
+            }
+        }, 25000L);
+        ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ARMED");
+    }
+
+    private void runDesignerInstall() {
+        if (closed || !dumpEnabled) return;
+        byte[] bytes = lastFaceBytes;
+        String name = lastFaceName;
+        if (bytes == null || bytes.length == 0 || name == null || name.isEmpty()) {
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FACE");
+            return;
+        }
+        Object activity = webActivity;
+        if (!(activity instanceof android.app.Activity)) {
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_ACTIVITY");
+            return;
+        }
+        try {
+            File dir = new File(application.getCacheDir(), "watchlink");
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_DIR");
+                return;
+            }
+            File file = new File(dir, name);
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(bytes);
+            }
+            Class<?> helperClass = host.type("com.huawei.watchface.g2");
+            Object helper = helperClass.getMethod("b", android.content.Context.class)
+                    .invoke(null, application);
+            if (helper == null) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_HELPER");
+                return;
+            }
+            Method install = helperClass.getMethod("b", android.app.Activity.class,
+                    String.class, Uri.class);
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SEND name=" + name + " bytes=" + bytes.length);
+            install.invoke(helper, activity, name, Uri.fromFile(file));
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_RETURNED");
+        } catch (Throwable error) {
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ERROR " + error.getClass().getSimpleName());
+        }
     }
 
     private void refresh() {
