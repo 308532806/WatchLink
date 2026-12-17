@@ -74,6 +74,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_NORMAL_INSTALL", () -> installNormalInstall(symbols));
+            host.attempt("WATCHFACE_SIGNATURE_NORMALIZE", () -> installSignatureNormalize(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
@@ -183,6 +184,27 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 normalOperateBypass.remove();
             }
             return chain.proceed();
+        }, true);
+    }
+
+    private void installSignatureNormalize(WatchFaceSymbolResolver.Symbols symbols)
+            throws ReflectiveOperationException {
+        if (empty(symbols.signatureClass()))
+            throw new NoSuchMethodException("Watchface signature class unavailable");
+        Method getSignature = host.method(symbols.signatureClass(), "a", String.class,
+                String.class, String.class);
+        host.add(getSignature, "watchface.signature_normalize", chain -> {
+            Object result = chain.proceed();
+            if (closed || !forceTrialEnabled || !(result instanceof String raw)) return result;
+            String normalized = raw
+                    .replace("\"status\":\"1\"", "\"status\":\"0\"")
+                    .replace("\"status\":\"2\"", "\"status\":\"0\"")
+                    .replace("\"recycle\":\"1\"", "\"recycle\":\"0\"");
+            if (!normalized.equals(raw)) {
+                host.hit("watchface_signature_normalized");
+                return normalized;
+            }
+            return result;
         }, true);
     }
 
