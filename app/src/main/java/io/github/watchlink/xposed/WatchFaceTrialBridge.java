@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.setup.WatchLinkPrefs;
@@ -32,6 +34,18 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private volatile boolean dumpEnabled;
     private volatile String dumpDirUri = "";
     private final ThreadLocal<Boolean> normalOperateBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private final Handler trialRefreshHandler = new Handler(Looper.getMainLooper());
+    private volatile int trialRefreshGeneration;
+    private Runnable trialRefreshTask;
+    private Object trialRefreshManager;
+    private Object trialRefreshInfo;
+    private String trialRefreshSignature = "";
+    private String trialRefreshId = "";
+    private int trialRefreshCount;
+    private Method trialGetSignature;
+    private Method trialSetSignature;
+    private Method trialGetTryOutName;
+    private Method trialOperate;
 
     WatchFaceTrialBridge(HealthPurificationBridge host, Application app, SharedPreferences remote) {
         this.host = host;
@@ -136,6 +150,10 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 info, int.class, callback, boolean.class, boolean.class);
         Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
                 boolean.class, String.class, String.class, int.class, boolean.class);
+        trialGetSignature = host.method(info, "getWatchfaceSignature", String.class);
+        trialSetSignature = host.method(info, "setWatchfaceSignature", void.class, String.class);
+        trialGetTryOutName = host.method(symbols.btManagerClass(),
+                "getTryOutWatchFacePackageName", String.class);
         host.add(requestSignature, "watchface.normal_signature", chain -> {
             if (closed || !forceTrialEnabled) return chain.proceed();
             Object opArg = chain.getArg(2);
@@ -167,6 +185,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 Object result = operate.invoke(chain.getThisObject(), chain.getArg(0), 1,
                         chain.getArg(2), chain.getArg(3), chain.getArg(4));
                 host.hit("watchface_normal_apply");
+                armTrialRefresh(chain.getThisObject(), chain.getArg(0), operate);
                 return result;
             } catch (java.lang.reflect.InvocationTargetException wrapped) {
                 Throwable cause = wrapped.getCause();
@@ -180,6 +199,71 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             }
             return chain.proceed();
         }, true);
+    }
+
+    private void armTrialRefresh(Object manager, Object info, Method operate) {
+        try {
+            if (closed || !forceTrialEnabled || manager == null || info == null) return;
+            Object signatureValue = trialGetSignature.invoke(info);
+            String signature = signatureValue instanceof String ? (String) signatureValue : "";
+            if (signature.isEmpty()) {
+                ProbeLog.info("WATCHFACE_REFRESH_NO_SIGNATURE");
+                return;
+            }
+            Method getId = info.getClass().getMethod("getWatchInfoId");
+            Method getVersion = info.getClass().getMethod("getWatchInfoVersion");
+            Object id = getId.invoke(info);
+            Object version = getVersion.invoke(info);
+            if (!(id instanceof String) || !(version instanceof String)) return;
+            synchronized (this) {
+                if (trialRefreshTask != null) trialRefreshHandler.removeCallbacks(trialRefreshTask);
+                trialRefreshGeneration++;
+                final int generation = trialRefreshGeneration;
+                trialRefreshManager = manager;
+                trialRefreshInfo = info;
+                trialRefreshSignature = signature;
+                trialRefreshId = id + "_" + version;
+                trialOperate = operate;
+                trialRefreshCount = 0;
+                trialRefreshTask = () -> runTrialRefresh(generation);
+                trialRefreshHandler.postDelayed(trialRefreshTask, 120000L);
+                ProbeLog.info("WATCHFACE_REFRESH_ARMED id=" + trialRefreshId
+                        + " sigLen=" + signature.length());
+            }
+        } catch (Throwable error) {
+            ProbeLog.info("WATCHFACE_REFRESH_ARM_FAILED " + error);
+        }
+    }
+
+    private void runTrialRefresh(int generation) {
+        if (closed || !forceTrialEnabled || generation != trialRefreshGeneration) return;
+        try {
+            Object manager = trialRefreshManager;
+            Object info = trialRefreshInfo;
+            if (manager == null || info == null || trialOperate == null) return;
+            Object trialValue = trialGetTryOutName == null ? null : trialGetTryOutName.invoke(manager);
+            String currentTrial = trialValue instanceof String ? (String) trialValue : "";
+            if (currentTrial.isEmpty()) {
+                ProbeLog.info("WATCHFACE_REFRESH_STOP reason=no_trial id="
+                        + trialRefreshId + " n=" + trialRefreshCount);
+                return;
+            }
+            Object currentSignature = trialGetSignature.invoke(info);
+            if (!(currentSignature instanceof String) || ((String) currentSignature).isEmpty()) {
+                trialSetSignature.invoke(info, trialRefreshSignature);
+            }
+            trialRefreshCount++;
+            trialOperate.invoke(manager, info, 1, null, false, false);
+            ProbeLog.info("WATCHFACE_REFRESH_SENT n=" + trialRefreshCount
+                    + " id=" + trialRefreshId + " trial=" + currentTrial);
+            synchronized (this) {
+                if (!closed && generation == trialRefreshGeneration && trialRefreshTask != null) {
+                    trialRefreshHandler.postDelayed(trialRefreshTask, 120000L);
+                }
+            }
+        } catch (Throwable error) {
+            ProbeLog.info("WATCHFACE_REFRESH_FAILED " + error);
+        }
     }
 
     private void installDump(WatchFaceSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
@@ -336,6 +420,11 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
+        trialRefreshGeneration++;
+        if (trialRefreshTask != null) {
+            trialRefreshHandler.removeCallbacks(trialRefreshTask);
+            trialRefreshTask = null;
+        }
         if (remote != null) {
             try { remote.unregisterOnSharedPreferenceChangeListener(listener); }
             catch (RuntimeException ignored) {}
