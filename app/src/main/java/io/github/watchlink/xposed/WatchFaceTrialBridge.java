@@ -32,7 +32,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private volatile boolean dumpEnabled;
     private volatile String dumpDirUri = "";
     private final ThreadLocal<Boolean> normalOperateBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
-    private final ThreadLocal<Boolean> normalSignatureBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     WatchFaceTrialBridge(HealthPurificationBridge host, Application app, SharedPreferences remote) {
         this.host = host;
@@ -74,7 +73,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_NORMAL_INSTALL", () -> installNormalInstall(symbols));
-            host.attempt("WATCHFACE_SIGNATURE_NORMALIZE", () -> installSignatureNormalize(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
@@ -139,14 +137,13 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
                 boolean.class, String.class, String.class, int.class, boolean.class);
         host.add(requestSignature, "watchface.normal_signature", chain -> {
-            if (closed || !forceTrialEnabled || normalSignatureBypass.get()) return chain.proceed();
+            if (closed || !forceTrialEnabled) return chain.proceed();
             Object opArg = chain.getArg(2);
             if (!(opArg instanceof Integer op) || op != 1) return chain.proceed();
             Object id = chain.getArg(0);
             Object version = chain.getArg(1);
             if (!(id instanceof String) || !(version instanceof String)) return chain.proceed();
             boolean vip = Boolean.TRUE.equals(chain.getArg(3));
-            normalSignatureBypass.set(Boolean.TRUE);
             try {
                 Object result = requestSignature.invoke(chain.getThisObject(), id, version, 0, vip);
                 host.hit("watchface_normal_signature");
@@ -158,8 +155,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 host.failure("WATCHFACE_NORMAL_SIGNATURE", cause);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                 host.failure("WATCHFACE_NORMAL_SIGNATURE", error);
-            } finally {
-                normalSignatureBypass.remove();
             }
             return chain.proceed();
         }, true);
@@ -184,27 +179,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 normalOperateBypass.remove();
             }
             return chain.proceed();
-        }, true);
-    }
-
-    private void installSignatureNormalize(WatchFaceSymbolResolver.Symbols symbols)
-            throws ReflectiveOperationException {
-        if (empty(symbols.signatureClass()))
-            throw new NoSuchMethodException("Watchface signature class unavailable");
-        Method getSignature = host.method(symbols.signatureClass(), "a", String.class,
-                String.class, String.class);
-        host.add(getSignature, "watchface.signature_normalize", chain -> {
-            Object result = chain.proceed();
-            if (closed || !forceTrialEnabled || !(result instanceof String raw)) return result;
-            String normalized = raw
-                    .replace("\"status\":\"1\"", "\"status\":\"0\"")
-                    .replace("\"status\":\"2\"", "\"status\":\"0\"")
-                    .replace("\"recycle\":\"1\"", "\"recycle\":\"0\"");
-            if (!normalized.equals(raw)) {
-                host.hit("watchface_signature_normalized");
-                return normalized;
-            }
-            return result;
         }, true);
     }
 
