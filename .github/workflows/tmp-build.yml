@@ -20,8 +20,15 @@ jobs:
         run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
       - name: Install the Android SDK platform and build tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
+      - name: Prepare stable debug signing key
+        run: base64 -d .github/keystore/wl-debug.p12.b64 > "$RUNNER_TEMP/wl-debug.p12"
       - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: >-
+          ./gradlew assembleDebug --stacktrace
+          -Pandroid.injected.signing.store.file="$RUNNER_TEMP/wl-debug.p12"
+          -Pandroid.injected.signing.store.password=watchlink
+          -Pandroid.injected.signing.key.alias=watchlinkdebug
+          -Pandroid.injected.signing.key.password=watchlink
       - name: Upload APK to temporary release
         env:
           GH_TOKEN: ${{ github.token }}

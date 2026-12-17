@@ -106,6 +106,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 ProbeLog.info("WATCHFACE_KEEPALIVE_INIT_FAILED "
                         + error.getClass().getSimpleName());
             }
+            host.attempt("WATCHFACE_NORMAL_INSTALL", () -> installNormalInstall(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
