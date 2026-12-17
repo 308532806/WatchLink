@@ -51,6 +51,10 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean designerScheduled =
             new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean designerPending =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile long designerArmedAt;
+    private volatile long lastCaptureAt;
     private volatile byte[] lastFaceBytes;
     private volatile String lastFaceName = "";
     private volatile Object webActivity;
@@ -116,6 +120,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
             host.attempt("WATCHFACE_WEB_ACTIVITY", () -> installWebActivityHook());
+            host.attempt("WATCHFACE_INSTALL_RESULT", () -> installInstallResultHook());
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
         }
@@ -472,6 +477,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         }
         lastFaceName = outputName;
         lastFaceBytes = bytes;
+        lastCaptureAt = android.os.SystemClock.elapsedRealtime();
         ProbeLog.info("WATCHFACE_CAPTURED name=" + outputName + " bytes=" + bytes.length);
         if (!dumpEnabled) return;
         writeDump(bytes, outputName);
@@ -526,18 +532,73 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         ProbeLog.info("WATCHFACE_WEB_ACTIVITY_READY");
     }
 
+    private void installInstallResultHook() throws ReflectiveOperationException {
+        Method onResponse = host.method("com.huawei.watchface.api.HwWatchFaceManager$4",
+                "onResponse", void.class, int.class, Object.class);
+        host.add(onResponse, "watchface.install_result", chain -> {
+            Object arg0 = chain.getArg(0);
+            Object result = chain.proceed();
+            if (!closed && dumpEnabled && arg0 instanceof Integer code && code == 103
+                    && designerPending.compareAndSet(true, false)) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_TRIGGERED");
+                trialRefreshHandler.postDelayed(() -> {
+                    if (closed) return;
+                    try {
+                        runDesignerInstallWhenFresh();
+                    } catch (Throwable error) {
+                        ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED "
+                                + error.getClass().getSimpleName());
+                    }
+                }, 3000L);
+            }
+            return result;
+        }, true);
+        ProbeLog.info("WATCHFACE_INSTALL_RESULT_READY");
+    }
+
     private void scheduleDesignerInstall() {
         if (!designerScheduled.compareAndSet(false, true)) return;
+        designerArmedAt = android.os.SystemClock.elapsedRealtime();
+        designerPending.set(true);
         trialRefreshHandler.postDelayed(() -> {
-            try {
-                runDesignerInstall();
-            } catch (Throwable error) {
-                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED " + error.getClass().getSimpleName());
-            } finally {
-                designerScheduled.set(false);
+            if (designerPending.compareAndSet(true, false)) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FALLBACK");
+                try {
+                    runDesignerInstallWhenFresh();
+                } catch (Throwable error) {
+                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED "
+                            + error.getClass().getSimpleName());
+                } finally {
+                    designerScheduled.set(false);
+                }
             }
-        }, 25000L);
+        }, 45000L);
         ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ARMED");
+    }
+
+    private void runDesignerInstallWhenFresh() {
+        if (closed || !dumpEnabled) return;
+        designerScheduled.set(false);
+        long armed = designerArmedAt;
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean fresh = lastCaptureAt >= armed - 8000L && lastFaceBytes != null;
+        if (!fresh) {
+            if (now - armed > 60000L) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FRESH_CAPTURE");
+                return;
+            }
+            designerScheduled.set(true);
+            trialRefreshHandler.postDelayed(() -> {
+                try {
+                    runDesignerInstallWhenFresh();
+                } catch (Throwable error) {
+                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED "
+                            + error.getClass().getSimpleName());
+                }
+            }, 800L);
+            return;
+        }
+        runDesignerInstall();
     }
 
     private void runDesignerInstall() {
@@ -551,6 +612,12 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         Object activity = webActivity;
         if (!(activity instanceof android.app.Activity)) {
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_ACTIVITY");
+            return;
+        }
+        android.app.Activity hostActivity = (android.app.Activity) activity;
+        if (hostActivity.isDestroyed() || hostActivity.isFinishing()) {
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ACTIVITY_GONE");
+            webActivity = null;
             return;
         }
         try {
@@ -573,7 +640,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             Method install = helperClass.getMethod("b", android.app.Activity.class,
                     String.class, Uri.class);
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SEND name=" + name + " bytes=" + bytes.length);
-            install.invoke(helper, activity, name, Uri.fromFile(file));
+            install.invoke(helper, hostActivity, name, Uri.fromFile(file));
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_RETURNED");
         } catch (Throwable error) {
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ERROR " + error.getClass().getSimpleName());
