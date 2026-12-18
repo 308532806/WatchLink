@@ -1,6 +1,6 @@
 # WatchLink AI 接手文档（AGENTS.md）
 
-> 面向后续接手本项目的 AI / 开发者。本文档以 **2026-12-18 09:35（Asia/Shanghai）** 的仓库与实机状态为准，记录当前成品、核心实现、实测证据、构建发布方式、实机调试方法与踩过的坑。
+> 面向后续接手本项目的 AI / 开发者。本文档以 **2026-12-18 10:35（Asia/Shanghai）** 的仓库与实机状态为准，记录当前成品、核心实现、实测证据、构建发布方式、实机调试方法与踩过的坑。
 > 开始改动前请先读完第 0、1、4、7、8 节；不要凭 README 的旧描述或猜测操作实机。
 
 ---
@@ -11,14 +11,23 @@
 - 默认分支 `main`：稳定代码，跟随上游 `dev` 自动合并（`sync-upstream.yml`），CI 为 `Android checks`
 - 调试/发版分支 `tmp-build`：推送后自动构建 Debug APK 并上传到 Release `tmp-apk-210`
 - 当前成品版本：**0.83.7 / versionCode 210**
-  - `main` 最新提交：`4f91f3476667e48a81b5bd8b7d22ff8378f8dd04`
-  - `tmp-build` 最新提交：`a576a73783cb34efb23552e47a50e053435dbbe6`
+  - 功能代码提交：`main` = `4f91f3476667e48a81b5bd8b7d22ff8378f8dd04`，`tmp-build` = `a576a73783cb34efb23552e47a50e053435dbbe6`（其后仅有文档/交接文档提交，见 GitHub 提交历史）
   - Release：<https://github.com/308532806/WatchLink/releases/tag/tmp-apk-210>
   - 成品 APK：`app-debug.apk`，大小 `17145758`，sha256 `85a03b5380bbae765261ccec293ff47ec9ef2f748cf7fecfb2d9c2e2501d9cb6`（手机上已安装，`pm path` 的 base.apk 校验一致）
 - 当前实机：OPPO Find X10 Pro Max（PMX110，ColorOS 17.0.2.301 / Android 17 / API 37 / MT6995，KernelSU Root）＋ HUAWEI WATCH FIT 5 Pro（`Niki-B29F`，固件 `7.0.0.108(SP6C00M05)`，屏幕 `408*480`）
 - 华为运动健康：`17.0.11.300`（versionCode `1700011300`，`com.huawei.health`，uid `10407`）
 - LSPosed：`2.2.2 (7972)`，API 102；系统重启后已恢复 `System server: connected`
 - 核心自定义能力：**点击表盘「试用」→ 自动转存解密后的 `.hwt` → 试用安装成功后自动调用运动健康开发者本地安装通道（表盘市场 → 我的 → 添加表盘）装成手表永久本地表盘**
+- 本文档位于仓库根目录 `AGENTS.md`；`main` 与 `tmp-build` 均有副本，**以 `main` 为准**（tmp-build 分支仅用于发调试包）。
+
+**当前实机状态快照（2026-12-18 10:05 复核）**
+
+- 手机已于约 08:23 完成重启；`lspctl status` 为 `System server: connected`。
+- 已安装模块 `io.github.maimaiguanfan.watchlink` 0.83.7 / 210，`pm path` 的 base.apk sha256 与 Release `tmp-apk-210` 的 `app-debug.apk` 一致（`85a03b53…`）。
+- LSPosed 中 watchlink：`modules_state.enabled=1`，`scope` 行数 6（见 7.4 列表）。
+- RemotePreferences：`watchface_force_trial_enabled=false`、`watchface_dump_enabled=true`、`watchface_dump_dir` 未设置（走 fallback 目录）。
+- 调试期间临时设置过的 `settings put system screen_off_timeout 1800000` 已恢复为原值 `600000`。
+- 临时 GitHub token 文件 `/data/local/tmp/eta/.ght` 与 Eta DB 临时副本已删除；如后续需要用 GitHub API，见 7.7 重新取用并即用即删。
 
 ### 手机本地留存的调试资产（/data/local/tmp，重启不丢但可能被清理）
 
@@ -225,6 +234,7 @@ app/src/test/...                            # JVM 单元测试（./gradlew test�
 - **为什么用 45s 兜底**：`onResponse` hook 万一因 Health 版本变化/符号变化没生效，仍能在 45s 后走同一条 `runDesignerInstallWhenFresh` 完成安装（实测试用安装耗时约 15s，45s 足够）。
 - **`designerScheduled` 复位顺序**：`runDesignerInstallWhenFresh()` 一进来就 `designerScheduled.set(false)`，避免关闭开关/提前返回时把标志卡死导致后续试用无法触发。
 - **WebViewActivity 生命周期**：试用点开时表盘市场页面就在 `WebViewActivity` 中，3s 后一般仍存活；若已 `isDestroyed()/isFinishing()` 会记录 `WATCHFACE_DESIGNER_INSTALL_ACTIVITY_GONE` 并放弃本次自动安装（不影响试用本身）。重新点试用即可。
+- **线程模型**：所有定时回调（3s 触发、45s 兜底、800ms 轮询）都跑在 `trialRefreshHandler = new Handler(Looper.getMainLooper())` 的主线程；`g2.b(Activity, …)` 也在主线程调用，不要改到后台线程（涉及 Activity 生命周期与 Health UI 线程假设）。
 - **单槽位**：开发者通道固定 `hiTopId=000000001`，每次自动本地安装都会替换上一个通过该通道装的手表本地表盘（`getRandomVersion()` 每次不同，实测 10.7.2 → 3.6.8）。手表上同时最多保留一个这样的本地表盘；原来通过试用装的临时表盘（如 2187195273）会保留到试用到期。
 - **试用临时副本**：试用安装本身仍会正常装一份试用表盘到手表；自动本地安装成功后手表上会多一个本地表盘。到期后试用副本失效/可手动删除，本地表盘不受影响。
 - **保存目录解析** `resolveTreeDirectory(treeUri)`：只支持 `content://com.android.externalstorage.documents/tree/primary:<rel>` 映射到 `/storage/emulated/0/<rel>`；其它 authority/volume 返回 null。为 null 时 fallback 到 `application.getExternalFilesDir(null)/WatchLink`。写文件先写 `<name>.hwt.part` 再 rename；失败打 `WATCHFACE_DUMP_*` 事件。
