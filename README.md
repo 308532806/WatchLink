@@ -2,6 +2,8 @@
 
 面向 **ColorOS（一加 / OPPO / realme）↔ 华为手表** 的轻量、零后台 LSPosed 联动模块，补全华为手表与 ColorOS 之间的常用协同体验。
 
+> AI 接手 / 维护文档见 [AGENTS.md](AGENTS.md)，包含核心实现、实测记录、构建发布与实机调试注意事项。
+
 ## 本仓库分支说明
 
 - 本仓库（[308532806/WatchLink](https://github.com/308532806/WatchLink)）是 [maimaiguanfan/WatchLink](https://github.com/maimaiguanfan/WatchLink) 的长期维护分支，主代码跟随上游活跃分支 `dev`。
