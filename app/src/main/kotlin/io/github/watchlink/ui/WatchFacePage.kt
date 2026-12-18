@@ -24,8 +24,8 @@ internal fun LazyListScope.watchFacePage(
     item("watchface-overview") {
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
-                title = "表盘试用与保存",
-                summary = "在运动健康表盘市场强制显示试用入口，并将解密后的试用或安装表盘保存到自定义文件夹。修改后即时生效，无需重启运动健康。",
+                title = "表盘试用与本地安装",
+                summary = "点击试用时自动转存解密后的 .hwt 表盘文件，试用成功后通过华为运动健康「表盘市场 → 我的 → 添加表盘」的开发者本地安装通道自动装为永久本地表盘。需华为账号具备表盘设计师（开发者）资格。修改后即时生效，无需重启运动健康。",
             )
             if (state.scope?.remotePrefsSupported() != true && !state.watchFaceSaving) {
                 HorizontalDivider()
@@ -41,19 +41,19 @@ internal fun LazyListScope.watchFacePage(
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
                 title = "强制启用试用",
-                summary = "强制表盘市场显示试用按钮并跳过试用限制，直接触发试用表盘流程。",
+                summary = "强制表盘市场显示试用按钮并跳过试用限制，直接触发试用表盘流程。开启后会把试用安装改写为普通安装，部分表盘可能返回 100014 错误；使用自动本地安装时建议保持关闭。",
                 checked = state.effectiveWatchFaceForceTrialEnabled,
                 enabled = canSave,
                 onCheckedChange = onForceTrialEnable,
             )
         }
     }
-    item("watchface-dump-title") { SectionTitle("表盘保存") }
+    item("watchface-dump-title") { SectionTitle("表盘保存与本地安装") }
     item("watchface-dump-card") {
         Card(Modifier.fillMaxWidth()) {
             SwitchRow(
-                title = "自动保存试用与安装表盘",
-                summary = "下载完成或安装结束后，解密表盘文件并写入上方选择的文件夹。",
+                title = "自动保存并本地安装试用表盘",
+                summary = "点击试用后自动保存解密后的 .hwt；试用成功后自动调用开发者本地安装入口，将其安装为永久本地表盘。",
                 checked = state.effectiveWatchFaceDumpEnabled,
                 enabled = canSave,
                 onCheckedChange = onDumpEnable,
@@ -68,7 +68,7 @@ internal fun LazyListScope.watchFacePage(
                 HorizontalDivider()
                 BasicComponent(
                     title = "尚未选择保存文件夹",
-                    summary = "开启自动保存后请先点击“选择文件夹”，选择内部存储中的普通文件夹（例如 Download/WatchLink）。",
+                    summary = "未选择时默认保存到 运动健康 应用外部目录 Android/data/com.huawei.health/files/WatchLink；也可点击“选择文件夹”指定内部存储中的普通文件夹（例如 Download/WatchLink）。",
                 )
             }
         }
@@ -77,7 +77,7 @@ internal fun LazyListScope.watchFacePage(
         Card(Modifier.fillMaxWidth()) {
             BasicComponent(
                 title = "使用说明",
-                summary = "1. 在运动健康表盘市场打开支持或标记为试用的表盘，点击试用；\n2. 强制试用开启时会自动完成试用流程；\n3. 自动保存开启后，表盘会以 .hwt 格式保存到所选文件夹；\n4. 请选择“内部存储”中的普通文件夹，避免选择系统受限目录。",
+                summary = "1. 在运动健康表盘市场打开支持试用的表盘并点击试用；\n2. 模块自动保存解密后的 .hwt 到保存位置；\n3. 试用安装成功后自动通过「表盘市场 → 我的 → 添加表盘」的开发者通道安装为永久本地表盘（固定槽位 000000001，每次会替换上一个本地表盘）；\n4. 需当前华为账号具备表盘设计师（开发者）资格；普通账号仍会保存 .hwt，但无法自动本地安装；\n5. “强制启用试用”仅用于无试用按钮的场景，与自动本地安装同时开启可能导致部分表盘报 100014，建议保持关闭。",
             )
         }
     }

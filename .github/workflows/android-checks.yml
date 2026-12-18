@@ -25,5 +25,12 @@ jobs:
         run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
       - name: Install the Android SDK platform and build tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
+      - name: Prepare stable debug signing key
+        run: base64 -d .github/keystore/wl-debug.p12.b64 > "$RUNNER_TEMP/wl-debug.p12"
       - name: Run unit tests, build the debug APK, and check Android Lint
-        run: ./gradlew test assembleDebug :app:lintDebug --stacktrace
+        run: >-
+          ./gradlew test assembleDebug :app:lintDebug --stacktrace
+          -Pandroid.injected.signing.store.file="$RUNNER_TEMP/wl-debug.p12"
+          -Pandroid.injected.signing.store.password=watchlink
+          -Pandroid.injected.signing.key.alias=watchlinkdebug
+          -Pandroid.injected.signing.key.password=watchlink
