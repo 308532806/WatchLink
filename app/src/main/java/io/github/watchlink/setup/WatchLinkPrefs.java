@@ -44,10 +44,22 @@ public final class WatchLinkPrefs {
     public static final String KEY_MYDEVICES_TAP_TARGET = "mydevices_tap_target";
     public static final String KEY_WATCHFACE_FORCE_TRIAL_ENABLED = "watchface_force_trial_enabled";
     public static final String KEY_WATCHFACE_DUMP_ENABLED = "watchface_dump_enabled";
+    public static final String KEY_WATCHFACE_AUTO_INSTALL_ENABLED = "watchface_auto_install_enabled";
+    public static final String KEY_WATCHFACE_FAST_INSTALL_ENABLED = "watchface_fast_install_enabled";
+    public static final String KEY_WATCHFACE_NOTIFY_ENABLED = "watchface_notify_enabled";
     public static final String KEY_WATCHFACE_DUMP_DIR = "watchface_dump_dir";
     public static final String KEY_RAW_COMMAND_DEBUG = "raw_command_debug_enabled";
     public static final String KEY_UI_RECOVERY_TOKEN = "ui_recovery_token";
     public static final String KEY_UPDATED_AT = "updated_at";
+
+    public static boolean watchFaceKey(String key) {
+        return KEY_WATCHFACE_FORCE_TRIAL_ENABLED.equals(key)
+                || KEY_WATCHFACE_DUMP_ENABLED.equals(key)
+                || KEY_WATCHFACE_AUTO_INSTALL_ENABLED.equals(key)
+                || KEY_WATCHFACE_FAST_INSTALL_ENABLED.equals(key)
+                || KEY_WATCHFACE_NOTIFY_ENABLED.equals(key)
+                || KEY_WATCHFACE_DUMP_DIR.equals(key);
+    }
 
     public static final String TAP_TARGET_HEALTH = "HEALTH";
     public static final String TAP_TARGET_WATCHLINK = "WATCHLINK";

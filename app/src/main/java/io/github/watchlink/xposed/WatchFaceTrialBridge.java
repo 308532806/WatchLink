@@ -1,61 +1,69 @@
 package io.github.watchlink.xposed;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
+import android.os.SystemClock;
+import android.widget.Toast;
 import io.github.watchlink.alarm.probe.ProbeLog;
 import io.github.watchlink.setup.WatchLinkPrefs;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Merges HookUtils' watch-face trial helpers into WatchLink for Health main process:
- * 1. force-enables the trial entry (HwWatchFaceTryOutManager support + BtManager support)
- *    and turns the start-trial click into dealTryoutWatchPaidSuccess;
- * 2. saves the decrypted .hwt before FilePuller deletes the downloaded temporary file.
- * No version warning or "ID is 0" dialog is installed.
+ * Handles watch-face trial auto-save and designer-channel local install in Huawei Health main process.
+ * Lazy-installs hooks only when at least one watch-face switch is enabled, performs all disk I/O off
+ * the main thread, uses monotonic session IDs to avoid races, and holds no background polling timers.
  */
 final class WatchFaceTrialBridge implements AutoCloseable {
+    private static final long FRESH_CAPTURE_WINDOW_MS = 8_000L;
+    private static final long TRIGGER_DELAY_MS = 3_000L;
+    private static final long FAST_INSTALL_DELAY_MS = 350L;
+    private static final long FALLBACK_TIMEOUT_MS = 45_000L;
+    private static final long WAIT_CAPTURE_TIMEOUT_MS = 15_000L;
+
     private final HealthPurificationBridge host;
     private final Application application;
     private final SharedPreferences remote;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener;
     private final String[] sources;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ThreadLocal<Boolean> normalOperateBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private final AtomicBoolean hooksInstalled = new AtomicBoolean();
+    private final AtomicBoolean hooksInstalling = new AtomicBoolean();
+    private final AtomicInteger installSession = new AtomicInteger();
+    private final AtomicInteger pendingTrialSession = new AtomicInteger();
+    private final AtomicInteger waitingCaptureSession = new AtomicInteger();
+    private final AtomicBoolean designerInstallInFlight = new AtomicBoolean();
+
     private volatile boolean closed;
     private volatile boolean forceTrialEnabled;
     private volatile boolean dumpEnabled;
+    private volatile boolean autoInstallEnabled = true;
+    private volatile boolean fastInstallEnabled;
+    private volatile boolean notifyEnabled = true;
     private volatile String dumpDirUri = "";
-    private final ThreadLocal<Boolean> normalOperateBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
-    private final Handler trialRefreshHandler = new Handler(Looper.getMainLooper());
-    private volatile int trialRefreshGeneration;
-    private Runnable trialRefreshTask;
-    private Runnable trialKeepAliveTask;
-    private Object trialRefreshManager;
-    private Object trialRefreshInfo;
-    private String trialRefreshSignature = "";
-    private String trialRefreshId = "";
-    private int trialRefreshCount;
-    private Method trialGetSignature;
-    private Method trialSetSignature;
-    private Method trialGetTryOutName;
-    private Method trialOperate;
-    private final java.util.concurrent.atomic.AtomicBoolean designerScheduled =
-            new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.concurrent.atomic.AtomicBoolean designerPending =
-            new java.util.concurrent.atomic.AtomicBoolean();
-    private volatile long designerArmedAt;
+
+    private volatile WatchFaceSymbolResolver.Symbols resolvedSymbols;
+    private volatile long sessionArmedAt;
     private volatile long lastCaptureAt;
-    private volatile byte[] lastFaceBytes;
+    private volatile File lastCachedFile;
     private volatile String lastFaceName = "";
-    private volatile Object webActivity;
+    private volatile String lastDisplayTitle = "";
+    private volatile WeakReference<Activity> webActivityRef = new WeakReference<>(null);
+    private Runnable pendingFallbackTask;
+    private Runnable pendingTriggerTask;
+    private Runnable pendingWaitTimeoutTask;
 
     WatchFaceTrialBridge(HealthPurificationBridge host, Application app, SharedPreferences remote) {
         this.host = host;
@@ -64,11 +72,9 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         this.sources = extractSources(app.getApplicationInfo());
         this.listener = (prefs, key) -> {
             if (closed) return;
-            if (key == null
-                    || WatchLinkPrefs.KEY_WATCHFACE_FORCE_TRIAL_ENABLED.equals(key)
-                    || WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED.equals(key)
-                    || WatchLinkPrefs.KEY_WATCHFACE_DUMP_DIR.equals(key)) {
+            if (key == null || WatchLinkPrefs.watchFaceKey(key)) {
                 refresh();
+                if (needsHooks()) ensureHooksInstalledAsync();
             }
         };
         refresh();
@@ -78,12 +84,35 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         synchronized (this) {
             if (closed) return;
             if (remote != null) {
-                try { remote.registerOnSharedPreferenceChangeListener(listener); }
-                catch (RuntimeException error) { host.failure("WATCHFACE_PREFS_LISTENER", error); }
+                try {
+                    remote.registerOnSharedPreferenceChangeListener(listener);
+                } catch (RuntimeException error) {
+                    host.failure("WATCHFACE_PREFS_LISTENER", error);
+                }
             }
         }
         refresh();
-        if (closed) return;
+        if (closed || !needsHooks()) return;
+        installHooksNow();
+    }
+
+    private boolean needsHooks() {
+        return !closed && (dumpEnabled || forceTrialEnabled);
+    }
+
+    private void ensureHooksInstalledAsync() {
+        if (closed || hooksInstalled.get() || !hooksInstalling.compareAndSet(false, true)) return;
+        host.execute(() -> {
+            try {
+                installHooksNow();
+            } finally {
+                hooksInstalling.set(false);
+            }
+        });
+    }
+
+    private void installHooksNow() {
+        if (closed || hooksInstalled.get()) return;
         try {
             ApkSymbolCache cache = new ApkSymbolCache(application, "watchface");
             WatchFaceSymbolResolver.Symbols symbols =
@@ -92,28 +121,25 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 host.failure("WATCHFACE_SYMBOLS", new NoSuchMethodException("WatchFace symbols unavailable"));
                 return;
             }
+            resolvedSymbols = symbols;
             ProbeLog.info("HEALTH_PURIFY_WATCHFACE_SYMBOLS source=" + symbols.source());
             if (closed) return;
-            try {
-                installTrialKeepAlive(symbols);
-            } catch (Throwable error) {
-                ProbeLog.info("WATCHFACE_KEEPALIVE_INIT_FAILED "
-                        + error.getClass().getSimpleName());
-            }
             host.attempt("WATCHFACE_NORMAL_INSTALL", () -> installNormalInstall(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_START", () -> installForceTrial(symbols));
             host.attempt("WATCHFACE_FORCE_TRIAL_SUPPORT", () -> installForceSupport(symbols));
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
-            host.attempt("WATCHFACE_WEB_ACTIVITY", () -> installWebActivityHook());
-            host.attempt("WATCHFACE_INSTALL_RESULT", () -> installInstallResultHook());
+            host.attempt("WATCHFACE_WEB_ACTIVITY", this::installWebActivityHook);
+            host.attempt("WATCHFACE_INSTALL_RESULT", () -> installInstallResultHook(symbols));
+            hooksInstalled.set(true);
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
         }
     }
 
     private void installForceTrial(WatchFaceSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
-        if (empty(symbols.tryOutClass()) || empty(symbols.startMethod()) || empty(symbols.paidMethod()))
-            throw new NoSuchMethodException("Watchface force-trial symbols unavailable");
+        if (empty(symbols.tryOutClass()) || empty(symbols.startMethod()) || empty(symbols.paidMethod())) {
+            return;
+        }
         Class<?> beanType = host.type("com.huawei.watchface.mvp.model.datatype.TryoutBean");
         Method start = host.method(symbols.tryOutClass(), symbols.startMethod(), void.class, beanType);
         Method paid = host.method(symbols.tryOutClass(), symbols.paidMethod(), void.class,
@@ -141,8 +167,9 @@ final class WatchFaceTrialBridge implements AutoCloseable {
 
     private void installForceSupport(WatchFaceSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
         if (empty(symbols.tryOutClass()) || empty(symbols.supportMethod())
-                || empty(symbols.btManagerClass()) || empty(symbols.btSupportMethod()))
-            throw new NoSuchMethodException("Watchface try-out support symbols unavailable");
+                || empty(symbols.btManagerClass()) || empty(symbols.btSupportMethod())) {
+            return;
+        }
         Method systemSupport = host.method(symbols.tryOutClass(), symbols.supportMethod(), boolean.class);
         Method btSupport = host.method(symbols.btManagerClass(), symbols.btSupportMethod(), boolean.class);
         host.add(systemSupport, "watchface.force_trial.system_support", chain -> {
@@ -159,50 +186,48 @@ final class WatchFaceTrialBridge implements AutoCloseable {
 
     private void installNormalInstall(WatchFaceSymbolResolver.Symbols symbols)
             throws ReflectiveOperationException {
-        if (empty(symbols.btManagerClass()) || empty(symbols.btOperateMethod())
-                || empty(symbols.signatureClass()) || empty(symbols.signatureMethod()))
-            throw new NoSuchMethodException("Watchface normal install symbols unavailable");
+        if (empty(symbols.btManagerClass()) || empty(symbols.btOperateMethod())) {
+            throw new NoSuchMethodException("Watchface operateDevice symbols unavailable");
+        }
         Class<?> info = host.type("com.huawei.watchface.mvp.model.datatype.WatchResourcesInfo");
         Class<?> callback = host.type("com.huawei.watchface.utils.callback.IBaseResponseCallback");
         Method operate = host.method(symbols.btManagerClass(), symbols.btOperateMethod(), void.class,
                 info, int.class, callback, boolean.class, boolean.class);
-        Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
-                boolean.class, String.class, String.class, int.class, boolean.class);
-        ProbeLog.info("WATCHFACE_STAGE resolve_begin");
-        trialGetSignature = host.method(info.getName(), "getWatchfaceSignature", String.class);
-        trialSetSignature = host.method(info.getName(), "setWatchfaceSignature", void.class, String.class);
-        trialGetTryOutName = host.method(symbols.btManagerClass(),
-                "getTryOutWatchFacePackageName", String.class);
-        ProbeLog.info("WATCHFACE_STAGE resolve_done");
-        ProbeLog.info("WATCHFACE_STAGE sig_hook_begin");
-        host.add(requestSignature, "watchface.normal_signature", chain -> {
-            if (closed || !forceTrialEnabled) return chain.proceed();
-            Object opArg = chain.getArg(2);
-            if (!(opArg instanceof Integer op) || op != 1) return chain.proceed();
-            Object id = chain.getArg(0);
-            Object version = chain.getArg(1);
-            if (!(id instanceof String) || !(version instanceof String)) return chain.proceed();
-            boolean vip = Boolean.TRUE.equals(chain.getArg(3));
-            try {
-                Object result = requestSignature.invoke(chain.getThisObject(), id, version, 0, vip);
-                host.hit("watchface_normal_signature");
-                return result;
-            } catch (java.lang.reflect.InvocationTargetException wrapped) {
-                Throwable cause = wrapped.getCause();
-                if (cause instanceof RuntimeException runtime) throw runtime;
-                if (cause instanceof Error error) throw error;
-                host.failure("WATCHFACE_NORMAL_SIGNATURE", cause);
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-                host.failure("WATCHFACE_NORMAL_SIGNATURE", error);
-            }
-            return chain.proceed();
-        }, true);
-        ProbeLog.info("WATCHFACE_STAGE sig_hook_done");
-        ProbeLog.info("WATCHFACE_STAGE apply_hook_begin");
+
+        if (!empty(symbols.signatureClass()) && !empty(symbols.signatureMethod())) {
+            Method requestSignature = host.method(symbols.signatureClass(), symbols.signatureMethod(),
+                    boolean.class, String.class, String.class, int.class, boolean.class);
+            host.add(requestSignature, "watchface.normal_signature", chain -> {
+                if (closed || !forceTrialEnabled) return chain.proceed();
+                Object opArg = chain.getArg(2);
+                if (!(opArg instanceof Integer op) || op != 1) return chain.proceed();
+                Object id = chain.getArg(0);
+                Object version = chain.getArg(1);
+                if (!(id instanceof String) || !(version instanceof String)) return chain.proceed();
+                boolean vip = Boolean.TRUE.equals(chain.getArg(3));
+                try {
+                    Object result = requestSignature.invoke(chain.getThisObject(), id, version, 0, vip);
+                    host.hit("watchface_normal_signature");
+                    return result;
+                } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                    Throwable cause = wrapped.getCause();
+                    if (cause instanceof RuntimeException runtime) throw runtime;
+                    if (cause instanceof Error error) throw error;
+                    host.failure("WATCHFACE_NORMAL_SIGNATURE", cause);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                    host.failure("WATCHFACE_NORMAL_SIGNATURE", error);
+                }
+                return chain.proceed();
+            }, true);
+        }
+
         host.add(operate, "watchface.normal_apply", chain -> {
             Object opArgPre = chain.getArg(1);
             boolean trialStart = opArgPre instanceof Integer && ((Integer) opArgPre) == 5;
-            if (trialStart && !closed && dumpEnabled) scheduleDesignerInstall();
+            if (trialStart && !closed && dumpEnabled && autoInstallEnabled) {
+                boolean intercepted = armOrFastInstall();
+                if (intercepted) return null;
+            }
             if (closed || !forceTrialEnabled || normalOperateBypass.get()) return chain.proceed();
             Object opArg = chain.getArg(1);
             if (!(opArg instanceof Integer op) || op != 5) return chain.proceed();
@@ -211,7 +236,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 Object result = operate.invoke(chain.getThisObject(), chain.getArg(0), 1,
                         chain.getArg(2), chain.getArg(3), chain.getArg(4));
                 host.hit("watchface_normal_apply");
-                armTrialRefresh(chain.getThisObject(), chain.getArg(0), operate);
                 return result;
             } catch (java.lang.reflect.InvocationTargetException wrapped) {
                 Throwable cause = wrapped.getCause();
@@ -225,158 +249,20 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             }
             return chain.proceed();
         }, true);
-        ProbeLog.info("WATCHFACE_STAGE apply_hook_done");
-    }
-
-    private void armTrialRefresh(Object manager, Object info, Method operate) {
-        try {
-            if (closed || !forceTrialEnabled || manager == null || info == null) return;
-            Object signatureValue = trialGetSignature.invoke(info);
-            String signature = signatureValue instanceof String ? (String) signatureValue : "";
-            if (signature.isEmpty()) {
-                ProbeLog.info("WATCHFACE_REFRESH_NO_SIGNATURE");
-                return;
-            }
-            Method getId = info.getClass().getMethod("getWatchInfoId");
-            Method getVersion = info.getClass().getMethod("getWatchInfoVersion");
-            Object id = getId.invoke(info);
-            Object version = getVersion.invoke(info);
-            if (!(id instanceof String) || !(version instanceof String)) return;
-            synchronized (this) {
-                if (trialRefreshTask != null) trialRefreshHandler.removeCallbacks(trialRefreshTask);
-                trialRefreshGeneration++;
-                final int generation = trialRefreshGeneration;
-                trialRefreshManager = manager;
-                trialRefreshInfo = info;
-                trialRefreshSignature = signature;
-                trialRefreshId = id + "_" + version;
-                trialOperate = operate;
-                trialRefreshCount = 0;
-                trialRefreshTask = () -> runTrialRefresh(generation);
-                trialRefreshHandler.postDelayed(trialRefreshTask, 120000L);
-                ProbeLog.info("WATCHFACE_REFRESH_ARMED id=" + trialRefreshId
-                        + " sigLen=" + signature.length());
-            }
-        } catch (Throwable error) {
-            ProbeLog.info("WATCHFACE_REFRESH_ARM_FAILED " + error);
-        }
-    }
-
-    private void runTrialRefresh(int generation) {
-        if (closed || !forceTrialEnabled || generation != trialRefreshGeneration) return;
-        try {
-            Object manager = trialRefreshManager;
-            Object info = trialRefreshInfo;
-            if (manager == null || info == null || trialOperate == null) return;
-            Object trialValue = trialGetTryOutName == null ? null : trialGetTryOutName.invoke(manager);
-            String currentTrial = trialValue instanceof String ? (String) trialValue : "";
-            if (currentTrial.isEmpty()) {
-                ProbeLog.info("WATCHFACE_REFRESH_STOP reason=no_trial id="
-                        + trialRefreshId + " n=" + trialRefreshCount);
-                return;
-            }
-            Object currentSignature = trialGetSignature.invoke(info);
-            if (!(currentSignature instanceof String) || ((String) currentSignature).isEmpty()) {
-                trialSetSignature.invoke(info, trialRefreshSignature);
-            }
-            trialRefreshCount++;
-            trialOperate.invoke(manager, info, 1, null, false, false);
-            ProbeLog.info("WATCHFACE_REFRESH_SENT n=" + trialRefreshCount
-                    + " id=" + trialRefreshId + " trial=" + currentTrial);
-            synchronized (this) {
-                if (!closed && generation == trialRefreshGeneration && trialRefreshTask != null) {
-                    trialRefreshHandler.postDelayed(trialRefreshTask, 120000L);
-                }
-            }
-        } catch (Throwable error) {
-            ProbeLog.info("WATCHFACE_REFRESH_FAILED " + error);
-        }
-    }
-
-    private void installTrialKeepAlive(WatchFaceSymbolResolver.Symbols symbols)
-            throws ReflectiveOperationException {
-        if (empty(symbols.btManagerClass()))
-            throw new NoSuchMethodException("Watchface keepalive symbols unavailable");
-        Class<?> info = host.type("com.huawei.watchface.mvp.model.datatype.WatchResourcesInfo");
-        Class<?> callback = host.type("com.huawei.watchface.utils.callback.IBaseResponseCallback");
-        Class<?> managerClass = host.type(symbols.btManagerClass());
-        Method getInstance = host.method(symbols.btManagerClass(), "getInstance", managerClass,
-                android.content.Context.class);
-        Method getInfo = host.method(symbols.btManagerClass(), "getTryOutWatchFaceInfo", info);
-        Method getTrialName = host.method(symbols.btManagerClass(),
-                "getTryOutWatchFacePackageName", String.class);
-        Method operate = host.method(symbols.btManagerClass(), "operateDevice", void.class,
-                info, int.class, callback);
-        synchronized (this) {
-            if (trialKeepAliveTask != null) trialRefreshHandler.removeCallbacks(trialKeepAliveTask);
-            final int generation = ++trialRefreshGeneration;
-            trialKeepAliveTask = new Runnable() {
-                private long lastSent;
-                private String lastTrial = "";
-                private int sent;
-
-                @Override public void run() {
-                    if (closed || generation != trialRefreshGeneration) return;
-                    try {
-                        if (forceTrialEnabled) {
-                            Object activeManager = getInstance.invoke(null, application);
-                            if (activeManager == null) {
-                                ProbeLog.info("WATCHFACE_KEEPALIVE_NO_MANAGER");
-                            } else {
-                                Object value = getTrialName.invoke(activeManager);
-                                String trial = value instanceof String ? (String) value : "";
-                                if (!trial.isEmpty()) {
-                                    long now = android.os.SystemClock.elapsedRealtime();
-                                    if (!trial.equals(lastTrial)) {
-                                        lastTrial = trial;
-                                        lastSent = now;
-                                        sent = 0;
-                                        ProbeLog.info("WATCHFACE_KEEPALIVE_DETECTED id=" + trial);
-                                    } else if (now - lastSent >= 180000L) {
-                                        Object infoObject = getInfo.invoke(activeManager);
-                                        if (infoObject != null) {
-                                            operate.invoke(activeManager, infoObject, 5, (Object) null);
-                                            lastSent = now;
-                                            sent++;
-                                            ProbeLog.info("WATCHFACE_KEEPALIVE_SENT id=" + trial
-                                                    + " n=" + sent);
-                                        }
-                                    }
-                                } else if (!lastTrial.isEmpty()) {
-                                    ProbeLog.info("WATCHFACE_KEEPALIVE_CLEARED id=" + lastTrial);
-                                    lastTrial = "";
-                                    lastSent = 0;
-                                    sent = 0;
-                                }
-                            }
-                        }
-                    } catch (Throwable error) {
-                        ProbeLog.info("WATCHFACE_KEEPALIVE_FAILED "
-                                + error.getClass().getSimpleName());
-                    }
-                    synchronized (WatchFaceTrialBridge.this) {
-                        if (!closed && generation == trialRefreshGeneration
-                                && trialKeepAliveTask != null) {
-                            trialRefreshHandler.postDelayed(trialKeepAliveTask, 15000L);
-                        }
-                    }
-                }
-            };
-            trialRefreshHandler.postDelayed(trialKeepAliveTask, 10000L);
-            ProbeLog.info("WATCHFACE_KEEPALIVE_READY");
-        }
     }
 
     private void installDump(WatchFaceSymbolResolver.Symbols symbols) throws ReflectiveOperationException {
         if (empty(symbols.filePullerClass()) || empty(symbols.deleteFileMethod())
-                || empty(symbols.decryptClass()) || empty(symbols.decryptMethod()))
+                || empty(symbols.decryptClass()) || empty(symbols.decryptMethod())) {
             throw new NoSuchMethodException("Watchface dump symbols unavailable");
+        }
         Method delete = host.method(symbols.filePullerClass(), symbols.deleteFileMethod(),
                 void.class, String.class);
         Method decrypt = host.method(symbols.decryptClass(), symbols.decryptMethod(),
                 byte[].class, File.class);
-        if (!Modifier.isStatic(decrypt.getModifiers()))
+        if (!Modifier.isStatic(decrypt.getModifiers())) {
             throw new NoSuchMethodException("Watchface decrypt method is not static");
+        }
         host.add(delete, "watchface.dump.delete", chain -> {
             if (!closed && dumpEnabled) {
                 Object arg = chain.getArg(0);
@@ -399,29 +285,37 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         if (!source.isFile() || source.length() <= 0) return;
         String name = source.getName();
         if (name.isEmpty()) return;
-        String outputName;
-        if (name.endsWith(".tmp") && name.length() > 4) {
-            outputName = name.substring(0, name.length() - 4) + ".hwt";
-        } else if (name.endsWith(".hwt")) {
-            outputName = name;
-        } else {
-            outputName = name + ".hwt";
-        }
         byte[] bytes = (byte[]) decrypt.invoke(null, source);
         if (bytes == null || bytes.length == 0) {
             host.event("WATCHFACE_DUMP_EMPTY");
             return;
         }
-        lastFaceName = outputName;
-        lastFaceBytes = bytes;
-        lastCaptureAt = android.os.SystemClock.elapsedRealtime();
+        WatchFaceFileCatalog.HwtMetadata meta = WatchFaceFileCatalog.parseHwtMetadata(bytes);
+        String outputName = WatchFaceFileCatalog.buildOutputFileName(meta.title(), name);
+        String displayTitle = !meta.title().isEmpty() ? meta.title() : outputName;
         ProbeLog.info("WATCHFACE_CAPTURED name=" + outputName + " bytes=" + bytes.length);
-        if (!dumpEnabled) return;
-        writeDump(bytes, outputName);
+
+        if (dumpEnabled) {
+            boolean dumped = writeDump(bytes, outputName);
+            if (dumped) {
+                showToast("已保存表盘：" + displayTitle);
+            }
+        }
+        File cachedFile = writeInstallCache(bytes, outputName);
+        lastFaceName = outputName;
+        lastDisplayTitle = displayTitle;
+        lastCachedFile = cachedFile;
+        lastCaptureAt = SystemClock.elapsedRealtime();
+
+        int waiting = waitingCaptureSession.getAndSet(0);
+        if (waiting > 0 && cachedFile != null) {
+            cancelPendingWaitTimeout();
+            mainHandler.post(() -> runDesignerInstall(waiting));
+        }
     }
 
-    private void writeDump(byte[] bytes, String outputName) {
-        File directory = resolveTreeDirectory(dumpDirUri);
+    private boolean writeDump(byte[] bytes, String outputName) {
+        File directory = WatchFaceFileCatalog.resolveTreeDirectory(dumpDirUri);
         if (directory == null) {
             try {
                 File base = application.getExternalFilesDir(null);
@@ -431,11 +325,11 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         }
         if (directory == null) {
             host.event("WATCHFACE_DUMP_UNSUPPORTED_DIR");
-            return;
+            return false;
         }
         if (!directory.exists() && !directory.mkdirs() && !directory.exists()) {
             host.event("WATCHFACE_DUMP_MKDIR_FAILED");
-            return;
+            return false;
         }
         try {
             File temp = new File(directory, outputName + ".part");
@@ -446,16 +340,53 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (target.exists() && !target.delete()) {
                 temp.delete();
                 host.event("WATCHFACE_DUMP_REPLACE_FAILED");
-                return;
+                return false;
             }
             if (!temp.renameTo(target)) {
                 temp.delete();
                 host.event("WATCHFACE_DUMP_RENAME_FAILED");
-                return;
+                return false;
             }
             host.event("WATCHFACE_DUMP_OK file=" + outputName);
+            return true;
         } catch (IOException error) {
             host.failure("WATCHFACE_DUMP", error);
+            return false;
+        }
+    }
+
+    private File writeInstallCache(byte[] bytes, String outputName) {
+        try {
+            File dir = new File(application.getCacheDir(), "watchlink");
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_DIR");
+                return null;
+            }
+            File[] existing = dir.listFiles();
+            if (existing != null) {
+                for (File old : existing) {
+                    if (old != null && old.isFile() && !old.getName().equals(outputName)) {
+                        old.delete();
+                    }
+                }
+            }
+            File temp = new File(dir, outputName + ".part");
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(bytes);
+            }
+            File target = new File(dir, outputName);
+            if (target.exists() && !target.delete()) {
+                temp.delete();
+                return null;
+            }
+            if (!temp.renameTo(target)) {
+                temp.delete();
+                return null;
+            }
+            return target;
+        } catch (IOException | RuntimeException error) {
+            ProbeLog.info("WATCHFACE_CACHE_WRITE_FAILED " + errorSummary(error));
+            return null;
         }
     }
 
@@ -463,191 +394,283 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         Method onCreate = host.method("com.huawei.watchface.api.WebViewActivity", "onCreate",
                 void.class, android.os.Bundle.class);
         host.add(onCreate, "watchface.web_activity", chain -> {
-            if (!closed) webActivity = chain.getThisObject();
+            if (!closed && chain.getThisObject() instanceof Activity activity) {
+                webActivityRef = new WeakReference<>(activity);
+            }
             return chain.proceed();
         }, true);
+        try {
+            Method onDestroy = host.method("com.huawei.watchface.api.WebViewActivity", "onDestroy", void.class);
+            host.add(onDestroy, "watchface.web_activity_destroy", chain -> {
+                if (!closed && chain.getThisObject() instanceof Activity destroyed) {
+                    Activity current = webActivityRef.get();
+                    if (current == destroyed) {
+                        webActivityRef = new WeakReference<>(null);
+                    }
+                }
+                return chain.proceed();
+            }, true);
+        } catch (ReflectiveOperationException ignored) {
+            // onDestroy may be inherited from base Activity without override; WeakReference still prevents leaks.
+        }
         ProbeLog.info("WATCHFACE_WEB_ACTIVITY_READY");
     }
 
-    private void installInstallResultHook() throws ReflectiveOperationException {
-        Method onResponse = host.method("com.huawei.watchface.api.HwWatchFaceManager$4",
-                "onResponse", void.class, int.class, Object.class);
+    private void installInstallResultHook(WatchFaceSymbolResolver.Symbols symbols)
+            throws ReflectiveOperationException {
+        String callbackClass = !empty(symbols.installCallbackClass())
+                ? symbols.installCallbackClass()
+                : "com.huawei.watchface.api.HwWatchFaceManager$4";
+        Method onResponse = host.method(callbackClass, "onResponse", void.class, int.class, Object.class);
         host.add(onResponse, "watchface.install_result", chain -> {
             Object arg0 = chain.getArg(0);
             Object result = chain.proceed();
-            if (!closed && dumpEnabled && arg0 instanceof Integer code && code == 103
-                    && designerPending.compareAndSet(true, false)) {
-                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_TRIGGERED");
-                trialRefreshHandler.postDelayed(() -> {
-                    if (closed) return;
-                    try {
-                        runDesignerInstallWhenFresh();
-                    } catch (Throwable error) {
-                        ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED "
-                                + error.getClass().getSimpleName());
+            if (closed || !(arg0 instanceof Integer code)) return result;
+            if (code == 103) {
+                if (designerInstallInFlight.compareAndSet(true, false)) {
+                    String title = lastDisplayTitle;
+                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SUCCESS name=" + lastFaceName);
+                    showToast(title.isEmpty() ? "本地表盘安装成功" : "本地表盘安装成功：" + title);
+                    return result;
+                }
+                int session = pendingTrialSession.getAndSet(0);
+                if (session > 0 && dumpEnabled && autoInstallEnabled) {
+                    cancelPendingFallback();
+                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_TRIGGERED session=" + session);
+                    scheduleTrigger(session, TRIGGER_DELAY_MS);
+                }
+            } else if (code == 106 || code == 100014) {
+                if (designerInstallInFlight.compareAndSet(true, false)) {
+                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_HOST_ERROR code=" + code);
+                    showToast("本地表盘安装失败（错误码 " + code + "）");
+                } else {
+                    int canceled = pendingTrialSession.getAndSet(0);
+                    if (canceled > 0) {
+                        cancelPendingFallback();
+                        waitingCaptureSession.compareAndSet(canceled, 0);
+                        ProbeLog.info("WATCHFACE_TRIAL_ABORTED code=" + code + " session=" + canceled);
                     }
-                }, 3000L);
+                }
             }
             return result;
         }, true);
-        ProbeLog.info("WATCHFACE_INSTALL_RESULT_READY");
+        ProbeLog.info("WATCHFACE_INSTALL_RESULT_READY class=" + callbackClass);
     }
 
-    private void scheduleDesignerInstall() {
-        if (!designerScheduled.compareAndSet(false, true)) return;
-        designerArmedAt = android.os.SystemClock.elapsedRealtime();
-        designerPending.set(true);
-        trialRefreshHandler.postDelayed(() -> {
-            if (designerPending.compareAndSet(true, false)) {
-                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FALLBACK");
-                try {
-                    runDesignerInstallWhenFresh();
-                } catch (Throwable error) {
-                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED "
-                            + error.getClass().getSimpleName());
-                } finally {
-                    designerScheduled.set(false);
-                }
+    /**
+     * Arms designer install for the current trial start.
+     * Returns true only when experimental fast-install intercepts the trial transfer directly.
+     */
+    private boolean armOrFastInstall() {
+        int session = installSession.incrementAndGet();
+        long now = SystemClock.elapsedRealtime();
+        sessionArmedAt = now;
+        designerInstallInFlight.set(false);
+        cancelPendingTasks();
+
+        boolean fresh = isFreshCapture(now);
+        if (fastInstallEnabled && fresh && activeWebActivity() != null) {
+            pendingTrialSession.set(0);
+            ProbeLog.info("WATCHFACE_DESIGNER_FAST_INSTALL session=" + session);
+            scheduleTrigger(session, FAST_INSTALL_DELAY_MS);
+            return true;
+        }
+
+        pendingTrialSession.set(session);
+        Runnable fallback = () -> {
+            if (closed || !dumpEnabled || !autoInstallEnabled) return;
+            if (pendingTrialSession.compareAndSet(session, 0)) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FALLBACK session=" + session);
+                triggerDesignerInstall(session);
             }
-        }, 45000L);
-        ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ARMED");
+        };
+        synchronized (this) {
+            pendingFallbackTask = fallback;
+        }
+        mainHandler.postDelayed(fallback, FALLBACK_TIMEOUT_MS);
+        ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ARMED session=" + session);
+        return false;
     }
 
-    private void runDesignerInstallWhenFresh() {
-        designerScheduled.set(false);
-        if (closed || !dumpEnabled) return;
-        long armed = designerArmedAt;
-        long now = android.os.SystemClock.elapsedRealtime();
-        boolean fresh = lastCaptureAt >= armed - 8000L && lastFaceBytes != null;
-        if (!fresh) {
-            if (now - armed > 60000L) {
-                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FRESH_CAPTURE");
-                return;
-            }
-            designerScheduled.set(true);
-            trialRefreshHandler.postDelayed(() -> {
-                try {
-                    runDesignerInstallWhenFresh();
-                } catch (Throwable error) {
-                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_FAILED "
-                            + error.getClass().getSimpleName());
-                }
-            }, 800L);
+    private void scheduleTrigger(int session, long delayMs) {
+        Runnable task = () -> {
+            if (closed || !dumpEnabled || !autoInstallEnabled) return;
+            if (session != installSession.get()) return;
+            triggerDesignerInstall(session);
+        };
+        synchronized (this) {
+            if (pendingTriggerTask != null) mainHandler.removeCallbacks(pendingTriggerTask);
+            pendingTriggerTask = task;
+        }
+        mainHandler.postDelayed(task, delayMs);
+    }
+
+    private void triggerDesignerInstall(int session) {
+        if (closed || !dumpEnabled || !autoInstallEnabled) return;
+        if (session != installSession.get()) return;
+        if (isFreshCapture(sessionArmedAt)) {
+            runDesignerInstall(session);
             return;
         }
-        runDesignerInstall();
+        waitingCaptureSession.set(session);
+        Runnable timeout = () -> {
+            if (waitingCaptureSession.compareAndSet(session, 0)) {
+                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FRESH_CAPTURE session=" + session);
+            }
+        };
+        synchronized (this) {
+            if (pendingWaitTimeoutTask != null) mainHandler.removeCallbacks(pendingWaitTimeoutTask);
+            pendingWaitTimeoutTask = timeout;
+        }
+        mainHandler.postDelayed(timeout, WAIT_CAPTURE_TIMEOUT_MS);
     }
 
-    private void runDesignerInstall() {
-        if (closed || !dumpEnabled) return;
-        byte[] bytes = lastFaceBytes;
+    private boolean isFreshCapture(long referenceTime) {
+        File file = lastCachedFile;
+        return lastCaptureAt >= referenceTime - FRESH_CAPTURE_WINDOW_MS
+                && file != null && file.isFile() && file.length() > 0;
+    }
+
+    private Activity activeWebActivity() {
+        Activity hostActivity = webActivityRef.get();
+        if (hostActivity == null) return null;
+        if (hostActivity.isDestroyed() || hostActivity.isFinishing()) {
+            webActivityRef = new WeakReference<>(null);
+            return null;
+        }
+        return hostActivity;
+    }
+
+    private void runDesignerInstall(int session) {
+        if (closed || !dumpEnabled || !autoInstallEnabled) return;
+        if (session != installSession.get()) return;
+        File file = lastCachedFile;
         String name = lastFaceName;
-        if (bytes == null || bytes.length == 0 || name == null || name.isEmpty()) {
+        String title = lastDisplayTitle;
+        if (file == null || !file.isFile() || file.length() <= 0 || name == null || name.isEmpty()) {
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FACE");
             return;
         }
-        Object activity = webActivity;
-        if (!(activity instanceof android.app.Activity)) {
+        Activity hostActivity = activeWebActivity();
+        if (hostActivity == null) {
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_ACTIVITY");
-            return;
-        }
-        android.app.Activity hostActivity = (android.app.Activity) activity;
-        if (hostActivity.isDestroyed() || hostActivity.isFinishing()) {
-            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ACTIVITY_GONE");
-            webActivity = null;
+            showToast("表盘已保存，但表盘市场页面已关闭，未自动安装");
             return;
         }
         try {
-            File dir = new File(application.getCacheDir(), "watchlink");
-            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
-                ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_DIR");
-                return;
-            }
-            File file = new File(dir, name);
-            try (FileOutputStream out = new FileOutputStream(file)) {
-                out.write(bytes);
-            }
-            Class<?> helperClass = host.type("com.huawei.watchface.g2");
-            Object helper = helperClass.getMethod("b", android.content.Context.class)
+            WatchFaceSymbolResolver.Symbols symbols = resolvedSymbols;
+            String helperClassName = symbols != null && !empty(symbols.designerHelperClass())
+                    ? symbols.designerHelperClass()
+                    : "com.huawei.watchface.g2";
+            String instanceMethodName = symbols != null && !empty(symbols.designerInstanceMethod())
+                    ? symbols.designerInstanceMethod()
+                    : "b";
+            String installMethodName = symbols != null && !empty(symbols.designerInstallMethod())
+                    ? symbols.designerInstallMethod()
+                    : "b";
+
+            Class<?> helperClass = host.type(helperClassName);
+            Object helper = helperClass.getMethod(instanceMethodName, android.content.Context.class)
                     .invoke(null, application);
             if (helper == null) {
                 ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_HELPER");
                 return;
             }
-            Method install = helperClass.getMethod("b", android.app.Activity.class,
-                    String.class, Uri.class);
-            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SEND name=" + name + " bytes=" + bytes.length);
+            Method install = helperClass.getMethod(installMethodName, Activity.class, String.class, Uri.class);
+            designerInstallInFlight.set(true);
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SEND name=" + name + " bytes=" + file.length());
+            showToast(title.isEmpty() ? "正在推送本地表盘..." : "正在推送本地表盘：" + title);
             install.invoke(helper, hostActivity, name, Uri.fromFile(file));
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_RETURNED");
         } catch (Throwable error) {
-            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ERROR " + error.getClass().getSimpleName());
+            designerInstallInFlight.set(false);
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ERROR " + errorSummary(error));
+            showToast("自动安装失败，可在表盘市场手动添加已保存的 .hwt");
         }
+    }
+
+    private void showToast(String message) {
+        if (closed || !notifyEnabled || message == null || message.isEmpty()) return;
+        mainHandler.post(() -> {
+            if (closed) return;
+            try {
+                Toast.makeText(application, "WatchLink：" + message, Toast.LENGTH_SHORT).show();
+            } catch (RuntimeException ignored) {
+            }
+        });
+    }
+
+    private void cancelPendingFallback() {
+        synchronized (this) {
+            if (pendingFallbackTask != null) {
+                mainHandler.removeCallbacks(pendingFallbackTask);
+                pendingFallbackTask = null;
+            }
+        }
+    }
+
+    private void cancelPendingWaitTimeout() {
+        synchronized (this) {
+            if (pendingWaitTimeoutTask != null) {
+                mainHandler.removeCallbacks(pendingWaitTimeoutTask);
+                pendingWaitTimeoutTask = null;
+            }
+        }
+    }
+
+    private void cancelPendingTasks() {
+        synchronized (this) {
+            if (pendingFallbackTask != null) {
+                mainHandler.removeCallbacks(pendingFallbackTask);
+                pendingFallbackTask = null;
+            }
+            if (pendingTriggerTask != null) {
+                mainHandler.removeCallbacks(pendingTriggerTask);
+                pendingTriggerTask = null;
+            }
+            if (pendingWaitTimeoutTask != null) {
+                mainHandler.removeCallbacks(pendingWaitTimeoutTask);
+                pendingWaitTimeoutTask = null;
+            }
+        }
+        waitingCaptureSession.set(0);
     }
 
     private void refresh() {
         if (closed) return;
         boolean forceTrial = false;
         boolean dump = false;
+        boolean autoInstall = true;
+        boolean fastInstall = false;
+        boolean notify = true;
         String directory = "";
         if (remote != null) {
             try {
                 forceTrial = remote.getBoolean(WatchLinkPrefs.KEY_WATCHFACE_FORCE_TRIAL_ENABLED, false);
                 dump = remote.getBoolean(WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED, false);
+                autoInstall = remote.getBoolean(WatchLinkPrefs.KEY_WATCHFACE_AUTO_INSTALL_ENABLED, true);
+                fastInstall = remote.getBoolean(WatchLinkPrefs.KEY_WATCHFACE_FAST_INSTALL_ENABLED, false);
+                notify = remote.getBoolean(WatchLinkPrefs.KEY_WATCHFACE_NOTIFY_ENABLED, true);
                 String value = remote.getString(WatchLinkPrefs.KEY_WATCHFACE_DUMP_DIR, "");
                 directory = value == null ? "" : value.trim();
-            } catch (RuntimeException ignored) { /* Keep defaults if remote prefs are temporarily unavailable. */ }
+            } catch (RuntimeException ignored) {
+                // Keep defaults if remote prefs are temporarily unavailable.
+            }
         }
         forceTrialEnabled = forceTrial;
         dumpEnabled = dump;
+        autoInstallEnabled = autoInstall;
+        fastInstallEnabled = fastInstall;
+        notifyEnabled = notify;
         dumpDirUri = directory;
+        if (!dumpEnabled || !autoInstallEnabled) {
+            pendingTrialSession.set(0);
+            cancelPendingTasks();
+        }
     }
 
     static File resolveTreeDirectory(String treeUri) {
-        if (treeUri == null || treeUri.isEmpty()) return null;
-        try {
-            Uri uri = Uri.parse(treeUri);
-            if (!"content".equals(uri.getScheme())) return null;
-            String authority = uri.getAuthority();
-            if ("com.android.externalstorage.documents".equals(authority)) {
-                String docId = DocumentsContract.getTreeDocumentId(uri);
-                if (docId == null || docId.isEmpty()) return null;
-                int colon = docId.indexOf(':');
-                if (colon <= 0) return null;
-                String volume = docId.substring(0, colon);
-                String relative = docId.substring(colon + 1);
-                File root = "primary".equalsIgnoreCase(volume)
-                        ? Environment.getExternalStorageDirectory()
-                        : new File("/storage", volume);
-                File directory = relative.isEmpty() ? root : new File(root, relative);
-                return canonicalWithin(root, directory);
-            }
-            if ("com.android.providers.downloads.documents".equals(authority)) {
-                String docId = DocumentsContract.getTreeDocumentId(uri);
-                if (docId == null) return null;
-                if ("downloads".equals(docId)) {
-                    return Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                }
-                if (docId.startsWith("raw:")) {
-                    return canonicalWithin(Environment.getExternalStorageDirectory(),
-                            new File(docId.substring(4)));
-                }
-            }
-        } catch (RuntimeException | LinkageError unavailable) {
-            return null;
-        }
-        return null;
-    }
-
-    private static File canonicalWithin(File root, File candidate) {
-        try {
-            String rootPath = root.getCanonicalPath();
-            String candidatePath = candidate.getCanonicalPath();
-            if (!candidatePath.equals(rootPath)
-                    && !candidatePath.startsWith(rootPath + File.separator)) return null;
-            return new File(candidatePath);
-        } catch (IOException error) {
-            return null;
-        }
+        return WatchFaceFileCatalog.resolveTreeDirectory(treeUri);
     }
 
     private static String[] extractSources(ApplicationInfo info) {
@@ -659,6 +682,14 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         return out;
     }
 
+    private static String errorSummary(Throwable error) {
+        if (error == null) return "unknown";
+        String msg = error.getMessage();
+        return msg == null || msg.isEmpty()
+                ? error.getClass().getSimpleName()
+                : error.getClass().getSimpleName() + ": " + msg;
+    }
+
     private static boolean empty(String value) {
         return value == null || value.isEmpty();
     }
@@ -666,18 +697,16 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
-        trialRefreshGeneration++;
-        if (trialRefreshTask != null) {
-            trialRefreshHandler.removeCallbacks(trialRefreshTask);
-            trialRefreshTask = null;
-        }
-        if (trialKeepAliveTask != null) {
-            trialRefreshHandler.removeCallbacks(trialKeepAliveTask);
-            trialKeepAliveTask = null;
-        }
+        installSession.incrementAndGet();
+        pendingTrialSession.set(0);
+        designerInstallInFlight.set(false);
+        cancelPendingTasks();
+        webActivityRef = new WeakReference<>(null);
         if (remote != null) {
-            try { remote.unregisterOnSharedPreferenceChangeListener(listener); }
-            catch (RuntimeException ignored) {}
+            try {
+                remote.unregisterOnSharedPreferenceChangeListener(listener);
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 }

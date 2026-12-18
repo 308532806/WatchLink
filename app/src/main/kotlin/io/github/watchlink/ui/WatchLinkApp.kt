@@ -399,6 +399,19 @@ internal data class WatchLinkUiState(
     val effectiveWatchFaceDumpEnabled: Boolean
         get() = toggle(WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED)
 
+    val effectiveWatchFaceAutoInstallEnabled: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_WATCHFACE_AUTO_INSTALL_ENABLED]
+            ?: scope?.remoteWatchFaceAutoInstallEnabled()
+            ?: true
+
+    val effectiveWatchFaceFastInstallEnabled: Boolean
+        get() = toggle(WatchLinkPrefs.KEY_WATCHFACE_FAST_INSTALL_ENABLED)
+
+    val effectiveWatchFaceNotifyEnabled: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_WATCHFACE_NOTIFY_ENABLED]
+            ?: scope?.remoteWatchFaceNotifyEnabled()
+            ?: true
+
     val effectiveWatchFaceDumpDir: String
         get() = scope?.remoteWatchFaceDumpDir() ?: ""
 
@@ -490,6 +503,9 @@ internal fun WatchLinkScreen(
     onPurificationHours: (String, Int) -> Unit,
     onWatchFaceForceTrialEnable: (Boolean) -> Unit,
     onWatchFaceDumpEnable: (Boolean) -> Unit,
+    onWatchFaceAutoInstallEnable: (Boolean) -> Unit,
+    onWatchFaceFastInstallEnable: (Boolean) -> Unit,
+    onWatchFaceNotifyEnable: (Boolean) -> Unit,
     onWatchFaceDumpDir: (String) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
@@ -611,6 +627,9 @@ internal fun WatchLinkScreen(
                                 state = state,
                                 onForceTrialEnable = onWatchFaceForceTrialEnable,
                                 onDumpEnable = onWatchFaceDumpEnable,
+                                onAutoInstallEnable = onWatchFaceAutoInstallEnable,
+                                onFastInstallEnable = onWatchFaceFastInstallEnable,
+                                onNotifyEnable = onWatchFaceNotifyEnable,
                                 onDumpDir = onWatchFaceDumpDir,
                             )
                             WatchLinkPage.LIVE -> livePage(
