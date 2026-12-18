@@ -1,24 +1,37 @@
 # WatchLink AI 接手文档（AGENTS.md）
 
-> 面向后续接手本项目的 AI / 开发者。本文档以 **2026-12-18 09:35（Asia/Shanghai）** 的仓库与实机状态为准，记录当前成品、核心实现、实测证据、构建发布方式、实机调试方法与踩过的坑。
+> 面向后续接手本项目的 AI / 开发者。本文档以 **2026-12-18 14:10（Asia/Shanghai）** 的仓库与实机状态为准，记录当前成品、核心实现、实测证据、构建发布方式、实机调试方法与踩过的坑。
 > 开始改动前请先读完第 0、1、4、7、8 节；不要凭 README 的旧描述或猜测操作实机。
+
+**目录**：0 快速定位 · 1 用户目标与完成度 · 2 仓库结构 · 3 分支/CI/签名 · 4 表盘核心实现 · 5 其它功能 · 6 构建测试 · 7 实机调试手册 · 8 已知问题/风险 · 9 命令速查 · 10 交接检查清单 · 11 2026-12-18 下午复核补充（root am start 坑、日志刷屏、上游同步失败、下一次试用步骤）
 
 ---
 
 ## 0. 快速定位
 
 - 仓库：<https://github.com/308532806/WatchLink>（上游 `maimaiguanfan/WatchLink` 的长期维护分支）
-- 默认分支 `main`：稳定代码，跟随上游 `dev` 自动合并（`sync-upstream.yml`），CI 为 `Android checks`
+- 默认分支 `main`：稳定代码；当前 **上游自动同步失败，main 暂未跟随 upstream/dev**（见第 8 节第 11 条）
 - 调试/发版分支 `tmp-build`：推送后自动构建 Debug APK 并上传到 Release `tmp-apk-210`
 - 当前成品版本：**0.83.7 / versionCode 210**
-  - `main` 最新提交：`4f91f3476667e48a81b5bd8b7d22ff8378f8dd04`
-  - `tmp-build` 最新提交：`a576a73783cb34efb23552e47a50e053435dbbe6`
+  - 功能代码提交：`main` = `9d45afe3`（其上另有交接文档提交），`tmp-build` = `f30571d2`
   - Release：<https://github.com/308532806/WatchLink/releases/tag/tmp-apk-210>
   - 成品 APK：`app-debug.apk`，大小 `17145758`，sha256 `85a03b5380bbae765261ccec293ff47ec9ef2f748cf7fecfb2d9c2e2501d9cb6`（手机上已安装，`pm path` 的 base.apk 校验一致）
 - 当前实机：OPPO Find X10 Pro Max（PMX110，ColorOS 17.0.2.301 / Android 17 / API 37 / MT6995，KernelSU Root）＋ HUAWEI WATCH FIT 5 Pro（`Niki-B29F`，固件 `7.0.0.108(SP6C00M05)`，屏幕 `408*480`）
 - 华为运动健康：`17.0.11.300`（versionCode `1700011300`，`com.huawei.health`，uid `10407`）
-- LSPosed：`2.2.2 (7972)`，API 102；系统重启后已恢复 `System server: connected`
+- LSPosed：`2.2.2 (7972)`，API 102；`System server: connected`
 - 核心自定义能力：**点击表盘「试用」→ 自动转存解密后的 `.hwt` → 试用安装成功后自动调用运动健康开发者本地安装通道（表盘市场 → 我的 → 添加表盘）装成手表永久本地表盘**
+- 本文档位于仓库根目录 `AGENTS.md`；`main` 与 `tmp-build` 均有副本，**以 `main` 为准**（tmp-build 分支仅用于发调试包）。
+
+**当前实机状态快照（2026-12-18 14:05 复核）**
+
+- 手机最近一次重启约 11:13；`lspctl status` 为 `System server: connected`。
+- 已安装模块 `io.github.maimaiguanfan.watchlink` 0.83.7 / 210，`pm path` 的 base.apk sha256 与 Release `tmp-apk-210` 的 `app-debug.apk` 一致（`85a03b53…`）。
+- LSPosed 中 watchlink：`modules_state.enabled=1`，`scope` 行数 6（见 7.4 列表）。
+- RemotePreferences：`watchface_force_trial_enabled=false`、`watchface_dump_enabled=true`、`watchface_dump_dir=content://com.android.externalstorage.documents/tree/primary%3AAi`（即内部存储 `/storage/emulated/0/Ai`）。
+- 最近一次保存的试用表盘：`/storage/emulated/0/Android/data/com.huawei.health/files/WatchLink/2187195273_2.1.1.hwt`（07:31，撸铁猫咪）。
+- 手表 `000000001` 本地槽位当前为「撸铁猫咪」3.6.8（07:32 自动安装）；再次试用会覆盖该槽位。
+- 调试期间临时设置过的 `settings put system screen_off_timeout 1800000` 已恢复为原值 `600000`。
+- 临时 GitHub token 文件 `/data/local/tmp/eta/.ght` 与 Eta DB 临时副本已删除；如后续需要用 GitHub API，见 7.7 重新取用并即用即删。
 
 ### 手机本地留存的调试资产（/data/local/tmp，重启不丢但可能被清理）
 
@@ -42,11 +55,13 @@
 2. 在 0.83.6（构建 `af906062`，即 0.83.7 前的等价逻辑）上完成一次端到端真机验证（见第 4.5 节日志）。
 3. 0.83.7（210）完成代码清理、回调触发改进、UI 文案与 README 重写，`tmp-build` 与 `main` 均通过 CI（main 含 `test assembleDebug :app:lintDebug`；tmp-build `assembleDebug`），成品已安装到手机。
 4. 重写 `README.md` 项目描述页与 GitHub 仓库简介（description）。
+5. 2026-12-18 14:01 重新安装最终 APK（sha `85a03b53…`），用 **shell UID 的 `monkey` 冷启动**运动健康主进程，确认最终包在 Health 主进程正常加载并完成表盘 hook 注册（`MODULE_LOADED`、`WATCHFACE_KEEPALIVE_READY`、`WATCHFACE_STAGE resolve/sig_hook/apply_hook`、`WATCHFACE_WEB_ACTIVITY_READY`）。
 
-尚未在真机复测的点：
+尚未在真机复测/需注意：
 
-- 0.83.7 新增的「`HwWatchFaceManager$4.onResponse(103)` 成功回调触发本地安装」路径，以及 45s 兜底路径，**重启后尚未重新做一次真机试用验证**（重启前 LSPosed 被误操作断开；重启后只确认了 LSPosed 已连接、版本 0.83.7 已装、Health daemon 进程加载了 WatchLink）。接手后第一件事建议按第 7 节跑一次试用确认。
+- 0.83.7 新增的「`HwWatchFaceManager$4.onResponse(103)` 成功回调触发本地安装」路径，以及 45s 兜底路径，**尚未在最终包上重新做一次完整试用验证**（重启后只确认了 hook 注册与 WebViewActivity 捕获；且 Health 主进程日志量极大，logcat 环形缓冲区可能在几秒内冲掉后续 `WATCHFACE_INSTALL_RESULT_READY` 行，不能仅凭没有该行就判定失败）。接手后第一件事建议按第 7.6 节跑一次试用确认；若 `WATCHFACE_DESIGNER_INSTALL_TRIGGERED` 未出现但 45s 后 `FALLBACK` 成功，也说明功能可用。
 - `WatchFacePage.kt` 文案改动只过了编译/Lint，未重新截图确认排版。
+- **`am start` 以 root 身份启动 Health 不会注入 LSPosed 模块**（本次踩坑，详见 7.4）；测试必须用 `monkey` 或 shell UID 启动。
 
 ---
 
@@ -225,6 +240,7 @@ app/src/test/...                            # JVM 单元测试（./gradlew test�
 - **为什么用 45s 兜底**：`onResponse` hook 万一因 Health 版本变化/符号变化没生效，仍能在 45s 后走同一条 `runDesignerInstallWhenFresh` 完成安装（实测试用安装耗时约 15s，45s 足够）。
 - **`designerScheduled` 复位顺序**：`runDesignerInstallWhenFresh()` 一进来就 `designerScheduled.set(false)`，避免关闭开关/提前返回时把标志卡死导致后续试用无法触发。
 - **WebViewActivity 生命周期**：试用点开时表盘市场页面就在 `WebViewActivity` 中，3s 后一般仍存活；若已 `isDestroyed()/isFinishing()` 会记录 `WATCHFACE_DESIGNER_INSTALL_ACTIVITY_GONE` 并放弃本次自动安装（不影响试用本身）。重新点试用即可。
+- **线程模型**：所有定时回调（3s 触发、45s 兜底、800ms 轮询）都跑在 `trialRefreshHandler = new Handler(Looper.getMainLooper())` 的主线程；`g2.b(Activity, …)` 也在主线程调用，不要改到后台线程（涉及 Activity 生命周期与 Health UI 线程假设）。
 - **单槽位**：开发者通道固定 `hiTopId=000000001`，每次自动本地安装都会替换上一个通过该通道装的手表本地表盘（`getRandomVersion()` 每次不同，实测 10.7.2 → 3.6.8）。手表上同时最多保留一个这样的本地表盘；原来通过试用装的临时表盘（如 2187195273）会保留到试用到期。
 - **试用临时副本**：试用安装本身仍会正常装一份试用表盘到手表；自动本地安装成功后手表上会多一个本地表盘。到期后试用副本失效/可手动删除，本地表盘不受影响。
 - **保存目录解析** `resolveTreeDirectory(treeUri)`：只支持 `content://com.android.externalstorage.documents/tree/primary:<rel>` 映射到 `/storage/emulated/0/<rel>`；其它 authority/volume 返回 null。为 null 时 fallback 到 `application.getExternalFilesDir(null)/WatchLink`。写文件先写 `<name>.hwt.part` 再 rename；失败打 `WATCHFACE_DUMP_*` 事件。
@@ -332,7 +348,7 @@ CI 结果核对（GitHub Actions API）：`main` 最近一次 `Android checks` �
 
 ### 7.3 虚拟屏操作（绝不打扰用户主屏）
 
-- 工具层：`launch_app(display="virtual", package_name=...)` 会创建/复用一个 `EtaAgentVirtualDisplay` 并返回 `display_id`（如 3、4、…；重启/释放后会变）。这是给 `am start --display N` / `input -d N` 用的 **逻辑 display id**。
+- 工具层：`launch_app(display="virtual", package_name=...)` 会创建/复用一个 `EtaAgentVirtualDisplay` 并返回 `display_id`（如 3、4、…；重启/释放后会变）。这是给 `am start --display N` / `input -d N` 用的 **逻辑 display id**。**注意：对华为运动健康测试不要用 root `am start` 启动，会绕过 LSPosed 注入；用 `launch_app` 或 shell `monkey`，详见 7.4。**
 - 截图需要 SurfaceFlinger 的 **display token**（19~20 位数字），不是逻辑 id：
   ```sh
   dumpsys SurfaceFlinger --display-id | grep -i virtual
@@ -362,7 +378,21 @@ CI 结果核对（GitHub Actions API）：`main` 最近一次 `Android checks` �
 pm install -r -d /data/local/tmp/wl/apk-out-final/app-debug.apk   # 同一签名，保留 uid 10583/数据/作用域
 ```
 - 验证：`dumpsys package io.github.maimaiguanfan.watchlink | grep -E 'versionName|lastUpdateTime'`；`pm path io.github.maimaiguanfan.watchlink` 后 `sha256sum` 对 base.apk 与下载包 sha。
-- 模块升级/安装后若发现 Health 不再注入（logcat 无 WatchLink: 日志）：先 `am force-stop com.huawei.health` 再启动；若仍无效，重启手机最稳（本次遇到过一次：`pm install -r` 后 Health 进程一直没加载模块，但时钟等其它宿主正常；重启后恢复，原因未完全定位，记录在此供后续排查）。
+- 模块升级/安装后若发现 Health 不再注入（logcat 无 WatchLink: 日志），按以下顺序排查（**2026-12-18 实测修正**）：
+  1. `am force-stop com.huawei.health` 经常杀不掉 Health（OPPO 受保护/自动重启）。用 root 扫描并 `kill -9`：
+     ```sh
+     for p in $(ls /proc | grep -E '^[0-9]+$'); do
+       cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
+       case "$cmd" in com.huawei.health*) kill -9 $p;; esac
+     done
+     ```
+  2. **不要用 root 身份 `am start` 启动 Health**：`am start` 以 uid 0 调用时，Health 主进程可能绕过 LSPosed 注入（本次实测：root `am start` 后 `MODULE_LOADED` 完全不出现；改用 shell 的 `monkey` 后立即出现）。用：
+     ```sh
+     monkey -p com.huawei.health -c android.intent.category.LAUNCHER 1
+     ```
+     或 Eta 的 `launch_app(display="virtual", package_name="com.huawei.health")`。
+  3. 先 `logcat -c`，再启动；用后台 `logcat -s WatchLink:* > /data/local/tmp/wl/health.log` 抓取（Health 日志量极大，256KB 环形缓冲区几秒就会冲掉 WatchLink 行，事后 `logcat -d` 很可能已看不到）。
+  4. 若仍无注入，重启手机是最后手段；重启会中断当前 Eta 回合（见 7.5）。
 - **不要卸载重装**：`pm uninstall` 会清空 LSPosed 的 scope 行与模块 RemotePreferences。若万不得已卸载了：
   - LSPosed scope 存在 `/data/adb/lspd/config/modules_config.db` 的 `scope` 表（列 `module_pkg_name, app_pkg_name, user_id`），可用 `/data/adb/modules/cosa_injector/sqlite3` 手工 insert；但 **lspd 运行时不会重新读 DB**，需要用户在 LSPosed 管理器里重新勾选，或重启手机让 lspd 重新加载（本次手工写入后仍需用户 UI 勾选/重启才生效）。
   - 当前模块的 6 个 scope：`com.huawei.health`、`com.heytap.mydevices`、`com.coloros.alarmclock`、`com.coloros.calendar`、`com.oplus.pantanal.ums`、`com.oplus.wirelesssettings`。
@@ -377,8 +407,8 @@ pm install -r -d /data/local/tmp/wl/apk-out-final/app-debug.apk   # 同一签名
 
 ### 7.6 手动触发测试用例（接手后建议做）
 
-1. 确认：`lspctl status` 显示 `System server: connected`；`logcat -c` 清空日志；`am force-stop com.huawei.health`；`launch_app(display="virtual", package_name="com.huawei.health")`（或 `am start -n com.huawei.health/com.huawei.health.MainActivity --display N`）。
-2. 检查 logcat 有 `MODULE_LOADED source=HEALTH`、`WATCHFACE_INSTALL_RESULT_READY`、`HEALTH_PURIFY_HOOK_READY id=watchface.normal_apply` 等。
+1. 确认：`lspctl status` 显示 `System server: connected`；`logcat -c`；用 `kill -9` 停掉 Health 全部进程（`am force-stop` 可能无效，见 7.4）；再用 **shell UID 的 `monkey`** 冷启动：`monkey -p com.huawei.health -c android.intent.category.LAUNCHER 1`（或 `launch_app(display="virtual", package_name="com.huawei.health")`）。**不要用 root `am start`**。
+2. 用后台 `logcat -s WatchLink:* > /data/local/tmp/wl/health.log` 抓取；检查 `MODULE_LOADED source=HEALTH`、`WATCHFACE_STAGE resolve/sig_hook/apply_hook`、`WATCHFACE_WEB_ACTIVITY_READY`。`WATCHFACE_INSTALL_RESULT_READY` 可能因 Health 日志刷屏被 logd 冲掉，**不能仅凭该行缺失判定 hook 失败**。
 3. 虚拟屏进入表盘市场 → 选一个**未装过/未试用过**的表盘（避免替换已有本地表盘前先和用户确认；当前 000000001 槽位里是「撸铁猫咪」）→ 点「试用」→ 确认流量弹窗。
 4. 轮询 logcat：应依次看到 `WATCHFACE_CAPTURED`、`WATCHFACE_DUMP_OK`、`WATCHFACE_DESIGNER_INSTALL_ARMED`、`WATCHFACE_DESIGNER_INSTALL_TRIGGERED`（新 0.83.7 路径）或 `FALLBACK`（兜底）、`WATCHFACE_DESIGNER_INSTALL_SEND/RETURNED`。
 5. 查 Health 日志确认 `applyWatchFace hiTopId: 000000001`、`mInstallWatchFaceCallback errorCode: 103`、`Apply watchFace success`。
@@ -397,13 +427,15 @@ pm install -r -d /data/local/tmp/wl/apk-out-final/app-debug.apk   # 同一签名
 
 ## 8. 已知问题 / 待办 / 风险
 
-1. **最终 0.83.7 回调触发链路未真机复测**（见第 1 节）。接手后按 7.6 跑一次，确认日志出现 `WATCHFACE_DESIGNER_INSTALL_TRIGGERED` 且 3s 后 `SEND/RETURNED`，Health 日志 `Apply watchFace success`。若 `TRIGGERED` 没出现但 `FALLBACK` 后成功，也说明功能可用，但需排查 `$4.onResponse` hook 为什么没触发（看 `HEALTH_PURIFY_FAILED operation=WATCHFACE_INSTALL_RESULT` 或 `WATCHFACE_INSTALL_RESULT_READY` 是否打印）。
+1. **最终 0.83.7 回调触发链路未完整真机复测**（见第 1 节）。2026-12-18 14:01 已确认最终包在 Health 主进程正常加载并注册全部表盘 hook，但尚未再点一次试用跑完整链路。接手后按 7.6 跑一次，确认日志出现 `WATCHFACE_DESIGNER_INSTALL_TRIGGERED` 且 3s 后 `SEND/RETURNED`，Health 日志 `Apply watchFace success`。若 `TRIGGERED` 没出现但 `FALLBACK` 后成功，也说明功能可用；若两者都没有，再排查 `$4.onResponse` hook（先看 `WATCHFACE_INSTALL_RESULT_READY` 是否真的缺失，需用持续 logcat 抓取，避免被 Health 刷屏冲掉）。
 2. **Health 升级风险**：`HwWatchFaceManager$4` 匿名类名、`g2` 类名/方法签名、`FilePuller.deleteFile`、`decrypt` 方法都可能随版本变化。`WatchFaceSymbolResolver` 可自动扫描部分符号，但 `HwWatchFaceManager$4`、`g2` 目前是硬编码字符串（在 `installInstallResultHook` 与 `runDesignerInstall`）。若 Health 升级，需要重新 dexdump（`/data/local/tmp/work/wf21.disasm` 等旧分析产物是 17.0.11.300 的）并更新。
 3. **强制启用试用**：旧功能保留但有毒（100014），UI 文案已警告；如果用户仍开启，自动本地安装仍会在试用失败后 45s 兜底尝试用刚保存的 hwt 安装，结果取决于当时状态，不保证。
 4. **单本地槽位**：`000000001` 被每次自动本地安装覆盖；若用户想保留多个永久本地表盘，需要用户自己用别的设计师/多个账号或放弃旧本地表盘——这是华为开发者通道限制，不是 bug。
 5. **保存目录**：默认 fallback 在 `Android/data/com.huawei.health/files/WatchLink/`（用户若清理 Health 数据/卸载会丢）；UI 可让用户选择内部存储目录，需 SAF 授权 URI 保存在 `watchface_dump_dir`。
 6. **UI 文案排版**：`WatchFacePage.kt` 改过标题/说明，未重新截图核对；如有溢出/排版问题调整即可（纯字符串）。
-7. **上游自动合并**：`sync-upstream.yml` 每 6 小时合并上游 `dev` 到 `main`；若上游修改了 `WatchFaceTrialBridge.java`、`WatchFacePage.kt`、`strings.xml`、`README.md`、`build.gradle.kts`，可能冲突或覆盖。合并后跑 CI 并复核自定义功能。
+7. **上游自动合并当前是失败的（重要）**：2026-12-18 05:41 UTC 的 `sync-upstream` 运行 `50234121551` 在 `Report merge conflict` 步骤失败（Job `sync`），冲突文件：
+   `README.md`、`app/build.gradle.kts`、`xposed/AlarmObserverInstaller.java`、`xposed/CalendarActionTarget.java`、`xposed/CalendarLiveBridge.java`、`xposed/CalendarSymbolResolver.java`、`xposed/HealthLiveAccess.java`、`xposed/HostStartupCapture.java`。
+   因此 `main` 目前**没有**跟随最新 upstream/dev；不要再假设它每 6 小时自动更新。接手后若要同步上游，需手动合并并优先保留本项目的表盘定制、稳定签名 CI、AGENTS/README；合并后必须跑 `./gradlew test assembleDebug :app:lintDebug` 并在真机做一次表盘回归。冲突未解决期间 `sync-upstream` 会持续失败（或重复创建 issue）。
 8. **安全**：不要提交 GitHub PAT/个人账号信息；仓库里的 debug keystore 是自签调试密钥（公开无妨）。会话/命令历史里曾出现明文 PAT，建议提醒用户吊销。
 9. **不要操作手表格式化/解除配对/清空数据**：用户明确要求。调试只在表盘市场/试用层面操作；如需替换本地表盘会覆盖 `000000001`，操作前尽量先问用户或至少记录原表盘。
 10. **当前已保存的试用文件**：`/storage/emulated/0/Android/data/com.huawei.health/files/WatchLink/2187195273_2.1.1.hwt`（07:31 生成）。手机上 000000001 槽位当前为「撸铁猫咪」3.6.8（07:32 自动安装）。再次测试会覆盖它。
@@ -422,8 +454,13 @@ pm install -r -d /data/local/tmp/wl/apk-out-final/app-debug.apk   # 同一签名
   "select app_pkg_name from scope where module_pkg_name='io.github.maimaiguanfan.watchlink';"
 
 # 重启华为运动健康并观察模块加载
-logcat -c; am force-stop com.huawei.health; sleep 3
-am start -n com.huawei.health/com.huawei.health.MainActivity --display <N>
+# 冷启动 Health 并抓日志（必须用 shell UID 的 monkey；不要 root am start）
+for p in $(ls /proc | grep -E '^[0-9]+$'); do
+  cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
+  case "$cmd" in com.huawei.health*) kill -9 $p;; esac
+done
+logcat -c
+monkey -p com.huawei.health -c android.intent.category.LAUNCHER 1
 sleep 8; logcat -d -s WatchLink:* | grep -E 'MODULE_LOADED|WATCHFACE_|HEALTH_PURIFY_HOOK_READY id=watchface'
 
 # 看表盘相关 Health 日志
@@ -451,3 +488,53 @@ curl -sS -H "Authorization: Bearer $T" "https://api.github.com/repos/308532806/W
 - [ ] 按 7.6 做一次真机试用验证（选一个未试用的表盘），核对 `WATCHFACE_DESIGNER_INSTALL_TRIGGERED → SEND → RETURNED` 与 Health `Apply watchFace success`。
 - [ ] 改动代码后：`tmp-build` 推 CI 出包 → 并行下载 → `pm install -r` 覆盖安装 → 虚拟屏实测；`main` 同步改动并确认 Android checks 通过；更新 README/本文件（版本、sha、实测记录）。
 - [ ] 结束时清理临时 token 文件（`/data/local/tmp/eta/.ght`），不要把任何凭据写进仓库。
+
+---
+
+## 11. 2026-12-18 下午复核补充（必读）
+
+### 11.1 最终包安装与加载确认
+
+- 14:01 重新安装 Release `tmp-apk-210` 的 `app-debug.apk`（sha256 `85a03b53…`，与仓库 release asset 一致）；`dumpsys package` 显示 `versionName=0.83.7`、`versionCode=210`，`lastUpdateTime=2026-12-18 14:01`。
+- 14:01:57 用 **`monkey -p com.huawei.health -c android.intent.category.LAUNCHER 1`** 冷启动 Health 主进程后，持续抓取 `WatchLink:*` 得到 93 行初始化日志，确认：
+  - `MODULE_LOADED source=HEALTH api=102`
+  - `WATCHFACE_KEEPALIVE_READY`
+  - `WATCHFACE_STAGE resolve_begin/resolve_done`、`sig_hook_begin/sig_hook_done`、`apply_hook_begin/apply_hook_done`
+  - `HEALTH_PURIFY_HOOK_READY id=watchface.normal_signature/normal_apply/force_trial.start/force_trial.system_support/force_trial.bt_support/dump.delete/web_activity`
+  - `WATCHFACE_WEB_ACTIVITY_READY`
+- `WATCHFACE_INSTALL_RESULT_READY` 未在抓到的 93 行中出现；原因**尚未最终确定**，优先怀疑 Health 主进程日志量极大（256KB ring buffer 数秒被冲掉）或该 attempt 被静默跳过。不要仅凭这一点判定 103 回调不可用；用第 7.6 节完整试用验证。若需要确定性证据，可给 `installInstallResultHook` 增加“写入应用私有文件”的探针日志，而不是依赖 logcat。
+
+### 11.2 最重要的调试坑：root `am start` 不会注入 LSPosed
+
+- 用 root（uid 0）执行 `am start -n com.huawei.health/com.huawei.health.MainActivity` 时，Health 主进程可以正常启动，但 **LSPosed 模块完全不注入**（logcat 一条 `WatchLink:` 都没有，`/proc/<pid>/maps` 也看不到模块）。这不是模块 bug，也不是 Health 主进程本身的问题。
+- 用 **shell UID 的 `monkey`**（或 Eta `launch_app`）启动，模块立即正常加载。已在 2026-12-18 14:01 复现并确认。
+- 同理，`am force-stop com.huawei.health` 经常无法真正杀掉 Health（进程有保护/自动拉起），排查注入时请用 7.4 的 `kill -9` 扫描。
+
+### 11.3 Health 日志刷屏问题
+
+- Health 主进程每秒产生大量日志，默认 `logcat -d` 的 256KB 环形缓冲区会在数秒内覆盖 WatchLink 的少量行；因此“事后 `logcat -d | grep WatchLink` 为空”不代表模块没加载。
+- 正确做法：先 `logcat -c`，启动 **持续 `logcat -s WatchLink:* -f /data/local/tmp/wl/health.log`**（后台 daemon），再启动 Health/触发试用；必要时用 `-b all` 或 `-G 16M` 扩大缓冲区。
+- Health 自己的业务日志在 `/data/user/0/com.huawei.health/files/com.huawei.health/com.huawei.health/log.0`，必须用 `nsenter -t 1 -m` 读取；关键行 `handleApply() errorCode`、`mInstallWatchFaceCallback() errorCode`、`applyWatchFace() hiTopId`、`Apply watchFace success`。
+
+### 11.4 上游同步失败（当前阻塞）
+
+- `Sync upstream dev` run `50234121551`（2026-12-18 05:41 UTC）在 `Report merge conflict` 步骤失败；冲突文件见第 8 节第 7 条。
+- 这意味着：**`main` 目前不是“自动跟随 upstream/dev”的状态**。任何接手者若要更新上游，必须先手动解决冲突；在解决前不要依赖定时同步，也不要把 `main` 的提交历史当作 upstream 最新。
+- 解决冲突时优先保留：本项目的 `WatchFaceTrialBridge`、`WatchFacePage.kt`、`README.md`、`AGENTS.md`、稳定签名 CI；上游的日历/闹钟/Health 改动按常规合并后跑全量 CI。
+
+### 11.5 下一次完整试用的推荐步骤
+
+1. 先备份/记录当前本地表盘（`000000001` 槽位 = 撸铁猫咪 3.6.8），并确认已保存文件 `/storage/emulated/0/Android/data/com.huawei.health/files/WatchLink/2187195273_2.1.1.hwt`。
+2. 按 7.4 用 `kill -9` + `monkey` 冷启动 Health；持续抓 `WatchLink:*`。
+3. 虚拟屏进入「表盘市场 → 我的 → 添加表盘」确认开发者入口仍可用（账号资格未变）。
+4. 找一个**未试用过**的表盘点“试用”；等待 `WATCHFACE_CAPTURED` + `WATCHFACE_DUMP_OK` + `WATCHFACE_DESIGNER_INSTALL_ARMED`；若 103 回调正常，3s 后 `TRIGGERED/SEND/RETURNED`，否则最多 45s 后 `FALLBACK`。
+5. 用 Health 日志核对 `000000001` 的 `mInstallWatchFaceCallback errorCode:103` 和 `Apply watchFace success`；在手表确认本地表盘出现。
+6. 若覆盖了用户想保留的「撸铁猫咪」，用已保存的 hwt 再走一次“添加表盘”恢复；记录结果。
+7. 把结果（成功/失败、耗时、日志片段）补进本文件第 1/8/11 节，并同步到 `main`。
+
+### 11.6 文档维护约定
+
+- 本文件是**唯一权威接手文档**；README 只面向最终用户，AGENTS.md 面向后续 AI/开发者。
+- 每次发布新版本，至少更新：版本号、`main`/`tmp-build` sha、Release asset sha256、实机安装时间、已验证/未验证清单、已知坑。
+- 不要把 GitHub PAT、账号 Cookie、设备序列号、手表配对密钥写入仓库；示例命令用 `$T`/占位符。
+
