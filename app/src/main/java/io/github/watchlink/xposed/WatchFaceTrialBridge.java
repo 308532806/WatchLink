@@ -378,7 +378,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         if (!Modifier.isStatic(decrypt.getModifiers()))
             throw new NoSuchMethodException("Watchface decrypt method is not static");
         host.add(delete, "watchface.dump.delete", chain -> {
-            if (!closed) {
+            if (!closed && dumpEnabled) {
                 Object arg = chain.getArg(0);
                 if (arg instanceof String path) {
                     try {
