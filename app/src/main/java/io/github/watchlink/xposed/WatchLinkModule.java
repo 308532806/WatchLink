@@ -47,6 +47,11 @@ public final class WatchLinkModule extends XposedModule {
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
+        if ("com.huawei.health".equals(param.getPackageName())) {
+            ProbeLog.info("PACKAGE_READY pkg=" + param.getPackageName()
+                    + " first=" + param.isFirstPackage() + " process=" + processName
+                    + " sdk=" + Build.VERSION.SDK_INT);
+        }
         if (Build.VERSION.SDK_INT < 34 || !TargetProfile.hostsModule(processName)) return;
         if ("com.heytap.health".equals(param.getPackageName())) {
             ProbeLog.info("HEALTH_SYNC_PACKAGE_READY first="+param.isFirstPackage()+" process="+("com.heytap.health".equals(processName)?"main":"service"));
