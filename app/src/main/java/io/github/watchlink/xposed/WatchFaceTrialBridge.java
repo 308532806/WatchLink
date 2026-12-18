@@ -514,8 +514,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     }
 
     private void runDesignerInstallWhenFresh() {
-        if (closed || !dumpEnabled) return;
         designerScheduled.set(false);
+        if (closed || !dumpEnabled) return;
         long armed = designerArmedAt;
         long now = android.os.SystemClock.elapsedRealtime();
         boolean fresh = lastCaptureAt >= armed - 8000L && lastFaceBytes != null;
