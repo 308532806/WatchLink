@@ -87,7 +87,7 @@ final class InCallWatchAudioBridge {
     private static String safeAddress(BluetoothDevice device) {
         try {
             return device.getAddress();
-        } catch (SecurityException | RuntimeException ignored) {
+        } catch (RuntimeException ignored) {
             return null;
         }
     }
