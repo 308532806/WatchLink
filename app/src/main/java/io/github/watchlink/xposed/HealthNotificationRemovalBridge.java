@@ -391,7 +391,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private void source(Intent intent) {
         boolean removed = intent.getBooleanExtra("removed", false);
         if (!observeSource(removed) || intent.getLongExtra("elapsed", 0) < acceptEventsAfter
-                || now() - intent.getLongExtra("elapsed", 0) >= FRESH_MS) return;
+                || now() - intent.getLongExtra("elapsed", 0) >= EVENT_FRESH_MS) return;
         long session = intent.getLongExtra("session", 0);
         if (!ledger.sourceSession(session)) return;
         String key = intent.getStringExtra("key");
@@ -446,7 +446,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                 String match = posted == null ? "UNKNOWN" : posted.comparison(deletion);
                 ProbeLog.info("HEALTH_NOTIFY_REMOVAL_IDENTITY source=PHONE " + sourceApp(identity.pkg()) + " result=" + match);
                 if (posted == null || !posted.matches(deletion)) continue;
-                responseUntil = now() + FRESH_MS;
+                responseUntil = now() + EVENT_FRESH_MS;
                 if (Boolean.TRUE.equals(send.invoke(sender, command, 2))) {
                     ProbeLog.info("HEALTH_NOTIFY_REMOVAL_SUBMITTED source=PHONE " + sourceApp(identity.pkg()));
                 } else ProbeLog.info("HEALTH_NOTIFY_REMOVAL_FAILED source=PHONE");
