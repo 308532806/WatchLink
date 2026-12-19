@@ -33,9 +33,9 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private static final String HEALTH = "com.huawei.health";
     private static final String EVENT = BuildConfig.APPLICATION_ID + ".NOTIFICATION_REMOVAL_EVENT";
     private static final long EVENT_FRESH_MS = 15_000;
-    private static final long TARGET_FRESH_MS = 60_000;
+    private static final long TARGET_FRESH_MS = 180_000;
     private static final long POLL_RETRY_MS = 5_000L;
-    private static final long POLL_STEADY_MS = 45_000L;
+    private static final long POLL_STEADY_MS = 120_000L;
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
