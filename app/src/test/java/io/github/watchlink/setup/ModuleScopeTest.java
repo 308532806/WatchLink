@@ -201,7 +201,7 @@ public class ModuleScopeTest {
 
     @Test public void reloadRoutesIncludeOptionalAndAuxiliaryProcesses() {
         for (String process : List.of("com.heytap.health", "com.heytap.health:SportDaemonService",
-                "com.heytap.mydevices:cards", "com.huawei.health:worker", "com.huawei.health:DaemonService")) {
+                "com.heytap.mydevices:cards", "com.huawei.health:worker", "com.huawei.health:DaemonService", "com.android.incallui")) {
             assertTrue(process, TargetProfile.hostsModule(process));
         }
         assertFalse(TargetProfile.hostsModule("com.heytap.health:unrelated"));
@@ -218,15 +218,16 @@ public class ModuleScopeTest {
         String ums = TargetProfile.UMS.packageName;
         String myDevices = TargetProfile.MY_DEVICES.packageName;
         String ohealth = "com.heytap.health";
-        assertEquals(Set.of(clock, calendar, health, wireless, ums, myDevices, ohealth), Set.copyOf(declared));
+        String incall = "com.android.incallui";
+        assertEquals(Set.of(clock, calendar, health, wireless, ums, myDevices, ohealth, incall), Set.copyOf(declared));
         assertFalse(declared.contains("com.android.systemui"));
         assertEquals(List.of(clock, health), ModuleScope.missingFrom(List.of()));
         assertEquals(List.of(clock), ModuleScope.missingFrom(List.of(health)));
         assertEquals(List.of(health), ModuleScope.missingFrom(List.of(clock)));
         assertTrue(ModuleScope.missingFrom(List.of(clock, health)).isEmpty());
-        assertEquals(List.of(calendar, wireless, ums, myDevices, ohealth),
+        assertEquals(List.of(calendar, wireless, ums, myDevices, ohealth, incall),
                 ModuleScope.missingPackages(ModuleScope.OPTIONAL_PACKAGES, List.of(clock, health)));
         assertTrue(ModuleScope.missingPackages(ModuleScope.OPTIONAL_PACKAGES,
-                List.of(clock, health, calendar, wireless, ums, myDevices, ohealth)).isEmpty());
+                List.of(clock, health, calendar, wireless, ums, myDevices, ohealth, incall)).isEmpty());
     }
 }
