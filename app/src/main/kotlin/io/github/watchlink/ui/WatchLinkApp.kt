@@ -94,35 +94,6 @@ internal data class AppUpdateUiState(
     val errorMessage: String? = null,
 )
 
-internal object SavingKey {
-    const val ALARM = "alarm"
-    const val TIMER = "timer"
-    const val CALENDAR = "calendar"
-    const val LIVE_WINDOW = "live_window"
-    const val GAME_FLASHBACK = "game_flashback"
-    const val PURIFICATION = "purification"
-    const val WATCH_FACE = "watch_face"
-    const val NOTIFY_MUTE_DND = "notify_mute_dnd"
-    const val NOTIFY_SILENT_PUSH = "notify_silent_push"
-    const val NOTIFY_SILENT_FOCUS = "notify_silent_focus"
-    const val NOTIFY_SILENT_GAME = "notify_silent_game"
-    const val WECHAT_SILENT_TAKEOVER = "wechat_silent_takeover"
-    const val NOTIFY_REMOVAL_SYNC = "notify_removal_sync"
-    const val NOTIFY_DISCONNECT_STAGE = "notify_disconnect_stage"
-    const val NOTIFY_BURST_THROTTLE = "notify_burst_throttle"
-    const val BATTERY_PHONE_FULL_WATCH = "battery_phone_full_watch"
-    const val BATTERY_PHONE_LOW_WATCH = "battery_phone_low_watch"
-    const val BATTERY_WATCH_FULL_PHONE = "battery_watch_full_phone"
-    const val BATTERY_WATCH_LOW_PHONE = "battery_watch_low_phone"
-    const val SLEEP_AUTO_DND = "sleep_auto_dnd"
-    const val WAKE_EXIT_DND = "wake_exit_dnd"
-    const val SLEEP_PAUSE_MEDIA = "sleep_pause_media"
-    const val SLEEP_STOP_VIDEO = "sleep_stop_video"
-    const val MY_DEVICES_CARD = "my_devices_card"
-    const val WIFI_AUTO = "wifi_auto"
-    const val RAW_COMMAND_DEBUG = "raw_command_debug"
-}
-
 internal data class WatchLinkUiState(
     val interfaceStyle: InterfaceStyle = InterfaceStyle.Default,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
@@ -131,8 +102,33 @@ internal data class WatchLinkUiState(
     val healthHost: HealthHostControl.Reply? = null,
     val checks: HomeChecks? = null,
     val scope: ModuleScope.View? = null,
-    val savingKeys: Set<String> = emptySet(),
+    val saving: Boolean = false,
+    val timerSaving: Boolean = false,
+    val calendarSaving: Boolean = false,
+    val liveWindowSaving: Boolean = false,
+    val gameFlashbackSaving: Boolean = false,
+    val purificationSaving: Boolean = false,
+    val watchFaceSaving: Boolean = false,
+    val notifyMuteDndSaving: Boolean = false,
+    val notifySilentPushSaving: Boolean = false,
+    val notifySilentFocusSaving: Boolean = false,
+    val notifySilentGameSaving: Boolean = false,
+    val wechatSilentTakeoverSaving: Boolean = false,
+    val notifyRemovalSyncSaving: Boolean = false,
+    val notifyDisconnectStageSaving: Boolean = false,
+    val notifyBurstThrottleSaving: Boolean = false,
+    val batteryPhoneFullWatchSaving: Boolean = false,
+    val batteryPhoneLowWatchSaving: Boolean = false,
+    val batteryWatchFullPhoneSaving: Boolean = false,
+    val batteryWatchLowPhoneSaving: Boolean = false,
+    val sleepAutoDndSaving: Boolean = false,
+    val wakeExitDndSaving: Boolean = false,
+    val sleepPauseMediaSaving: Boolean = false,
+    val sleepStopVideoSaving: Boolean = false,
+    val myDevicesCardSaving: Boolean = false,
+    val wifiAutoSaving: Boolean = false,
     val wifiSyncingCurrent: Boolean = false,
+    val rawCommandDebugSaving: Boolean = false,
     val reloading: Boolean = false,
     val testing: Boolean = false,
     val liveTesting: Boolean = false,
@@ -145,35 +141,6 @@ internal data class WatchLinkUiState(
     val confirmedHostToggles: Map<String, Boolean> = emptyMap(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
-    val hasAnySaving: Boolean get() = savingKeys.isNotEmpty()
-    fun isSaving(key: String): Boolean = key in savingKeys
-    fun withSaving(key: String, active: Boolean): Set<String> = if (active) savingKeys + key else savingKeys - key
-    val saving: Boolean get() = SavingKey.ALARM in savingKeys
-    val timerSaving: Boolean get() = SavingKey.TIMER in savingKeys
-    val calendarSaving: Boolean get() = SavingKey.CALENDAR in savingKeys
-    val liveWindowSaving: Boolean get() = SavingKey.LIVE_WINDOW in savingKeys
-    val gameFlashbackSaving: Boolean get() = SavingKey.GAME_FLASHBACK in savingKeys
-    val purificationSaving: Boolean get() = SavingKey.PURIFICATION in savingKeys
-    val watchFaceSaving: Boolean get() = SavingKey.WATCH_FACE in savingKeys
-    val notifyMuteDndSaving: Boolean get() = SavingKey.NOTIFY_MUTE_DND in savingKeys
-    val notifySilentPushSaving: Boolean get() = SavingKey.NOTIFY_SILENT_PUSH in savingKeys
-    val notifySilentFocusSaving: Boolean get() = SavingKey.NOTIFY_SILENT_FOCUS in savingKeys
-    val notifySilentGameSaving: Boolean get() = SavingKey.NOTIFY_SILENT_GAME in savingKeys
-    val wechatSilentTakeoverSaving: Boolean get() = SavingKey.WECHAT_SILENT_TAKEOVER in savingKeys
-    val notifyRemovalSyncSaving: Boolean get() = SavingKey.NOTIFY_REMOVAL_SYNC in savingKeys
-    val notifyDisconnectStageSaving: Boolean get() = SavingKey.NOTIFY_DISCONNECT_STAGE in savingKeys
-    val notifyBurstThrottleSaving: Boolean get() = SavingKey.NOTIFY_BURST_THROTTLE in savingKeys
-    val batteryPhoneFullWatchSaving: Boolean get() = SavingKey.BATTERY_PHONE_FULL_WATCH in savingKeys
-    val batteryPhoneLowWatchSaving: Boolean get() = SavingKey.BATTERY_PHONE_LOW_WATCH in savingKeys
-    val batteryWatchFullPhoneSaving: Boolean get() = SavingKey.BATTERY_WATCH_FULL_PHONE in savingKeys
-    val batteryWatchLowPhoneSaving: Boolean get() = SavingKey.BATTERY_WATCH_LOW_PHONE in savingKeys
-    val sleepAutoDndSaving: Boolean get() = SavingKey.SLEEP_AUTO_DND in savingKeys
-    val wakeExitDndSaving: Boolean get() = SavingKey.WAKE_EXIT_DND in savingKeys
-    val sleepPauseMediaSaving: Boolean get() = SavingKey.SLEEP_PAUSE_MEDIA in savingKeys
-    val sleepStopVideoSaving: Boolean get() = SavingKey.SLEEP_STOP_VIDEO in savingKeys
-    val myDevicesCardSaving: Boolean get() = SavingKey.MY_DEVICES_CARD in savingKeys
-    val wifiAutoSaving: Boolean get() = SavingKey.WIFI_AUTO in savingKeys
-    val rawCommandDebugSaving: Boolean get() = SavingKey.RAW_COMMAND_DEBUG in savingKeys
 
     private fun hostToggle(key: String): Boolean? = when (key) {
         WatchLinkPrefs.KEY_ENABLED -> clockHost?.takeIf { it.reachable() }?.enabled() ?: healthHost?.takeIf { it.reachable() }?.enabled()
@@ -796,7 +763,7 @@ private fun LazyListScope.homePage(
             WatchLinkPage.NOTIFICATIONS to "静默推送、防轰炸、同步清理与断连补发",
         ),
         "场景与系统" to listOf(
-            WatchLinkPage.SLEEP to "入睡免打扰、暂停媒体与停止短视频",
+            WatchLinkPage.SLEEP to "入睡免打扰、停播媒体与短视频",
             WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
             WatchLinkPage.MY_DEVICES to "设备空间、通话切换手表音频与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
@@ -906,7 +873,7 @@ private fun StatusCard(
         }
     }
     val summary = when (level) {
-        SetupLevel.READY -> if (enabledCount > 0) "已开启 $enabledCount 项功能 · 轻触查看诊断" else "模块已连接，可按需开启功能"
+        SetupLevel.READY -> if (enabledCount > 0) "模块与宿主运行正常 · 轻触查看诊断" else "模块已连接，可按需开启功能"
         SetupLevel.ATTENTION -> "轻触查看详情与处理建议"
         SetupLevel.MISSING_SCOPE -> "轻触前往配置 LSPosed 作用域"
         SetupLevel.PENDING -> "轻触查看宿主与连接状态"
@@ -1891,6 +1858,13 @@ private fun LazyListScope.myDevicesPage(
                     }
                 }
             }
+            ExpandableSection(visible = inCallWatchEnabled && !inCallNeedsScope) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "首次生效说明",
+                    summary = "若通话界面此前已在后台驻留，强停一次「通话界面」或待进程重启后即生效",
+                )
+            }
         }
     }
 }
@@ -2240,6 +2214,29 @@ private fun LazyListScope.diagnosticsPage(
                         modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button) { onRequestHostScope(target) })
                 } else {
                     BasicComponent(title = title, summary = targetRuntimeText(scope, target))
+                }
+            }
+            HorizontalDivider()
+            run {
+                val incallContext = LocalContext.current
+                val incallGranted = ModuleScope.inCallUiGranted()
+                val incallProc = scope?.runningProcesses()?.firstOrNull { it.name() == "com.android.incallui" }
+                if (scope?.frameworkConnected() == true && !incallGranted) {
+                    BasicComponent(
+                        title = "通话界面",
+                        summary = if (scope.requestPending()) "等待 LSPosed 授权" else "未勾选（点击申请）",
+                        modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button) {
+                            ModuleScope.requestInCallUi(incallContext)
+                        },
+                    )
+                } else {
+                    val rt = incallProc?.runtime()
+                    val incallSummary = when {
+                        rt == null || !rt.isRunning() -> "未运行"
+                        rt.isStale() -> "版本落后 · code ${rt.loadedVersionCode()}"
+                        else -> "最新 · code ${rt.loadedVersionCode()}"
+                    }
+                    BasicComponent(title = "通话界面", summary = incallSummary)
                 }
             }
             if (scope?.frameworkConnected() == true && diagnosticHosts.any { !scopeGranted(scope, it.first) }) {

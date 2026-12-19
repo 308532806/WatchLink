@@ -805,6 +805,7 @@ public final class ModuleScope {
         }
         Map<String, HookedTarget> candidates = new LinkedHashMap<>();
         runningTargets.forEach((process, target) -> {
+            if ("com.android.incallui".equals(process.name()) && !process.runtime().isStale()) return;
             if (!onlyStale || process.runtime().isStale()) {
                 candidates.put(process.name() + " (PID " + process.pid() + ")", target);
             }
