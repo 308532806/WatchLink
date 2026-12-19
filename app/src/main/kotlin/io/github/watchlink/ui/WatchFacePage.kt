@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -291,65 +293,107 @@ private fun SavedWatchFaceRow(
     onShare: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (item.preview != null) {
-            Image(
-                bitmap = item.preview.asImageBitmap(),
-                contentDescription = item.displayTitle,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp)),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(InterfaceColors.surfaceContainerHighest),
-                contentAlignment = Alignment.Center,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (item.preview != null) {
+                Image(
+                    bitmap = item.preview.asImageBitmap(),
+                    contentDescription = item.displayTitle,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(InterfaceColors.surfaceContainerHighest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "HWT",
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = "HWT",
-                    color = InterfaceColors.onSurfaceVariantSummary,
-                    fontSize = 11.sp,
+                    text = item.displayTitle,
+                    color = InterfaceColors.onSurface,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
+                )
+                val meta = buildString {
+                    if (item.version.isNotBlank()) {
+                        append("v")
+                        append(item.version)
+                        append(" · ")
+                    }
+                    append(formatSize(item.sizeBytes))
+                }
+                Text(
+                    text = meta,
+                    color = InterfaceColors.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
                 )
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = item.displayTitle,
-                color = InterfaceColors.onSurface,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            val meta = buildString {
-                if (item.version.isNotBlank()) {
-                    append("v")
-                    append(item.version)
-                    append(" · ")
-                }
-                append(formatSize(item.sizeBytes))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (item.documentUri != null) {
+                SavedWatchFaceActionChip(
+                    label = "分享",
+                    accentColor = InterfaceColors.primary,
+                    onClick = onShare,
+                )
             }
-            Text(
-                text = meta,
-                color = InterfaceColors.onSurfaceVariantSummary,
-                fontSize = 12.sp,
+            SavedWatchFaceActionChip(
+                label = if (confirmingDelete) "确认删除" else "删除",
+                accentColor = if (confirmingDelete) InterfaceColors.error else InterfaceColors.onSurfaceVariantSummary,
+                onClick = onDeleteClick,
             )
         }
-        if (item.documentUri != null) {
-            TextButton(text = "分享", onClick = onShare)
-        }
-        TextButton(
-            text = if (confirmingDelete) "确认删" else "删除",
-            onClick = onDeleteClick,
+    }
+}
+
+@Composable
+private fun SavedWatchFaceActionChip(
+    label: String,
+    accentColor: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(InterfaceColors.surfaceContainerHighest)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = accentColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
         )
     }
 }

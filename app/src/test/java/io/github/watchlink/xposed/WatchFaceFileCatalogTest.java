@@ -33,6 +33,9 @@ public final class WatchFaceFileCatalogTest {
 
     @Test
     public void parseDescriptionXmlDecodesEntities() {
+        String xmlCn = "<HwTheme><title>Mint Hop Clock</title><title-cn>薄荷跳跳钟</title-cn><version>2.1.2</version></HwTheme>";
+        assertEquals("薄荷跳跳钟", WatchFaceFileCatalog.parseDescriptionXml(xmlCn).title());
+
         String xml = "<HwTheme><title>Cat &amp; Dog</title><version>4.2.3</version><author>Dev &lt;1&gt;</author></HwTheme>";
         WatchFaceFileCatalog.HwtMetadata meta = WatchFaceFileCatalog.parseDescriptionXml(xml);
         assertEquals("Cat & Dog", meta.title());

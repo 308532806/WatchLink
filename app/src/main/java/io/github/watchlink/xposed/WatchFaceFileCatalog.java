@@ -30,6 +30,7 @@ public final class WatchFaceFileCatalog {
     private static final int MAX_DISPLAY_NAME_CHARS = 40;
     private static final Pattern INVALID_FILENAME_CHARS = Pattern.compile("[\\\\/:*?\"<>|\\p{Cntrl}]+");
     private static final Pattern MULTI_WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern TAG_TITLE_CN = Pattern.compile("<title-cn(?:\\s[^>]*)?>\\s*([^<]+?)\\s*</title-cn>", Pattern.CASE_INSENSITIVE);
     private static final Pattern TAG_TITLE = Pattern.compile("<title(?:\\s[^>]*)?>\\s*([^<]+?)\\s*</title>", Pattern.CASE_INSENSITIVE);
     private static final Pattern TAG_VERSION = Pattern.compile("<version(?:\\s[^>]*)?>\\s*([^<]+?)\\s*</version>", Pattern.CASE_INSENSITIVE);
     private static final Pattern TAG_AUTHOR = Pattern.compile("<author(?:\\s[^>]*)?>\\s*([^<]+?)\\s*</author>", Pattern.CASE_INSENSITIVE);
@@ -228,7 +229,8 @@ public final class WatchFaceFileCatalog {
 
     public static HwtMetadata parseDescriptionXml(String xml) {
         if (xml == null || xml.isEmpty()) return HwtMetadata.EMPTY;
-        String title = decodeXmlEntities(extractTag(TAG_TITLE, xml));
+        String titleCn = decodeXmlEntities(extractTag(TAG_TITLE_CN, xml));
+        String title = !titleCn.isEmpty() ? titleCn : decodeXmlEntities(extractTag(TAG_TITLE, xml));
         String version = decodeXmlEntities(extractTag(TAG_VERSION, xml));
         String author = decodeXmlEntities(extractTag(TAG_AUTHOR, xml));
         return new HwtMetadata(title, version, author);

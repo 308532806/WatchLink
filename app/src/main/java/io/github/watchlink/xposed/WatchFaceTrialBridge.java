@@ -26,9 +26,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * the main thread, uses monotonic session IDs to avoid races, and holds no background polling timers.
  */
 final class WatchFaceTrialBridge implements AutoCloseable {
-    private static final long FRESH_CAPTURE_WINDOW_MS = 8_000L;
+    private static final long FRESH_CAPTURE_WINDOW_MS = 60_000L;
+    private static final long SAME_TRIAL_DEDUP_MS = 25_000L;
     private static final long TRIGGER_DELAY_MS = 3_000L;
     private static final long FAST_INSTALL_DELAY_MS = 350L;
+    private static final long FAST_H5_SETTLE_DELAY_MS = 6_000L;
     private static final long FALLBACK_TIMEOUT_MS = 45_000L;
     private static final long WAIT_CAPTURE_TIMEOUT_MS = 15_000L;
 
@@ -45,6 +47,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private final AtomicInteger pendingTrialSession = new AtomicInteger();
     private final AtomicInteger waitingCaptureSession = new AtomicInteger();
     private final AtomicBoolean designerInstallInFlight = new AtomicBoolean();
+    private final AtomicBoolean lastCaptureConsumed = new AtomicBoolean(true);
 
     private volatile boolean closed;
     private volatile boolean forceTrialEnabled;
@@ -61,9 +64,11 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private volatile String lastFaceName = "";
     private volatile String lastDisplayTitle = "";
     private volatile WeakReference<Activity> webActivityRef = new WeakReference<>(null);
+    private volatile WeakReference<Object> fastInterceptCallbackRef = new WeakReference<>(null);
     private Runnable pendingFallbackTask;
     private Runnable pendingTriggerTask;
     private Runnable pendingWaitTimeoutTask;
+    private Runnable pendingFastSettleTask;
 
     WatchFaceTrialBridge(HealthPurificationBridge host, Application app, SharedPreferences remote) {
         this.host = host;
@@ -130,6 +135,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             host.attempt("WATCHFACE_DUMP", () -> installDump(symbols));
             host.attempt("WATCHFACE_WEB_ACTIVITY", this::installWebActivityHook);
             host.attempt("WATCHFACE_INSTALL_RESULT", () -> installInstallResultHook(symbols));
+            host.attempt("WATCHFACE_DESIGNER_DIALOG", this::installDesignerDialogHook);
             hooksInstalled.set(true);
         } catch (RuntimeException | LinkageError error) {
             host.failure("WATCHFACE_RESOLVE", error);
@@ -225,7 +231,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             Object opArgPre = chain.getArg(1);
             boolean trialStart = opArgPre instanceof Integer && ((Integer) opArgPre) == 5;
             if (trialStart && !closed && dumpEnabled && autoInstallEnabled) {
-                boolean intercepted = armOrFastInstall();
+                boolean intercepted = armOrFastInstall(chain.getArg(2));
                 if (intercepted) return null;
             }
             if (closed || !forceTrialEnabled || normalOperateBypass.get()) return chain.proceed();
@@ -306,6 +312,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         lastDisplayTitle = displayTitle;
         lastCachedFile = cachedFile;
         lastCaptureAt = SystemClock.elapsedRealtime();
+        lastCaptureConsumed.set(false);
 
         int waiting = waitingCaptureSession.getAndSet(0);
         if (waiting > 0 && cachedFile != null) {
@@ -413,7 +420,6 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         } catch (ReflectiveOperationException ignored) {
             // onDestroy may be inherited from base Activity without override; WeakReference still prevents leaks.
         }
-        ProbeLog.info("WATCHFACE_WEB_ACTIVITY_READY");
     }
 
     private void installInstallResultHook(WatchFaceSymbolResolver.Symbols symbols)
@@ -428,9 +434,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (closed || !(arg0 instanceof Integer code)) return result;
             if (code == 103) {
                 if (designerInstallInFlight.compareAndSet(true, false)) {
-                    String title = lastDisplayTitle;
-                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SUCCESS name=" + lastFaceName);
-                    showToast(title.isEmpty() ? "本地表盘安装成功" : "本地表盘安装成功：" + title);
+                    onDesignerInstallCompleted(true, 103);
                     return result;
                 }
                 int session = pendingTrialSession.getAndSet(0);
@@ -441,8 +445,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                 }
             } else if (code == 106 || code == 100014) {
                 if (designerInstallInFlight.compareAndSet(true, false)) {
-                    ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_HOST_ERROR code=" + code);
-                    showToast("本地表盘安装失败（错误码 " + code + "）");
+                    onDesignerInstallCompleted(false, code);
                 } else {
                     int canceled = pendingTrialSession.getAndSet(0);
                     if (canceled > 0) {
@@ -454,16 +457,68 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             }
             return result;
         }, true);
-        ProbeLog.info("WATCHFACE_INSTALL_RESULT_READY class=" + callbackClass);
+    }
+
+    private void installDesignerDialogHook() throws ReflectiveOperationException {
+        Method hideDialog = host.method("com.huawei.watchface.api.HwWatchFaceManager",
+                "hideDesignerInstallDialog", void.class, int.class);
+        host.add(hideDialog, "watchface.designer_dialog", chain -> {
+            Object arg0 = chain.getArg(0);
+            Object result = chain.proceed();
+            if (!closed && arg0 instanceof Integer code && designerInstallInFlight.compareAndSet(true, false)) {
+                boolean ok = code == 103 || code == 0;
+                onDesignerInstallCompleted(ok, code);
+            }
+            return result;
+        }, true);
+    }
+
+    private void onDesignerInstallCompleted(boolean success, int code) {
+        cancelPendingFastSettle();
+        settleFastInterceptCallback(success ? 103 : code);
+        if (success) {
+            String title = lastDisplayTitle;
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SUCCESS name=" + lastFaceName);
+            showToast(title.isEmpty() ? "本地表盘安装成功" : "本地表盘安装成功：" + title);
+        } else {
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_HOST_ERROR code=" + code);
+            showToast("本地表盘安装失败（错误码 " + code + "）");
+        }
+    }
+
+    private void settleFastInterceptCallback(int code) {
+        Object cb = fastInterceptCallbackRef.get();
+        fastInterceptCallbackRef = new WeakReference<>(null);
+        if (cb == null) return;
+        mainHandler.post(() -> {
+            if (closed) return;
+            try {
+                Method onResponse = cb.getClass().getMethod("onResponse", int.class, Object.class);
+                onResponse.invoke(cb, code, "");
+                ProbeLog.info("WATCHFACE_FAST_H5_SETTLED code=" + code);
+            } catch (Throwable error) {
+                ProbeLog.info("WATCHFACE_FAST_H5_SETTLE_FAILED " + errorSummary(error));
+            }
+        });
     }
 
     /**
      * Arms designer install for the current trial start.
+     * Deduplicates the second operateDevice(5) call emitted by Health after file transfer completes.
      * Returns true only when experimental fast-install intercepts the trial transfer directly.
      */
-    private boolean armOrFastInstall() {
-        int session = installSession.incrementAndGet();
+    private boolean armOrFastInstall(Object trialCallback) {
         long now = SystemClock.elapsedRealtime();
+
+        // Health invokes operateDevice(op=5) twice for one trial: before transfer (returns 105)
+        // and after transfer (returns 103). Reuse the active session instead of resetting armedAt.
+        int existing = pendingTrialSession.get();
+        if (existing > 0 && now - sessionArmedAt < SAME_TRIAL_DEDUP_MS && !fastInstallEnabled) {
+            ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_REUSED session=" + existing);
+            return false;
+        }
+
+        int session = installSession.incrementAndGet();
         sessionArmedAt = now;
         designerInstallInFlight.set(false);
         cancelPendingTasks();
@@ -471,11 +526,13 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         boolean fresh = isFreshCapture(now);
         if (fastInstallEnabled && fresh && activeWebActivity() != null) {
             pendingTrialSession.set(0);
+            fastInterceptCallbackRef = new WeakReference<>(trialCallback);
             ProbeLog.info("WATCHFACE_DESIGNER_FAST_INSTALL session=" + session);
             scheduleTrigger(session, FAST_INSTALL_DELAY_MS);
             return true;
         }
 
+        fastInterceptCallbackRef = new WeakReference<>(null);
         pendingTrialSession.set(session);
         Runnable fallback = () -> {
             if (closed || !dumpEnabled || !autoInstallEnabled) return;
@@ -508,7 +565,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private void triggerDesignerInstall(int session) {
         if (closed || !dumpEnabled || !autoInstallEnabled) return;
         if (session != installSession.get()) return;
-        if (isFreshCapture(sessionArmedAt)) {
+        if (isFreshCapture(SystemClock.elapsedRealtime())) {
             runDesignerInstall(session);
             return;
         }
@@ -516,6 +573,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         Runnable timeout = () -> {
             if (waitingCaptureSession.compareAndSet(session, 0)) {
                 ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FRESH_CAPTURE session=" + session);
+                showToast("未捕获到新的表盘文件，请重新点击试用");
             }
         };
         synchronized (this) {
@@ -525,9 +583,10 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         mainHandler.postDelayed(timeout, WAIT_CAPTURE_TIMEOUT_MS);
     }
 
-    private boolean isFreshCapture(long referenceTime) {
+    private boolean isFreshCapture(long now) {
         File file = lastCachedFile;
-        return lastCaptureAt >= referenceTime - FRESH_CAPTURE_WINDOW_MS
+        return !lastCaptureConsumed.get()
+                && now - lastCaptureAt <= FRESH_CAPTURE_WINDOW_MS
                 && file != null && file.isFile() && file.length() > 0;
     }
 
@@ -549,11 +608,13 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         String title = lastDisplayTitle;
         if (file == null || !file.isFile() || file.length() <= 0 || name == null || name.isEmpty()) {
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_FACE");
+            settleFastInterceptCallback(106);
             return;
         }
         Activity hostActivity = activeWebActivity();
         if (hostActivity == null) {
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_ACTIVITY");
+            settleFastInterceptCallback(106);
             showToast("表盘已保存，但表盘市场页面已关闭，未自动安装");
             return;
         }
@@ -574,19 +635,38 @@ final class WatchFaceTrialBridge implements AutoCloseable {
                     .invoke(null, application);
             if (helper == null) {
                 ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_HELPER");
+                settleFastInterceptCallback(106);
                 return;
             }
             Method install = helperClass.getMethod(installMethodName, Activity.class, String.class, Uri.class);
+            lastCaptureConsumed.set(true);
             designerInstallInFlight.set(true);
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SEND name=" + name + " bytes=" + file.length());
             showToast(title.isEmpty() ? "正在推送本地表盘..." : "正在推送本地表盘：" + title);
             install.invoke(helper, hostActivity, name, Uri.fromFile(file));
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_RETURNED");
+            if (fastInterceptCallbackRef.get() != null) {
+                scheduleFastH5Settle();
+            }
         } catch (Throwable error) {
             designerInstallInFlight.set(false);
+            settleFastInterceptCallback(106);
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_ERROR " + errorSummary(error));
             showToast("自动安装失败，可在表盘市场手动添加已保存的 .hwt");
         }
+    }
+
+    private void scheduleFastH5Settle() {
+        Runnable task = () -> {
+            if (!closed && fastInterceptCallbackRef.get() != null) {
+                settleFastInterceptCallback(103);
+            }
+        };
+        synchronized (this) {
+            if (pendingFastSettleTask != null) mainHandler.removeCallbacks(pendingFastSettleTask);
+            pendingFastSettleTask = task;
+        }
+        mainHandler.postDelayed(task, FAST_H5_SETTLE_DELAY_MS);
     }
 
     private void showToast(String message) {
@@ -618,6 +698,15 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         }
     }
 
+    private void cancelPendingFastSettle() {
+        synchronized (this) {
+            if (pendingFastSettleTask != null) {
+                mainHandler.removeCallbacks(pendingFastSettleTask);
+                pendingFastSettleTask = null;
+            }
+        }
+    }
+
     private void cancelPendingTasks() {
         synchronized (this) {
             if (pendingFallbackTask != null) {
@@ -631,6 +720,10 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             if (pendingWaitTimeoutTask != null) {
                 mainHandler.removeCallbacks(pendingWaitTimeoutTask);
                 pendingWaitTimeoutTask = null;
+            }
+            if (pendingFastSettleTask != null) {
+                mainHandler.removeCallbacks(pendingFastSettleTask);
+                pendingFastSettleTask = null;
             }
         }
         waitingCaptureSession.set(0);
@@ -700,6 +793,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         installSession.incrementAndGet();
         pendingTrialSession.set(0);
         designerInstallInFlight.set(false);
+        fastInterceptCallbackRef = new WeakReference<>(null);
         cancelPendingTasks();
         webActivityRef = new WeakReference<>(null);
         if (remote != null) {
