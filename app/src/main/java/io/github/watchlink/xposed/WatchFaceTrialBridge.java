@@ -29,7 +29,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private static final long FRESH_CAPTURE_WINDOW_MS = 60_000L;
     private static final long SAME_TRIAL_DEDUP_MS = 25_000L;
     private static final long TRIGGER_DELAY_MS = 3_000L;
-    private static final long FAST_INSTALL_DELAY_MS = 500L;
+    private static final long FAST_SETTLE_DELAY_MS = 150L;
+    private static final long FAST_INSTALL_DELAY_MS = 650L;
     private static final long FALLBACK_TIMEOUT_MS = 45_000L;
     private static final long WAIT_CAPTURE_TIMEOUT_MS = 15_000L;
 
@@ -484,7 +485,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
 
     private void settleInterceptedTrial(Object trialCallback, int code) {
         if (trialCallback == null) return;
-        mainHandler.post(() -> {
+        mainHandler.postDelayed(() -> {
             if (closed) return;
             try {
                 Method onResponse = trialCallback.getClass().getMethod("onResponse", int.class, Object.class);
@@ -493,7 +494,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             } catch (Throwable error) {
                 ProbeLog.info("WATCHFACE_FAST_H5_SETTLE_FAILED " + errorSummary(error));
             }
-        });
+        }, FAST_SETTLE_DELAY_MS);
     }
 
     /**
@@ -523,7 +524,7 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             ProbeLog.info("WATCHFACE_DESIGNER_FAST_INSTALL session=" + session);
             // Settle the intercepted trial immediately while HwWatchFaceManager still points to
             // the market watchface ID (before g2.b overwrites it to slot 000000001).
-            settleInterceptedTrial(trialCallback, 106);
+            settleInterceptedTrial(trialCallback, 103);
             scheduleTrigger(session, FAST_INSTALL_DELAY_MS);
             return true;
         }
