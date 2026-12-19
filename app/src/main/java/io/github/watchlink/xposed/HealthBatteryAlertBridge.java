@@ -145,6 +145,10 @@ final class HealthBatteryAlertBridge {
                     if (!installed || intent == null) return;
                     if (!Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) return;
                     lastBatteryIntent = intent;
+                    if (!settings.isBatteryPhoneFullWatchEnabled()
+                            && !settings.isBatteryPhoneLowWatchEnabled()) {
+                        return;
+                    }
                     try {
                         worker.execute(() -> evaluatePhoneBatteryLocked(intent));
                     } catch (RuntimeException ignored) {}
@@ -228,6 +232,11 @@ final class HealthBatteryAlertBridge {
 
     private void evaluatePhoneBatteryLocked(Intent intent) {
         if (!installed || intent == null) return;
+        if (!settings.isBatteryPhoneFullWatchEnabled()
+                && !settings.isBatteryPhoneLowWatchEnabled()) {
+            cancelSustainCheckLocked();
+            return;
+        }
         int rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
         if (rawLevel < 0 || scale <= 0) return;

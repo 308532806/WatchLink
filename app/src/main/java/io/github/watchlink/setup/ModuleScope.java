@@ -79,7 +79,7 @@ public final class ModuleScope {
             TargetProfile.CALENDAR.packageName,
             TargetProfile.WIRELESS_SETTINGS.packageName,
             TargetProfile.UMS.packageName,
-            TargetProfile.MY_DEVICES.packageName, "com.heytap.health");
+            TargetProfile.MY_DEVICES.packageName, "com.heytap.health", "com.android.incallui");
 
     public record TargetRuntime(String state, long loadedVersionCode) {
         public static final TargetRuntime UNSUPPORTED = new TargetRuntime("UNSUPPORTED", 0);
@@ -197,6 +197,9 @@ public final class ModuleScope {
         public Boolean remoteMyDevicesCardEnabled() { return settings.toggle(WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED); }
         public Boolean remoteWatchFaceForceTrialEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WATCHFACE_FORCE_TRIAL_ENABLED); }
         public Boolean remoteWatchFaceDumpEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED); }
+        public Boolean remoteWatchFaceAutoInstallEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WATCHFACE_AUTO_INSTALL_ENABLED); }
+        public Boolean remoteWatchFaceFastInstallEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WATCHFACE_FAST_INSTALL_ENABLED); }
+        public Boolean remoteWatchFaceNotifyEnabled() { return settings.toggle(WatchLinkPrefs.KEY_WATCHFACE_NOTIFY_ENABLED); }
         public String remoteWatchFaceDumpDir() {
             String value = settings.string(WatchLinkPrefs.KEY_WATCHFACE_DUMP_DIR);
             return value == null ? null : value.trim();
@@ -583,7 +586,9 @@ public final class ModuleScope {
 
     /** Persists the ColorOS MyDevices native card toggle to LSPosed RemotePreferences. */
     public static void writeMyDevicesControlOption(String key, boolean enabled, Consumer<Boolean> callback) {
-        if (!WatchLinkPrefs.KEY_MYDEVICES_PIN.equals(key) && !WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH.equals(key))
+        if (!WatchLinkPrefs.KEY_MYDEVICES_PIN.equals(key)
+                && !WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH.equals(key)
+                && !WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED.equals(key))
             throw new IllegalArgumentException("Unknown control option");
         writeRemoteBoolean(key, enabled, callback);
     }
@@ -634,6 +639,21 @@ public final class ModuleScope {
     /** Persists the trial/installed watch-face auto-save switch. */
     public static void writeRemoteWatchFaceDumpEnabled(boolean enabled, Consumer<Boolean> callback) {
         writeRemoteBoolean(WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED, enabled, callback);
+    }
+
+    /** Persists the designer-channel auto local-install switch after trial capture. */
+    public static void writeRemoteWatchFaceAutoInstallEnabled(boolean enabled, Consumer<Boolean> callback) {
+        writeRemoteBoolean(WatchLinkPrefs.KEY_WATCHFACE_AUTO_INSTALL_ENABLED, enabled, callback);
+    }
+
+    /** Persists the experimental fast local-install switch that skips trial transfer. */
+    public static void writeRemoteWatchFaceFastInstallEnabled(boolean enabled, Consumer<Boolean> callback) {
+        writeRemoteBoolean(WatchLinkPrefs.KEY_WATCHFACE_FAST_INSTALL_ENABLED, enabled, callback);
+    }
+
+    /** Persists the watch-face save/install Toast feedback switch. */
+    public static void writeRemoteWatchFaceNotifyEnabled(boolean enabled, Consumer<Boolean> callback) {
+        writeRemoteBoolean(WatchLinkPrefs.KEY_WATCHFACE_NOTIFY_ENABLED, enabled, callback);
     }
 
     /** Persists the SAF tree URI selected by WatchLink's folder picker. */
@@ -785,6 +805,7 @@ public final class ModuleScope {
         }
         Map<String, HookedTarget> candidates = new LinkedHashMap<>();
         runningTargets.forEach((process, target) -> {
+            if ("com.android.incallui".equals(process.name()) && !process.runtime().isStale()) return;
             if (!onlyStale || process.runtime().isStale()) {
                 candidates.put(process.name() + " (PID " + process.pid() + ")", target);
             }
@@ -887,6 +908,16 @@ public final class ModuleScope {
 
     public static void requestHealthSync(Context owner) {
         requestPackages(owner, List.of("com.heytap.health"));
+    }
+
+    /** Prompts LSPosed for the optional ColorOS InCallUI scope for third-party watch call audio switching. */
+    public static void requestInCallUi(Context owner) {
+        requestPackages(owner, List.of("com.android.incallui"));
+    }
+
+    public static boolean inCallUiGranted() {
+        List<String> current = grants;
+        return current != null && current.contains("com.android.incallui");
     }
 
     public static void requestTarget(Context owner, TargetProfile target) {

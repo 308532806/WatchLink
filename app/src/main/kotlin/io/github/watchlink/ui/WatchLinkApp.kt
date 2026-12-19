@@ -127,8 +127,8 @@ internal data class WatchLinkUiState(
     val sleepStopVideoSaving: Boolean = false,
     val myDevicesCardSaving: Boolean = false,
     val wifiAutoSaving: Boolean = false,
-    val rawCommandDebugSaving: Boolean = false,
     val wifiSyncingCurrent: Boolean = false,
+    val rawCommandDebugSaving: Boolean = false,
     val reloading: Boolean = false,
     val testing: Boolean = false,
     val liveTesting: Boolean = false,
@@ -141,6 +141,7 @@ internal data class WatchLinkUiState(
     val confirmedHostToggles: Map<String, Boolean> = emptyMap(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
+
     private fun hostToggle(key: String): Boolean? = when (key) {
         WatchLinkPrefs.KEY_ENABLED -> clockHost?.takeIf { it.reachable() }?.enabled() ?: healthHost?.takeIf { it.reachable() }?.enabled()
         WatchLinkPrefs.KEY_CALENDAR_ENABLED -> calendarHost?.takeIf { it.reachable() }?.enabled() ?: healthHost?.takeIf { it.reachable() }?.calendarEnabled()
@@ -399,6 +400,19 @@ internal data class WatchLinkUiState(
     val effectiveWatchFaceDumpEnabled: Boolean
         get() = toggle(WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED)
 
+    val effectiveWatchFaceAutoInstallEnabled: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_WATCHFACE_AUTO_INSTALL_ENABLED]
+            ?: scope?.remoteWatchFaceAutoInstallEnabled()
+            ?: true
+
+    val effectiveWatchFaceFastInstallEnabled: Boolean
+        get() = toggle(WatchLinkPrefs.KEY_WATCHFACE_FAST_INSTALL_ENABLED)
+
+    val effectiveWatchFaceNotifyEnabled: Boolean
+        get() = pendingToggles[WatchLinkPrefs.KEY_WATCHFACE_NOTIFY_ENABLED]
+            ?: scope?.remoteWatchFaceNotifyEnabled()
+            ?: true
+
     val effectiveWatchFaceDumpDir: String
         get() = scope?.remoteWatchFaceDumpDir() ?: ""
 
@@ -451,6 +465,7 @@ internal data class WatchLinkUiState(
             effectiveSleepStopVideoEnabled,
             effectiveMyDevicesCardEnabled,
             effectiveWifiAutoEnabled,
+            effectiveWatchFaceDumpEnabled || effectiveWatchFaceForceTrialEnabled,
         ).count { it } + purification.uiEnabledCount()
 }
 
@@ -490,6 +505,9 @@ internal fun WatchLinkScreen(
     onPurificationHours: (String, Int) -> Unit,
     onWatchFaceForceTrialEnable: (Boolean) -> Unit,
     onWatchFaceDumpEnable: (Boolean) -> Unit,
+    onWatchFaceAutoInstallEnable: (Boolean) -> Unit,
+    onWatchFaceFastInstallEnable: (Boolean) -> Unit,
+    onWatchFaceNotifyEnable: (Boolean) -> Unit,
     onWatchFaceDumpDir: (String) -> Unit,
     onNotifyMuteDndEnable: (Boolean) -> Unit,
     onNotifySilentPushEnable: (Boolean) -> Unit,
@@ -571,6 +589,9 @@ internal fun WatchLinkScreen(
                             }
                         }
                     }
+                    val watchFaceLibrary = if (page == WatchLinkPage.WATCH_FACE) {
+                        rememberWatchFaceLibraryState(state.effectiveWatchFaceDumpDir)
+                    } else null
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth()
                             .then(scrollModifier),
@@ -609,8 +630,12 @@ internal fun WatchLinkScreen(
                             WatchLinkPage.PURIFICATION -> purificationPage(state, onPurificationSwitches, onPurificationHours)
                             WatchLinkPage.WATCH_FACE -> watchFacePage(
                                 state = state,
+                                library = watchFaceLibrary!!,
                                 onForceTrialEnable = onWatchFaceForceTrialEnable,
                                 onDumpEnable = onWatchFaceDumpEnable,
+                                onAutoInstallEnable = onWatchFaceAutoInstallEnable,
+                                onFastInstallEnable = onWatchFaceFastInstallEnable,
+                                onNotifyEnable = onWatchFaceNotifyEnable,
                                 onDumpDir = onWatchFaceDumpDir,
                             )
                             WatchLinkPage.LIVE -> livePage(
@@ -687,6 +712,44 @@ internal fun WatchLinkScreen(
     }
 }
 
+private fun homeEntryBadge(state: WatchLinkUiState, page: WatchLinkPage): String? = when (page) {
+    WatchLinkPage.REMINDERS ->
+        if (state.effectiveEnabled || state.effectiveTimerEnabled || state.effectiveCalendarEnabled) "已开" else null
+    WatchLinkPage.LIVE ->
+        if (state.effectiveLiveWindowEnabled || state.effectiveGameFlashbackEnabled) "已开" else null
+    WatchLinkPage.NOTIFICATIONS -> {
+        val active = state.effectiveNotifyMuteDndEnabled || state.effectiveNotifySilentPushEnabled ||
+            state.effectiveNotifySilentFocusEnabled || state.effectiveNotifySilentGameEnabled ||
+            state.effectiveWechatSilentTakeoverEnabled || state.effectiveNotifyRemovalSyncEnabled ||
+            state.effectiveNotifyDisconnectStageEnabled || state.effectiveNotifyBurstThrottleEnabled
+        if (active) "已开" else null
+    }
+    WatchLinkPage.SLEEP -> {
+        val active = state.effectiveSleepAutoDndEnabled || state.effectiveWakeExitDndEnabled ||
+            state.effectiveSleepPauseMediaEnabled || state.effectiveSleepStopVideoEnabled
+        if (active) "已开" else null
+    }
+    WatchLinkPage.BATTERY -> {
+        val active = state.effectiveBatteryPhoneFullWatchEnabled || state.effectiveBatteryPhoneLowWatchEnabled ||
+            state.effectiveBatteryWatchFullPhoneEnabled || state.effectiveBatteryWatchLowPhoneEnabled
+        if (active) "已开" else null
+    }
+    WatchLinkPage.MY_DEVICES -> {
+        val inCallWatch = state.pendingToggles[WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED]
+            ?: (state.scope?.settings()?.toggle(WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED) == true)
+        if (state.effectiveMyDevicesCardEnabled || state.effectiveWifiAutoEnabled || inCallWatch) "已开" else null
+    }
+    WatchLinkPage.PURIFICATION -> {
+        val count = state.purification.uiEnabledCount()
+        if (count > 0) "$count/${HealthPurificationConfig.UI_SWITCH_COUNT}" else null
+    }
+    WatchLinkPage.WATCH_FACE ->
+        if (state.effectiveWatchFaceDumpEnabled || state.effectiveWatchFaceForceTrialEnabled) "已开" else null
+    WatchLinkPage.ABOUT ->
+        if (state.appUpdate.release?.let { ReleaseUpdateModel.isNewer(it.versionName(), BuildConfig.VERSION_NAME) } == true) "新版本" else null
+    else -> null
+}
+
 private fun LazyListScope.homePage(
     state: WatchLinkUiState,
     openPage: (WatchLinkPage) -> Unit,
@@ -700,11 +763,11 @@ private fun LazyListScope.homePage(
             WatchLinkPage.NOTIFICATIONS to "静默推送、防轰炸、同步清理与断连补发",
         ),
         "场景与系统" to listOf(
-            WatchLinkPage.SLEEP to "入睡免打扰、暂停媒体与停止短视频",
+            WatchLinkPage.SLEEP to "入睡免打扰、停播媒体与短视频",
             WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
-            WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
+            WatchLinkPage.MY_DEVICES to "设备空间、通话切换手表音频与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
-            WatchLinkPage.WATCH_FACE to "强制启用试用并保存表盘文件",
+            WatchLinkPage.WATCH_FACE to "试用表盘自动保存与开发者本地安装",
         ),
         "应用与诊断" to listOf(
             WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
@@ -721,10 +784,66 @@ private fun LazyListScope.homePage(
             Card(Modifier.fillMaxWidth()) {
                 entries.forEachIndexed { index, (page, summary) ->
                     if (index > 0) HorizontalDivider()
-                    Menu(page.title, summary) { openPage(page) }
+                    HomeMenuRow(
+                        page = page,
+                        title = page.title,
+                        summary = summary,
+                        badge = homeEntryBadge(state, page),
+                        onClick = { openPage(page) },
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeMenuRow(
+    page: WatchLinkPage,
+    title: String,
+    summary: String,
+    badge: String?,
+    onClick: () -> Unit,
+) {
+    val accent = WatchLinkPalette.accentFor(page)
+    val pillColors = if (page == WatchLinkPage.ABOUT) WatchLinkPalette.warningPillColors()
+    else WatchLinkPalette.activePillColors()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        FeatureIconBadge(
+            icon = WatchLinkIcons.forPage(page),
+            tint = accent,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                color = InterfaceColors.onSurface,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = summary,
+                color = InterfaceColors.onSurfaceVariantSummary,
+                fontSize = 12.5.sp,
+            )
+        }
+        if (badge != null) {
+            StatusPill(
+                text = badge,
+                background = pillColors.first,
+                contentColor = pillColors.second,
+            )
+        }
+        Icon(Next, null, tint = InterfaceColors.onSurfaceVariantSummary.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
     }
 }
 
@@ -737,12 +856,11 @@ private fun StatusCard(
     val level = setupLevel(state.checks, issues, state.scope)
     val enabledCount = state.enabledFeatureCount
 
-    val (background, ink) = when (level) {
-        SetupLevel.READY -> (if (enabledCount > 0) Color(0xFF15694E) else Color(0xFF2356B8)) to Color.White
-        SetupLevel.ATTENTION -> Color(0xFFFFDF8E) to Color(0xFF473108)
-        SetupLevel.MISSING_SCOPE -> Color(0xFFB0323F) to Color.White
-        SetupLevel.PENDING -> if (LocalAppearanceDark.current) Color(0xFF373A3E) to Color(0xFFE4E6EA)
-        else Color(0xFFE9EBEE) to Color(0xFF393C41)
+    val hero = when (level) {
+        SetupLevel.READY -> if (enabledCount > 0) WatchLinkPalette.heroReadyRunning() else WatchLinkPalette.heroReadyIdle()
+        SetupLevel.ATTENTION -> WatchLinkPalette.heroAttention()
+        SetupLevel.MISSING_SCOPE -> WatchLinkPalette.heroMissingScope()
+        SetupLevel.PENDING -> WatchLinkPalette.heroPending()
     }
     val title = when (level) {
         SetupLevel.READY -> if (enabledCount > 0) "运行中" else "已就绪"
@@ -755,38 +873,66 @@ private fun StatusCard(
         }
     }
     val summary = when (level) {
-        SetupLevel.READY -> if (enabledCount > 0) "已开启 $enabledCount 项功能" else "可按需开启功能"
+        SetupLevel.READY -> if (enabledCount > 0) "模块与宿主运行正常 · 轻触查看诊断" else "模块已连接，可按需开启功能"
         SetupLevel.ATTENTION -> "轻触查看详情与处理建议"
-        SetupLevel.MISSING_SCOPE -> "轻触前往配置作用域"
+        SetupLevel.MISSING_SCOPE -> "轻触前往配置 LSPosed 作用域"
         SetupLevel.PENDING -> "轻触查看宿主与连接状态"
     }
+    val pillText = when (level) {
+        SetupLevel.READY -> if (enabledCount > 0) "$enabledCount 项已开" else "待开启"
+        SetupLevel.ATTENTION -> "${issues.size} 项提示"
+        SetupLevel.MISSING_SCOPE -> "需授权"
+        SetupLevel.PENDING -> null
+    }
 
-    Card(modifier = Modifier.fillMaxWidth(), background = background, foreground = ink) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(hero.brush)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "查看状态与诊断",
+                onClick = onOpenDiagnostics,
+            )
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth()
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "查看状态与诊断",
-                    onClick = onOpenDiagnostics,
-                )
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(Modifier.size(44.dp).background(ink.copy(alpha = .14f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(if (level == SetupLevel.READY) ShieldReady else ShieldStatus, null, tint = ink, modifier = Modifier.size(26.dp))
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    title,
-                    color = ink,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.semantics { heading() }
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .background(hero.iconContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (level == SetupLevel.READY) ShieldReady else ShieldStatus,
+                    contentDescription = null,
+                    tint = hero.iconTint,
+                    modifier = Modifier.size(24.dp),
                 )
-                Text(summary, color = ink.copy(alpha = .9f), fontSize = 13.5.sp)
             }
-            Icon(Next, null, tint = ink.copy(alpha = .85f), modifier = Modifier.size(18.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    color = hero.content,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(text = summary, color = hero.subContent, fontSize = 12.5.sp)
+            }
+            if (pillText != null) {
+                StatusPill(
+                    text = pillText,
+                    background = hero.badgeContainer,
+                    contentColor = hero.badgeContent,
+                )
+            }
+            Icon(Next, null, tint = hero.subContent, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1687,6 +1833,40 @@ private fun LazyListScope.myDevicesPage(
             }
         }
     }
+    val inCallWatchEnabled = state.pendingToggles[WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED]
+        ?: (scope?.settings()?.toggle(WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED) == true)
+    val inCallNeedsScope = inCallWatchEnabled && scope?.frameworkConnected() == true && !ModuleScope.inCallUiGranted()
+    item("incall-watch-audio-title") { SectionTitle("通话音频路由") }
+    item("incall-watch-audio-card") {
+        val context = LocalContext.current
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "通话切换手表音频",
+                summary = if (inCallNeedsScope) "需授权「通话界面 (com.android.incallui)」作用域（无需系统框架、无需重启）"
+                else "解锁 ColorOS 通话界面音频菜单，拨打或通话时可主动切换至华为等第三方蓝牙手表（不影响来电默认听筒路由）",
+                checked = inCallWatchEnabled,
+                enabled = scope?.remotePrefsSupported() == true && !state.myDevicesCardSaving,
+                onCheckedChange = { onControlOption(WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED, it) },
+            )
+            ExpandableSection(visible = inCallNeedsScope) {
+                HorizontalDivider()
+                if (scope?.requestPending() == true) {
+                    BasicComponent(title = "等待 LSPosed 授权", summary = "请在弹窗中同意「通话界面」作用域")
+                } else {
+                    Menu("申请通话界面作用域", "向 LSPosed 申请「通话界面 (com.android.incallui)」作用域") {
+                        ModuleScope.requestInCallUi(context)
+                    }
+                }
+            }
+            ExpandableSection(visible = inCallWatchEnabled && !inCallNeedsScope) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "首次生效说明",
+                    summary = "若通话界面此前已在后台驻留，强停一次「通话界面」或待进程重启后即生效",
+                )
+            }
+        }
+    }
 }
 
 private fun LazyListScope.wifiPage(
@@ -2034,6 +2214,29 @@ private fun LazyListScope.diagnosticsPage(
                         modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button) { onRequestHostScope(target) })
                 } else {
                     BasicComponent(title = title, summary = targetRuntimeText(scope, target))
+                }
+            }
+            HorizontalDivider()
+            run {
+                val incallContext = LocalContext.current
+                val incallGranted = ModuleScope.inCallUiGranted()
+                val incallProc = scope?.runningProcesses()?.firstOrNull { it.name() == "com.android.incallui" }
+                if (scope?.frameworkConnected() == true && !incallGranted) {
+                    BasicComponent(
+                        title = "通话界面",
+                        summary = if (scope.requestPending()) "等待 LSPosed 授权" else "未勾选（点击申请）",
+                        modifier = Modifier.clickable(enabled = !scope.requestPending(), role = Role.Button) {
+                            ModuleScope.requestInCallUi(incallContext)
+                        },
+                    )
+                } else {
+                    val rt = incallProc?.runtime()
+                    val incallSummary = when {
+                        rt == null || !rt.isRunning() -> "未运行"
+                        rt.isStale() -> "版本落后 · code ${rt.loadedVersionCode()}"
+                        else -> "最新 · code ${rt.loadedVersionCode()}"
+                    }
+                    BasicComponent(title = "通话界面", summary = incallSummary)
                 }
             }
             if (scope?.frameworkConnected() == true && diagnosticHosts.any { !scopeGranted(scope, it.first) }) {

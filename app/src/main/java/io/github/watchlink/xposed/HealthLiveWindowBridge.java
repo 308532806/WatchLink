@@ -1027,9 +1027,16 @@ final class HealthLiveWindowBridge {
 
     private void expireOrphansLocked() {
         if (!installed) return;
-        delivery.prune(SystemClock.elapsedRealtime());
+        long now = SystemClock.elapsedRealtime();
+        boolean featuresActive = settings.isLiveWindowEnabled() || settings.isGameFlashbackEnabled();
+        boolean hasState = tracker.activeCount() > 0 || !doneCards.isEmpty() || !reviveTimers.isEmpty()
+                || !publishedTimerKeys().isEmpty() || !delivery.exhaustedClosures().isEmpty();
+        if (!featuresActive && !hasState) return;
+        delivery.prune(now);
         pumpDelivery();
-        requestSourceRefresh();
+        if (featuresActive && Boolean.TRUE.equals(watchConnected)) {
+            requestSourceRefresh();
+        }
         for (LiveWindowPayload change : pickupSources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))
             handleCanonicalIncomingLocked(change);
         for (LiveWindowPayload change : taskSources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))

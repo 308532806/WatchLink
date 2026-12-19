@@ -30,6 +30,7 @@ public enum TargetProfile {
     public static boolean hostsModule(String process) {
         if (process == null) return false;
         if (process.equals("com.heytap.health") || process.equals("com.heytap.health:SportDaemonService")) return true;
+        if (process.equals("com.android.incallui")) return true;
         if (process.equals(HEALTH.packageName) || process.startsWith(HEALTH.packageName + ":")) return true;
         if (MY_DEVICES.isMyDevicesCardsProcess(process)) return true;
         for (TargetProfile target : values()) {
