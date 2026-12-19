@@ -39,6 +39,7 @@ public final class WatchLinkModule extends XposedModule {
     private volatile HealthSyncWatchIdentity healthSyncWatchIdentity;
     private volatile OHealthUiBridge oHealthUiBridge;
     private volatile OHealthHrvBridge oHealthHrvBridge;
+    private volatile InCallWatchAudioBridge inCallWatchAudioBridge;
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
@@ -76,6 +77,16 @@ public final class WatchLinkModule extends XposedModule {
                     hostContext=app;hostLoader=app.getClassLoader();launchHealthSync(hostLoader,app);ProbeLog.info("HEALTH_SYNC_APPLICATION_READY deferred=true");
                 }
             });
+            return;
+        }
+        if ("com.android.incallui".equals(param.getPackageName())) {
+            if (!param.isFirstPackage() || !"com.android.incallui".equals(processName)) return;
+            ApplicationInfo owner = getModuleApplicationInfo();
+            if (owner == null || owner.uid < 0 || !BuildConfig.APPLICATION_ID.equals(owner.packageName)) return;
+            if (!scheduled.compareAndSet(false, true)) return;
+            hostLoader = param.getClassLoader();
+            hostSources = extractSources(param.getApplicationInfo());
+            inCallWatchAudioBridge = InCallWatchAudioBridge.install(this, hostLoader, openRemotePreferences());
             return;
         }
         if(!param.isFirstPackage())return;
@@ -192,6 +203,7 @@ public final class WatchLinkModule extends XposedModule {
         ProbeLog.info("MODULE_HOT_RELOADING" + (activeProfile != null ? " source=" + activeProfile : ""));
         if (healthSyncBridge != null) { healthSyncBridge.close(); healthSyncBridge = null; }
         if (oHealthHrvBridge != null) { oHealthHrvBridge.close(); oHealthHrvBridge = null; }
+        if (inCallWatchAudioBridge != null) { inCallWatchAudioBridge.close(); inCallWatchAudioBridge = null; }
         if (oHealthUiBridge != null) { oHealthUiBridge.close(); oHealthUiBridge = null; }
         if (healthSyncWatchIdentity != null) { healthSyncWatchIdentity.close(); healthSyncWatchIdentity = null; }
         XposedInterface.HookHandle boot = bootstrapHandle;
@@ -274,6 +286,12 @@ public final class WatchLinkModule extends XposedModule {
             hostContext = savedContext; hostLoader = savedLoader; hostSources = savedSources;
             scheduled.set(true);
             if (hostContext != null) launchHealthSync(hostLoader, hostContext);
+            return;
+        }
+        if ("com.android.incallui".equals(pkg) && "com.android.incallui".equals(processName)) {
+            hostContext = savedContext; hostLoader = savedLoader; hostSources = savedSources;
+            scheduled.set(true);
+            inCallWatchAudioBridge = InCallWatchAudioBridge.install(this, hostLoader, openRemotePreferences());
             return;
         }
 

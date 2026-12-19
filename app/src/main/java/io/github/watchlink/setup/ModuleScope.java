@@ -79,7 +79,7 @@ public final class ModuleScope {
             TargetProfile.CALENDAR.packageName,
             TargetProfile.WIRELESS_SETTINGS.packageName,
             TargetProfile.UMS.packageName,
-            TargetProfile.MY_DEVICES.packageName, "com.heytap.health");
+            TargetProfile.MY_DEVICES.packageName, "com.heytap.health", "com.android.incallui");
 
     public record TargetRuntime(String state, long loadedVersionCode) {
         public static final TargetRuntime UNSUPPORTED = new TargetRuntime("UNSUPPORTED", 0);
@@ -586,7 +586,9 @@ public final class ModuleScope {
 
     /** Persists the ColorOS MyDevices native card toggle to LSPosed RemotePreferences. */
     public static void writeMyDevicesControlOption(String key, boolean enabled, Consumer<Boolean> callback) {
-        if (!WatchLinkPrefs.KEY_MYDEVICES_PIN.equals(key) && !WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH.equals(key))
+        if (!WatchLinkPrefs.KEY_MYDEVICES_PIN.equals(key)
+                && !WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH.equals(key)
+                && !WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED.equals(key))
             throw new IllegalArgumentException("Unknown control option");
         writeRemoteBoolean(key, enabled, callback);
     }
@@ -905,6 +907,16 @@ public final class ModuleScope {
 
     public static void requestHealthSync(Context owner) {
         requestPackages(owner, List.of("com.heytap.health"));
+    }
+
+    /** Prompts LSPosed for the optional ColorOS InCallUI scope for third-party watch call audio switching. */
+    public static void requestInCallUi(Context owner) {
+        requestPackages(owner, List.of("com.android.incallui"));
+    }
+
+    public static boolean inCallUiGranted() {
+        List<String> current = grants;
+        return current != null && current.contains("com.android.incallui");
     }
 
     public static void requestTarget(Context owner, TargetProfile target) {

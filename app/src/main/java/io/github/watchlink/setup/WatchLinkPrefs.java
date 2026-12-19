@@ -42,6 +42,7 @@ public final class WatchLinkPrefs {
     public static final String KEY_MYDEVICES_PIN = "mydevices_pin";
     public static final String KEY_MYDEVICES_PULL_REFRESH = "mydevices_pull_refresh";
     public static final String KEY_MYDEVICES_TAP_TARGET = "mydevices_tap_target";
+    public static final String KEY_INCALL_WATCH_AUDIO_ENABLED = "incall_watch_audio_enabled";
     public static final String KEY_WATCHFACE_FORCE_TRIAL_ENABLED = "watchface_force_trial_enabled";
     public static final String KEY_WATCHFACE_DUMP_ENABLED = "watchface_dump_enabled";
     public static final String KEY_WATCHFACE_AUTO_INSTALL_ENABLED = "watchface_auto_install_enabled";

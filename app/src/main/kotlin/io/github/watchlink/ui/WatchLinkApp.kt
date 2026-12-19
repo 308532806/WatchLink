@@ -767,8 +767,11 @@ private fun homeEntryBadge(state: WatchLinkUiState, page: WatchLinkPage): String
             state.effectiveBatteryWatchFullPhoneEnabled || state.effectiveBatteryWatchLowPhoneEnabled
         if (active) "已开" else null
     }
-    WatchLinkPage.MY_DEVICES ->
-        if (state.effectiveMyDevicesCardEnabled || state.effectiveWifiAutoEnabled) "已开" else null
+    WatchLinkPage.MY_DEVICES -> {
+        val inCallWatch = state.pendingToggles[WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED]
+            ?: (state.scope?.settings()?.toggle(WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED) == true)
+        if (state.effectiveMyDevicesCardEnabled || state.effectiveWifiAutoEnabled || inCallWatch) "已开" else null
+    }
     WatchLinkPage.PURIFICATION -> {
         val count = state.purification.uiEnabledCount()
         if (count > 0) "$count/${HealthPurificationConfig.UI_SWITCH_COUNT}" else null
@@ -795,7 +798,7 @@ private fun LazyListScope.homePage(
         "场景与系统" to listOf(
             WatchLinkPage.SLEEP to "入睡免打扰、暂停媒体与停止短视频",
             WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
-            WatchLinkPage.MY_DEVICES to "设备空间手表卡片与 Wi-Fi 同步",
+            WatchLinkPage.MY_DEVICES to "设备空间、通话切换手表音频与 Wi-Fi 同步",
             WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
             WatchLinkPage.WATCH_FACE to "试用表盘自动保存与开发者本地安装",
         ),
@@ -1860,6 +1863,33 @@ private fun LazyListScope.myDevicesPage(
                     title = "点击卡片打开手表面板",
                     summary = "可打开华为运动健康、WatchLink 或蓝牙设置",
                 )
+            }
+        }
+    }
+    val inCallWatchEnabled = state.pendingToggles[WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED]
+        ?: (scope?.settings()?.toggle(WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED) == true)
+    val inCallNeedsScope = inCallWatchEnabled && scope?.frameworkConnected() == true && !ModuleScope.inCallUiGranted()
+    item("incall-watch-audio-title") { SectionTitle("通话音频路由") }
+    item("incall-watch-audio-card") {
+        val context = LocalContext.current
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "通话切换手表音频",
+                summary = if (inCallNeedsScope) "需授权「通话界面 (com.android.incallui)」作用域（无需系统框架、无需重启）"
+                else "解锁 ColorOS 通话界面音频菜单，拨打或通话时可主动切换至华为等第三方蓝牙手表（不影响来电默认听筒路由）",
+                checked = inCallWatchEnabled,
+                enabled = scope?.remotePrefsSupported() == true && !state.myDevicesCardSaving,
+                onCheckedChange = { onControlOption(WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED, it) },
+            )
+            ExpandableSection(visible = inCallNeedsScope) {
+                HorizontalDivider()
+                if (scope?.requestPending() == true) {
+                    BasicComponent(title = "等待 LSPosed 授权", summary = "请在弹窗中同意「通话界面」作用域")
+                } else {
+                    Menu("申请通话界面作用域", "向 LSPosed 申请「通话界面 (com.android.incallui)」作用域") {
+                        ModuleScope.requestInCallUi(context)
+                    }
+                }
             }
         }
     }
