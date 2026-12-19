@@ -764,7 +764,7 @@ private fun loadSavedWatchFaces(context: Context, treeUriString: String): List<S
             cached.thumbnail
         } else {
             val decoded = WatchFaceFileCatalog.readPreviewBytes(entry.file())?.let { decodeSampledBitmap(it, 192) }
-            val meta = WatchFaceFileCatalog.HwtMetadata(entry.displayTitle(), entry.version())
+            val meta = WatchFaceFileCatalog.HwtMetadata(entry.displayTitle(), entry.version(), "")
             WatchFacePreviewCache.put(cacheKey, WatchFacePreviewCache.Entry(meta, decoded))
             decoded
         }

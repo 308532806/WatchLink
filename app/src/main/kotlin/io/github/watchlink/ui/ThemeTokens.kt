@@ -217,6 +217,7 @@ internal object WatchLinkPalette {
             WatchLinkPage.WATCH_FACE -> if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
             WatchLinkPage.APPEARANCE -> if (dark) Color(0xFFF472B6) else Color(0xFFDB2777)
             WatchLinkPage.GUIDE -> if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+            WatchLinkPage.HEALTH_SYNC -> if (dark) Color(0xFF34D399) else Color(0xFF10B981)
             WatchLinkPage.DIAGNOSTICS -> if (dark) Color(0xFF4ADE80) else Color(0xFF15803D)
             WatchLinkPage.ABOUT, WatchLinkPage.COMPATIBILITY, WatchLinkPage.HOME ->
                 if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
@@ -503,6 +504,7 @@ internal object WatchLinkIcons {
         WatchLinkPage.WATCH_FACE -> WatchFace
         WatchLinkPage.APPEARANCE -> Appearance
         WatchLinkPage.GUIDE -> Guide
+        WatchLinkPage.HEALTH_SYNC -> Live
         WatchLinkPage.DIAGNOSTICS -> Diagnostics
         WatchLinkPage.ABOUT, WatchLinkPage.COMPATIBILITY, WatchLinkPage.HOME -> About
     }
