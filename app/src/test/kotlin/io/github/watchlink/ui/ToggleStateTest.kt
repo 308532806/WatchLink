@@ -100,7 +100,7 @@ class ToggleStateTest {
         assertEquals(1, state.enabledFeatureCount)
         assertTrue(state.canToggleWechatSilentTakeover)
         assertFalse(state.copy(scope = view(previous, false)).canToggleWechatSilentTakeover)
-        val saving = state.copy(wechatSilentTakeoverSaving = true, pendingToggles = mapOf(key to true))
+        val saving = state.copy(savingKeys = setOf(SavingKey.WECHAT_SILENT_TAKEOVER), pendingToggles = mapOf(key to true))
         assertTrue(saving.effectiveWechatSilentTakeoverEnabled)
         assertFalse(saving.canToggleWechatSilentTakeover)
         assertEquals(2, saving.enabledFeatureCount)

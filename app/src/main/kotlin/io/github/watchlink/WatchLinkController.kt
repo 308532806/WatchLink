@@ -22,6 +22,7 @@ import io.github.watchlink.ui.AppUpdateStatus
 import io.github.watchlink.ui.AppUpdateUiState
 import io.github.watchlink.ui.AppearanceMode
 import io.github.watchlink.ui.InterfaceStyle
+import io.github.watchlink.ui.SavingKey
 import io.github.watchlink.ui.HomeChecks
 import io.github.watchlink.ui.WatchLinkUiState
 import io.github.watchlink.ui.WifiBulkSession
@@ -433,15 +434,7 @@ internal object WatchLinkController {
             }
         }
 
-    private fun hasAnySaving(): Boolean =
-        ui.saving || ui.timerSaving || ui.calendarSaving || ui.wifiAutoSaving || ui.liveWindowSaving
-            || ui.gameFlashbackSaving || ui.notifyMuteDndSaving || ui.notifySilentPushSaving
-            || ui.notifySilentFocusSaving || ui.notifySilentGameSaving || ui.wechatSilentTakeoverSaving
-            || ui.notifyRemovalSyncSaving || ui.purificationSaving || ui.watchFaceSaving || ui.notifyDisconnectStageSaving || ui.notifyBurstThrottleSaving
-            || ui.batteryPhoneFullWatchSaving || ui.batteryPhoneLowWatchSaving
-            || ui.batteryWatchFullPhoneSaving || ui.batteryWatchLowPhoneSaving
-            || ui.sleepAutoDndSaving || ui.wakeExitDndSaving || ui.sleepPauseMediaSaving
-            || ui.sleepStopVideoSaving || ui.myDevicesCardSaving || ui.rawCommandDebugSaving
+    private fun hasAnySaving(): Boolean = ui.hasAnySaving
 
     private suspend fun queryHosts() {
         if (hasAnySaving()) return
@@ -589,7 +582,7 @@ internal object WatchLinkController {
         if (ui.liveWindowSaving) return
         ++switchRevision
         ui = ui.copy(
-            liveWindowSaving = true,
+            savingKeys = ui.withSaving(SavingKey.LIVE_WINDOW, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED to enable),
             message = null,
         )
@@ -602,7 +595,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                liveWindowSaving = false,
+                savingKeys = ui.withSaving(SavingKey.LIVE_WINDOW, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED,
                 message = when {
                     !saved -> "未能保存流体云 / 实况窗开关状态。请确认 LSPosed 已启用或运动健康在线后再试。"
@@ -619,7 +612,7 @@ internal object WatchLinkController {
         if (ui.notifyRemovalSyncSaving) return
         val key = WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED
         ++switchRevision
-        ui = ui.copy(notifyRemovalSyncSaving = true,
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.NOTIFY_REMOVAL_SYNC, true),
             pendingToggles = ui.pendingToggles + (key to enabled), message = null)
         scope.launch {
             try {
@@ -631,7 +624,7 @@ internal object WatchLinkController {
                 ui = ui.copy(scope = ModuleScope.inspect(),
                     message = if (saved) "已保存。通知清理仅对开启后同步的通知生效。" else "保存失败，请确认 LSPosed 远程配置可用。")
             } finally {
-                ui = ui.copy(notifyRemovalSyncSaving = false, pendingToggles = ui.pendingToggles - key)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.NOTIFY_REMOVAL_SYNC, false), pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -663,7 +656,7 @@ internal object WatchLinkController {
     ) {
         if (ui.purificationSaving) return
         ++switchRevision
-        ui = ui.copy(purificationSaving = true, pendingToggles = ui.pendingToggles + pending, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.PURIFICATION, true), pendingToggles = ui.pendingToggles + pending, message = null)
         scope.launch {
             try {
                 val saved = suspendCancellableCoroutine { continuation ->
@@ -676,7 +669,7 @@ internal object WatchLinkController {
                     message = if (saved) successMessage else "保存失败，请确认 LSPosed 远程配置可用。",
                 )
             } finally {
-                ui = ui.copy(purificationSaving = false, pendingToggles = ui.pendingToggles - pending.keys)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.PURIFICATION, false), pendingToggles = ui.pendingToggles - pending.keys)
             }
         }
     }
@@ -686,7 +679,7 @@ internal object WatchLinkController {
         val key = WatchLinkPrefs.KEY_WATCHFACE_FORCE_TRIAL_ENABLED
         ++switchRevision
         ui = ui.copy(
-            watchFaceSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WATCH_FACE, true),
             pendingToggles = ui.pendingToggles + (key to enable),
             message = null,
         )
@@ -698,7 +691,7 @@ internal object WatchLinkController {
                     message = if (saved) null else "未能保存强制试用开关。请确认 LSPosed 远程配置可用。",
                 )
             } finally {
-                ui = ui.copy(watchFaceSaving = false, pendingToggles = ui.pendingToggles - key)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, false), pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -708,7 +701,7 @@ internal object WatchLinkController {
         val key = WatchLinkPrefs.KEY_WATCHFACE_DUMP_ENABLED
         ++switchRevision
         ui = ui.copy(
-            watchFaceSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WATCH_FACE, true),
             pendingToggles = ui.pendingToggles + (key to enable),
             message = null,
         )
@@ -725,7 +718,7 @@ internal object WatchLinkController {
                     },
                 )
             } finally {
-                ui = ui.copy(watchFaceSaving = false, pendingToggles = ui.pendingToggles - key)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, false), pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -735,7 +728,7 @@ internal object WatchLinkController {
         val key = WatchLinkPrefs.KEY_WATCHFACE_AUTO_INSTALL_ENABLED
         ++switchRevision
         ui = ui.copy(
-            watchFaceSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WATCH_FACE, true),
             pendingToggles = ui.pendingToggles + (key to enable),
             message = null,
         )
@@ -747,7 +740,7 @@ internal object WatchLinkController {
                     message = if (saved) null else "未能保存自动本地安装开关。请确认 LSPosed 远程配置可用。",
                 )
             } finally {
-                ui = ui.copy(watchFaceSaving = false, pendingToggles = ui.pendingToggles - key)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, false), pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -757,7 +750,7 @@ internal object WatchLinkController {
         val key = WatchLinkPrefs.KEY_WATCHFACE_FAST_INSTALL_ENABLED
         ++switchRevision
         ui = ui.copy(
-            watchFaceSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WATCH_FACE, true),
             pendingToggles = ui.pendingToggles + (key to enable),
             message = null,
         )
@@ -769,7 +762,7 @@ internal object WatchLinkController {
                     message = if (saved) null else "未能保存极速直装开关。请确认 LSPosed 远程配置可用。",
                 )
             } finally {
-                ui = ui.copy(watchFaceSaving = false, pendingToggles = ui.pendingToggles - key)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, false), pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -779,7 +772,7 @@ internal object WatchLinkController {
         val key = WatchLinkPrefs.KEY_WATCHFACE_NOTIFY_ENABLED
         ++switchRevision
         ui = ui.copy(
-            watchFaceSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WATCH_FACE, true),
             pendingToggles = ui.pendingToggles + (key to enable),
             message = null,
         )
@@ -791,7 +784,7 @@ internal object WatchLinkController {
                     message = if (saved) null else "未能保存安装提示开关。请确认 LSPosed 远程配置可用。",
                 )
             } finally {
-                ui = ui.copy(watchFaceSaving = false, pendingToggles = ui.pendingToggles - key)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, false), pendingToggles = ui.pendingToggles - key)
             }
         }
     }
@@ -814,7 +807,7 @@ internal object WatchLinkController {
             }
         }
         ++switchRevision
-        ui = ui.copy(watchFaceSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, true), message = null)
         scope.launch {
             try {
                 val saved = writeRemoteWatchFaceDumpDir(normalized)
@@ -827,7 +820,7 @@ internal object WatchLinkController {
                     },
                 )
             } finally {
-                ui = ui.copy(watchFaceSaving = false)
+                ui = ui.copy(savingKeys = ui.withSaving(SavingKey.WATCH_FACE, false))
             }
         }
     }
@@ -836,7 +829,7 @@ internal object WatchLinkController {
         if (ui.gameFlashbackSaving) return
         ++switchRevision
         ui = ui.copy(
-            gameFlashbackSaving = true,
+            savingKeys = ui.withSaving(SavingKey.GAME_FLASHBACK, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED to enable),
             message = null,
         )
@@ -849,7 +842,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                gameFlashbackSaving = false,
+                savingKeys = ui.withSaving(SavingKey.GAME_FLASHBACK, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED,
                 message = when {
                     !saved -> "未能保存游戏闪回开关状态。请确认 LSPosed 已启用或运动健康在线后再试。"
@@ -866,7 +859,7 @@ internal object WatchLinkController {
         if (ui.gameFlashbackSaving) return
         val clamped = WatchLinkPrefs.clampGameFlashbackLeadSec(leadSec)
         ++switchRevision
-        ui = ui.copy(gameFlashbackSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.GAME_FLASHBACK, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteGameFlashbackLeadSec(clamped)
             val healthReply = healthCommand(HealthHostControl.setGameFlashbackLeadSecCommand(clamped))
@@ -875,7 +868,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                gameFlashbackSaving = false,
+                savingKeys = ui.withSaving(SavingKey.GAME_FLASHBACK, false),
                 message = if (!saved) "未能保存复活提前震动秒数。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -886,7 +879,7 @@ internal object WatchLinkController {
         if (ui.notifyMuteDndSaving) return
         ++switchRevision
         ui = ui.copy(
-            notifyMuteDndSaving = true,
+            savingKeys = ui.withSaving(SavingKey.NOTIFY_MUTE_DND, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED to enable),
             message = null,
         )
@@ -900,7 +893,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifyMuteDndSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_MUTE_DND, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_MUTE_DND_ENABLED,
                 message = if (!saved) "未能保存免打扰静默推送开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -912,7 +905,7 @@ internal object WatchLinkController {
         if (ui.notifySilentPushSaving) return
         ++switchRevision
         ui = ui.copy(
-            notifySilentPushSaving = true,
+            savingKeys = ui.withSaving(SavingKey.NOTIFY_SILENT_PUSH, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED to enable),
             message = null,
         )
@@ -926,7 +919,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifySilentPushSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_SILENT_PUSH, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_SILENT_PUSH_ENABLED,
                 message = if (!saved) "未能保存手机静默通知推送开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -939,7 +932,7 @@ internal object WatchLinkController {
         if (ui.notifySilentFocusSaving) return
         ++switchRevision
         ui = ui.copy(
-            notifySilentFocusSaving = true,
+            savingKeys = ui.withSaving(SavingKey.NOTIFY_SILENT_FOCUS, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED to enable),
             message = null,
         )
@@ -953,7 +946,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifySilentFocusSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_SILENT_FOCUS, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_SILENT_FOCUS_ENABLED,
                 message = if (!saved) "未能保存禅定与专注静默推送开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -966,7 +959,7 @@ internal object WatchLinkController {
         ++switchRevision
         val key = WatchLinkPrefs.KEY_WECHAT_SILENT_TAKEOVER_ENABLED
         ui = ui.copy(
-            wechatSilentTakeoverSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WECHAT_SILENT_TAKEOVER, true),
             pendingToggles = ui.pendingToggles + (key to enable),
             message = null,
         )
@@ -978,7 +971,7 @@ internal object WatchLinkController {
             }
             val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
             ui = ui.copy(
-                wechatSilentTakeoverSaving = false,
+                savingKeys = ui.withSaving(SavingKey.WECHAT_SILENT_TAKEOVER, false),
                 scope = scopeNow,
                 pendingToggles = ui.pendingToggles - key,
                 message = if (saved) null else "未能保存微信静默推送设置，请检查 LSPosed 连接。",
@@ -990,7 +983,7 @@ internal object WatchLinkController {
         if (ui.notifySilentGameSaving) return
         ++switchRevision
         ui = ui.copy(
-            notifySilentGameSaving = true,
+            savingKeys = ui.withSaving(SavingKey.NOTIFY_SILENT_GAME, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED to enable),
             message = null,
         )
@@ -1004,7 +997,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifySilentGameSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_SILENT_GAME, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_SILENT_GAME_ENABLED,
                 message = if (!saved) "未能保存游戏前台静默推送开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1016,7 +1009,7 @@ internal object WatchLinkController {
         if (ui.notifyDisconnectStageSaving) return
         ++switchRevision
         ui = ui.copy(
-            notifyDisconnectStageSaving = true,
+            savingKeys = ui.withSaving(SavingKey.NOTIFY_DISCONNECT_STAGE, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED to enable),
             message = null,
         )
@@ -1030,7 +1023,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifyDisconnectStageSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_DISCONNECT_STAGE, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED,
                 message = if (!saved) "未能保存短时断连通知暂存开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1042,7 +1035,7 @@ internal object WatchLinkController {
         if (ui.notifyBurstThrottleSaving) return
         ++switchRevision
         ui = ui.copy(
-            notifyBurstThrottleSaving = true,
+            savingKeys = ui.withSaving(SavingKey.NOTIFY_BURST_THROTTLE, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED to enable),
             message = null,
         )
@@ -1056,7 +1049,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifyBurstThrottleSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_BURST_THROTTLE, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED,
                 message = if (!saved) "未能保存通知连发防轰炸开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1068,7 +1061,7 @@ internal object WatchLinkController {
         if (ui.notifyBurstThrottleSaving) return
         val clamped = WatchLinkPrefs.clampNotifyBurstThrottleSec(sec)
         ++switchRevision
-        ui = ui.copy(notifyBurstThrottleSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.NOTIFY_BURST_THROTTLE, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteNotifyBurstThrottleSec(clamped)
             val healthReply = healthCommand(HealthHostControl.setNotifyBurstThrottleSecCommand(clamped))
@@ -1077,7 +1070,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                notifyBurstThrottleSaving = false,
+                savingKeys = ui.withSaving(SavingKey.NOTIFY_BURST_THROTTLE, false),
                 message = if (!saved) "未能保存通知防轰炸秒数。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -1088,7 +1081,7 @@ internal object WatchLinkController {
         if (ui.batteryPhoneFullWatchSaving) return
         ++switchRevision
         ui = ui.copy(
-            batteryPhoneFullWatchSaving = true,
+            savingKeys = ui.withSaving(SavingKey.BATTERY_PHONE_FULL_WATCH, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED to enable),
             message = null,
         )
@@ -1102,7 +1095,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryPhoneFullWatchSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_PHONE_FULL_WATCH, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_BATTERY_PHONE_FULL_WATCH_ENABLED,
                 message = if (!saved) "未能保存手机充满提醒手表开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1114,7 +1107,7 @@ internal object WatchLinkController {
         if (ui.batteryPhoneLowWatchSaving) return
         ++switchRevision
         ui = ui.copy(
-            batteryPhoneLowWatchSaving = true,
+            savingKeys = ui.withSaving(SavingKey.BATTERY_PHONE_LOW_WATCH, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED to enable),
             message = null,
         )
@@ -1128,7 +1121,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryPhoneLowWatchSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_PHONE_LOW_WATCH, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_BATTERY_PHONE_LOW_WATCH_ENABLED,
                 message = if (!saved) "未能保存手机低电量提醒手表开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1140,7 +1133,7 @@ internal object WatchLinkController {
         if (ui.batteryPhoneLowWatchSaving) return
         val clamped = WatchLinkPrefs.clampBatteryLowThreshold(percent)
         ++switchRevision
-        ui = ui.copy(batteryPhoneLowWatchSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.BATTERY_PHONE_LOW_WATCH, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteBatteryPhoneLowThreshold(clamped)
             val healthReply = healthCommand(HealthHostControl.setBatteryPhoneLowThresholdCommand(clamped))
@@ -1149,7 +1142,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryPhoneLowWatchSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_PHONE_LOW_WATCH, false),
                 message = if (!saved) "未能保存手机低电量阈值。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -1160,7 +1153,7 @@ internal object WatchLinkController {
         if (ui.batteryWatchFullPhoneSaving) return
         ++switchRevision
         ui = ui.copy(
-            batteryWatchFullPhoneSaving = true,
+            savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_FULL_PHONE, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED to enable),
             message = null,
         )
@@ -1174,7 +1167,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryWatchFullPhoneSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_FULL_PHONE, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_BATTERY_WATCH_FULL_PHONE_ENABLED,
                 message = if (!saved) "未能保存手表充电提醒手机开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1186,7 +1179,7 @@ internal object WatchLinkController {
         if (ui.batteryWatchLowPhoneSaving) return
         ++switchRevision
         ui = ui.copy(
-            batteryWatchLowPhoneSaving = true,
+            savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_LOW_PHONE, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED to enable),
             message = null,
         )
@@ -1200,7 +1193,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryWatchLowPhoneSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_LOW_PHONE, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_BATTERY_WATCH_LOW_PHONE_ENABLED,
                 message = if (!saved) "未能保存手表低电量提醒手机开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1212,7 +1205,7 @@ internal object WatchLinkController {
         if (ui.batteryWatchLowPhoneSaving) return
         val clamped = WatchLinkPrefs.clampBatteryLowThreshold(percent)
         ++switchRevision
-        ui = ui.copy(batteryWatchLowPhoneSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_LOW_PHONE, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteBatteryWatchLowThreshold(clamped)
             val healthReply = healthCommand(HealthHostControl.setBatteryWatchLowThresholdCommand(clamped))
@@ -1221,7 +1214,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryWatchLowPhoneSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_LOW_PHONE, false),
                 message = if (!saved) "未能保存手表低电量阈值。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -1232,7 +1225,7 @@ internal object WatchLinkController {
         if (ui.batteryWatchFullPhoneSaving) return
         val clamped = WatchLinkPrefs.clampBatteryChargeThreshold(percent)
         ++switchRevision
-        ui = ui.copy(batteryWatchFullPhoneSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_FULL_PHONE, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteBatteryWatchChargeThreshold(clamped)
             val healthReply = healthCommand(HealthHostControl.setBatteryWatchChargeThresholdCommand(clamped))
@@ -1241,7 +1234,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                batteryWatchFullPhoneSaving = false,
+                savingKeys = ui.withSaving(SavingKey.BATTERY_WATCH_FULL_PHONE, false),
                 message = if (!saved) "未能保存手表充电提醒阈值。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -1252,7 +1245,7 @@ internal object WatchLinkController {
         if (ui.sleepPauseMediaSaving) return
         ++switchRevision
         ui = ui.copy(
-            sleepPauseMediaSaving = true,
+            savingKeys = ui.withSaving(SavingKey.SLEEP_PAUSE_MEDIA, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED to enable),
             message = null,
         )
@@ -1266,7 +1259,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                sleepPauseMediaSaving = false,
+                savingKeys = ui.withSaving(SavingKey.SLEEP_PAUSE_MEDIA, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_SLEEP_PAUSE_MEDIA_ENABLED,
                 message = if (!saved) "未能保存入睡暂停播放开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1278,7 +1271,7 @@ internal object WatchLinkController {
         if (ui.sleepStopVideoSaving) return
         ++switchRevision
         ui = ui.copy(
-            sleepStopVideoSaving = true,
+            savingKeys = ui.withSaving(SavingKey.SLEEP_STOP_VIDEO, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED to enable),
             message = null,
         )
@@ -1292,7 +1285,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                sleepStopVideoSaving = false,
+                savingKeys = ui.withSaving(SavingKey.SLEEP_STOP_VIDEO, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_SLEEP_STOP_VIDEO_ENABLED,
                 message = if (!saved) "未能保存入睡停止短视频开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1306,7 +1299,7 @@ internal object WatchLinkController {
             SleepVideoStopPolicy.parseCustomPackages(raw),
         )
         ++switchRevision
-        ui = ui.copy(sleepStopVideoSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.SLEEP_STOP_VIDEO, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteSleepStopVideoCustomPkgs(normalized)
             val healthReply = healthCommand(HealthHostControl.setSleepStopVideoCustomPkgsCommand(normalized))
@@ -1315,7 +1308,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                sleepStopVideoSaving = false,
+                savingKeys = ui.withSaving(SavingKey.SLEEP_STOP_VIDEO, false),
                 message = if (!saved) "未能保存自定义短视频/直播包名列表。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -1325,11 +1318,11 @@ internal object WatchLinkController {
     fun setMyDevicesControlOption(key: String, enable: Boolean) {
         if (ui.myDevicesCardSaving) return
         ++switchRevision
-        ui = ui.copy(myDevicesCardSaving = true, pendingToggles = ui.pendingToggles + (key to enable))
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.MY_DEVICES_CARD, true), pendingToggles = ui.pendingToggles + (key to enable))
         ModuleScope.writeMyDevicesControlOption(key, enable) { ok ->
             scope.launch {
                 val snapshot = withContext(Dispatchers.IO) { ModuleScope.inspect() }
-                ui = ui.copy(scope = snapshot, myDevicesCardSaving = false, pendingToggles = ui.pendingToggles - key,
+                ui = ui.copy(scope = snapshot, savingKeys = ui.withSaving(SavingKey.MY_DEVICES_CARD, false), pendingToggles = ui.pendingToggles - key,
                     message = if (ok) null else "设置未保存，请检查 LSPosed 连接")
             }
         }
@@ -1339,7 +1332,7 @@ internal object WatchLinkController {
         if (ui.myDevicesCardSaving) return
         ++switchRevision
         ui = ui.copy(
-            myDevicesCardSaving = true,
+            savingKeys = ui.withSaving(SavingKey.MY_DEVICES_CARD, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED to enable),
             message = null,
         )
@@ -1353,7 +1346,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                myDevicesCardSaving = false,
+                savingKeys = ui.withSaving(SavingKey.MY_DEVICES_CARD, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_MYDEVICES_CARD_ENABLED,
                 message = when {
                     !saved -> "未能保存设备空间卡片开关状态。请确认 LSPosed 已启用或运动健康在线后再试。"
@@ -1370,7 +1363,7 @@ internal object WatchLinkController {
         if (ui.myDevicesCardSaving) return
         val normalized = WatchLinkPrefs.normalizeTapTarget(target)
         ++switchRevision
-        ui = ui.copy(myDevicesCardSaving = true, message = null)
+        ui = ui.copy(savingKeys = ui.withSaving(SavingKey.MY_DEVICES_CARD, true), message = null)
         scope.launch {
             val remoteOk = writeRemoteMyDevicesTapTarget(normalized)
             val healthAction = if (normalized == WatchLinkPrefs.TAP_TARGET_WATCHLINK)
@@ -1382,7 +1375,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                myDevicesCardSaving = false,
+                savingKeys = ui.withSaving(SavingKey.MY_DEVICES_CARD, false),
                 message = if (!saved) "未能保存卡片点击跳转目标。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
             readChecks()
@@ -1393,7 +1386,7 @@ internal object WatchLinkController {
         if (ui.sleepAutoDndSaving) return
         ++switchRevision
         ui = ui.copy(
-            sleepAutoDndSaving = true,
+            savingKeys = ui.withSaving(SavingKey.SLEEP_AUTO_DND, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED to enable),
             message = null,
         )
@@ -1407,7 +1400,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                sleepAutoDndSaving = false,
+                savingKeys = ui.withSaving(SavingKey.SLEEP_AUTO_DND, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_SLEEP_AUTO_DND_ENABLED,
                 message = when {
                     !saved -> "未能保存入睡开启免打扰开关状态。请确认 LSPosed 已启用或运动健康在线后再试。"
@@ -1424,7 +1417,7 @@ internal object WatchLinkController {
         if (ui.wakeExitDndSaving) return
         ++switchRevision
         ui = ui.copy(
-            wakeExitDndSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WAKE_EXIT_DND, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED to enable),
             message = null,
         )
@@ -1438,7 +1431,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                wakeExitDndSaving = false,
+                savingKeys = ui.withSaving(SavingKey.WAKE_EXIT_DND, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_WAKE_EXIT_DND_ENABLED,
                 message = when {
                     !saved -> "未能保存醒来退出免打扰开关状态。请确认 LSPosed 已启用或运动健康在线后再试。"
@@ -1455,7 +1448,7 @@ internal object WatchLinkController {
         if (ui.rawCommandDebugSaving) return
         ++switchRevision
         ui = ui.copy(
-            rawCommandDebugSaving = true,
+            savingKeys = ui.withSaving(SavingKey.RAW_COMMAND_DEBUG, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG to enable),
             message = null,
         )
@@ -1468,7 +1461,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                rawCommandDebugSaving = false,
+                savingKeys = ui.withSaving(SavingKey.RAW_COMMAND_DEBUG, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_RAW_COMMAND_DEBUG,
                 message = if (!saved) "未能保存自定义指令调试开关状态。请确认 LSPosed 已启用或运动健康在线后再试。" else null,
             )
@@ -1494,7 +1487,7 @@ internal object WatchLinkController {
         if (ui.wifiAutoSaving) return
         ++switchRevision
         ui = ui.copy(
-            wifiAutoSaving = true,
+            savingKeys = ui.withSaving(SavingKey.WIFI_AUTO, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED to enable),
             message = null,
         )
@@ -1507,7 +1500,7 @@ internal object WatchLinkController {
             ui = ui.copy(
                 scope = scopeNow,
                 healthHost = healthReply,
-                wifiAutoSaving = false,
+                savingKeys = ui.withSaving(SavingKey.WIFI_AUTO, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_WIFI_AUTO_SYNC_ENABLED,
                 message = when {
                     !saved -> "未能保存 Wi-Fi 自动同步开关状态。请确认 LSPosed 已启用或运动健康在线后再试。"
@@ -1591,7 +1584,7 @@ internal object WatchLinkController {
         if (ui.saving) return
         ++switchRevision
         ui = ui.copy(
-            saving = true,
+            savingKeys = ui.withSaving(SavingKey.ALARM, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_ENABLED to enable),
             message = null,
         )
@@ -1612,7 +1605,7 @@ internal object WatchLinkController {
                 scope = scopeNow,
                 clockHost = clockReply,
                 healthHost = healthReply,
-                saving = false,
+                savingKeys = ui.withSaving(SavingKey.ALARM, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_ENABLED,
                 message = when {
                     !saved -> "未能保存开关状态。请确认 LSPosed 已启用，或先打开系统时钟和运动健康后再试。"
@@ -1629,7 +1622,7 @@ internal object WatchLinkController {
         if (ui.timerSaving) return
         ++switchRevision
         ui = ui.copy(
-            timerSaving = true,
+            savingKeys = ui.withSaving(SavingKey.TIMER, true),
             pendingToggles = ui.pendingToggles + (key to enabled),
         )
         scope.launch {
@@ -1640,7 +1633,7 @@ internal object WatchLinkController {
             }
             val scopeNow = withContext(Dispatchers.IO) { ModuleScope.inspect() }
             ui = ui.copy(
-                timerSaving = false,
+                savingKeys = ui.withSaving(SavingKey.TIMER, false),
                 scope = scopeNow,
                 pendingToggles = ui.pendingToggles - key,
                 message = if (saved) null else "未能保存倒计时设置，请检查 LSPosed 连接。",
@@ -1652,7 +1645,7 @@ internal object WatchLinkController {
         if (ui.calendarSaving) return
         ++switchRevision
         ui = ui.copy(
-            calendarSaving = true,
+            savingKeys = ui.withSaving(SavingKey.CALENDAR, true),
             pendingToggles = ui.pendingToggles + (WatchLinkPrefs.KEY_CALENDAR_ENABLED to enable),
             message = null,
         )
@@ -1673,7 +1666,7 @@ internal object WatchLinkController {
                 scope = scopeNow,
                 calendarHost = calendarReply,
                 healthHost = healthReply,
-                calendarSaving = false,
+                savingKeys = ui.withSaving(SavingKey.CALENDAR, false),
                 pendingToggles = ui.pendingToggles - WatchLinkPrefs.KEY_CALENDAR_ENABLED,
                 message = when {
                     !saved -> "未能保存日历强提醒开关状态。请确认 LSPosed 已启用，或先打开系统日历与运动健康后再试。"

@@ -32,7 +32,10 @@ import java.util.concurrent.TimeUnit;
 final class HealthNotificationRemovalBridge implements AutoCloseable {
     private static final String HEALTH = "com.huawei.health";
     private static final String EVENT = BuildConfig.APPLICATION_ID + ".NOTIFICATION_REMOVAL_EVENT";
-    private static final long FRESH_MS = 15_000;
+    private static final long EVENT_FRESH_MS = 15_000;
+    private static final long TARGET_FRESH_MS = 60_000;
+    private static final long POLL_RETRY_MS = 5_000L;
+    private static final long POLL_STEADY_MS = 45_000L;
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
@@ -235,7 +238,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
                         || getSentFromUid() != Process.myUid() || !HEALTH.equals(getSentFromPackage())
                         || !observeSource(intent.getBooleanExtra("removed", false))) return;
                 long elapsed = intent.getLongExtra("elapsed", -1);
-                if (elapsed < 0 || now() < elapsed || now() - elapsed >= FRESH_MS) return;
+                if (elapsed < 0 || now() < elapsed || now() - elapsed >= EVENT_FRESH_MS) return;
                 Intent copy = new Intent(intent);
                 execute(() -> source(copy));
             }
@@ -251,7 +254,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     }
     private static long now() { return SystemClock.elapsedRealtime(); }
     private String freshTarget() {
-        return enabled() && refreshed > 0 && now() - refreshed < FRESH_MS && transport.isWatchConnected() ? target : null;
+        return enabled() && refreshed > 0 && now() - refreshed < TARGET_FRESH_MS && transport.isWatchConnected() ? target : null;
     }
     private synchronized void remember(Object key, Command value) {
         if (key == null) return;
@@ -271,36 +274,48 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
         if (!connected) {
             stopPolling();
             disconnect();
-        } else execute(() -> {
-            reconcile();
-            startPolling();
-        });
+        } else execute(this::reconcileAndSchedule);
     }
 
     private synchronized void stopPolling() {
         if (poll != null) { poll.cancel(false); poll = null; }
     }
 
-    private synchronized void startPolling() {
-        if (!installed || !enabled() || poll != null || !transport.isWatchConnected()) return;
-        poll = worker.scheduleWithFixedDelay(this::reconcile, 5, 5, TimeUnit.SECONDS);
+    private synchronized void scheduleNextPoll(long delayMs) {
+        if (!installed || !enabled() || !transport.isWatchConnected()) {
+            stopPolling();
+            return;
+        }
+        if (poll != null) poll.cancel(false);
+        try {
+            poll = worker.schedule(this::reconcileAndSchedule, delayMs, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            poll = null;
+        }
     }
 
     private void configure() {
         stopPolling();
         if (!enabled()) return;
-        reconcile();
-        startPolling();
+        reconcileAndSchedule();
     }
-    private void reconcile() {
+
+    private void reconcileAndSchedule() {
+        boolean needsFastRetry = reconcile();
+        scheduleNextPoll(needsFastRetry ? POLL_RETRY_MS : POLL_STEADY_MS);
+    }
+
+    private boolean reconcile() {
         refresh();
         String current = freshTarget();
-        if (current == null) return;
+        if (current == null) return true;
         // A source removal that raced temporary catalog unavailability must not
         // be lost forever. Real disconnects have already invalidated its sends.
-        for (var pending : ledger.pendingRemovals(current, now()).entrySet()) {
+        var pendingEntries = ledger.pendingRemovals(current, now());
+        for (var pending : pendingEntries.entrySet()) {
             remove(pending.getKey(), pending.getValue(), current);
         }
+        return !pendingEntries.isEmpty();
     }
     private void refresh() {
         long before;

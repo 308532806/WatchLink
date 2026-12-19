@@ -136,6 +136,7 @@ final class HealthPurificationBridge implements AutoCloseable {
             installStartupSdks();
         }
         if (isWidget) release.installWidgetReceiver();
+        event("HOOKS_READY count=" + handles.size());
         if (existingContext != null) {
             // Historical cold-start reasons cannot describe the UI state at hot-reload time.
             // Wait for fresh Activity lifecycle evidence instead of classifying an old launch.
@@ -355,7 +356,6 @@ final class HealthPurificationBridge implements AutoCloseable {
         var builder = module.hook(method);
         if (module.getApiVersion() >= XposedInterface.API_102) builder.setId("health.purification." + id);
         handles.add(builder.intercept(chain -> closed || gate && !compatible ? chain.proceed() : hooker.intercept(chain)));
-        event("HOOK_READY id=" + id);
     }
 
     Class<?> type(String name) throws ClassNotFoundException {

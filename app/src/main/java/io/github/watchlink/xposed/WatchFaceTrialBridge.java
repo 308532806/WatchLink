@@ -58,6 +58,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
     private volatile String dumpDirUri = "";
 
     private volatile WatchFaceSymbolResolver.Symbols resolvedSymbols;
+    private volatile Method cachedDesignerInstanceMethod;
+    private volatile Method cachedDesignerInstallMethod;
     private volatile long sessionArmedAt;
     private volatile long lastCaptureAt;
     private volatile File lastCachedFile;
@@ -612,25 +614,30 @@ final class WatchFaceTrialBridge implements AutoCloseable {
             return;
         }
         try {
-            WatchFaceSymbolResolver.Symbols symbols = resolvedSymbols;
-            String helperClassName = symbols != null && !empty(symbols.designerHelperClass())
-                    ? symbols.designerHelperClass()
-                    : "com.huawei.watchface.g2";
-            String instanceMethodName = symbols != null && !empty(symbols.designerInstanceMethod())
-                    ? symbols.designerInstanceMethod()
-                    : "b";
-            String installMethodName = symbols != null && !empty(symbols.designerInstallMethod())
-                    ? symbols.designerInstallMethod()
-                    : "b";
-
-            Class<?> helperClass = host.type(helperClassName);
-            Object helper = helperClass.getMethod(instanceMethodName, android.content.Context.class)
-                    .invoke(null, application);
+            Method instanceMethod = cachedDesignerInstanceMethod;
+            Method install = cachedDesignerInstallMethod;
+            if (instanceMethod == null || install == null) {
+                WatchFaceSymbolResolver.Symbols symbols = resolvedSymbols;
+                String helperClassName = symbols != null && !empty(symbols.designerHelperClass())
+                        ? symbols.designerHelperClass()
+                        : "com.huawei.watchface.g2";
+                String instanceMethodName = symbols != null && !empty(symbols.designerInstanceMethod())
+                        ? symbols.designerInstanceMethod()
+                        : "b";
+                String installMethodName = symbols != null && !empty(symbols.designerInstallMethod())
+                        ? symbols.designerInstallMethod()
+                        : "b";
+                Class<?> helperClass = host.type(helperClassName);
+                instanceMethod = helperClass.getMethod(instanceMethodName, android.content.Context.class);
+                install = helperClass.getMethod(installMethodName, Activity.class, String.class, Uri.class);
+                cachedDesignerInstanceMethod = instanceMethod;
+                cachedDesignerInstallMethod = install;
+            }
+            Object helper = instanceMethod.invoke(null, application);
             if (helper == null) {
                 ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_NO_HELPER");
-                    return;
+                return;
             }
-            Method install = helperClass.getMethod(installMethodName, Activity.class, String.class, Uri.class);
             lastCaptureConsumed.set(true);
             designerInstallInFlight.set(true);
             ProbeLog.info("WATCHFACE_DESIGNER_INSTALL_SEND name=" + name + " bytes=" + file.length());
@@ -757,6 +764,8 @@ final class WatchFaceTrialBridge implements AutoCloseable {
         designerInstallInFlight.set(false);
         cancelPendingTasks();
         webActivityRef = new WeakReference<>(null);
+        cachedDesignerInstanceMethod = null;
+        cachedDesignerInstallMethod = null;
         if (remote != null) {
             try {
                 remote.unregisterOnSharedPreferenceChangeListener(listener);

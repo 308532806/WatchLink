@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,13 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import io.github.watchlink.xposed.WatchFaceFileCatalog
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -49,7 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class SavedWatchFaceItem(
+internal data class SavedWatchFaceItem(
     val id: String,
     val fileName: String,
     val displayTitle: String,
@@ -61,12 +63,132 @@ private data class SavedWatchFaceItem(
     val preview: Bitmap?,
 )
 
+internal class WatchFaceLibraryState(
+    val loading: Boolean,
+    val items: List<SavedWatchFaceItem>,
+    val confirmDeleteId: String?,
+    val previewItem: SavedWatchFaceItem?,
+    val onRefresh: () -> Unit,
+    val onShare: (SavedWatchFaceItem) -> Unit,
+    val onDeleteClick: (SavedWatchFaceItem) -> Unit,
+    val onOpenPreview: (SavedWatchFaceItem) -> Unit,
+    val onDismissPreview: () -> Unit,
+) {
+    val totalSizeBytes: Long
+        get() = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+}
+
 /**
- * Watch-face auto-save, designer-channel local install, and saved .hwt library page.
+ * Lightweight in-process LRU cache for parsed .hwt metadata and sampled thumbnails.
+ * Keyed by document/path identity + size + lastModified so unchanged files avoid repeated ZIP I/O.
+ */
+private object WatchFacePreviewCache {
+    private const val MAX_ENTRIES = 64
+
+    data class Entry(
+        val metadata: WatchFaceFileCatalog.HwtMetadata,
+        val thumbnail: Bitmap?,
+    )
+
+    private val lock = Any()
+    private val map = object : LinkedHashMap<String, Entry>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun keyOf(id: String, sizeBytes: Long, lastModified: Long): String = "$id|$sizeBytes|$lastModified"
+
+    fun get(key: String): Entry? = synchronized(lock) { map[key] }
+
+    fun put(key: String, entry: Entry) {
+        synchronized(lock) { map[key] = entry }
+    }
+
+    fun removePrefix(idPrefix: String) {
+        synchronized(lock) {
+            val iter = map.keys.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().startsWith("$idPrefix|")) iter.remove()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberWatchFaceLibraryState(treeUri: String): WatchFaceLibraryState {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf<List<SavedWatchFaceItem>>(emptyList()) }
+    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var previewItem by remember { mutableStateOf<SavedWatchFaceItem?>(null) }
+
+    LaunchedEffect(treeUri, refreshTick) {
+        loading = true
+        confirmDeleteId = null
+        items = withContext(Dispatchers.IO) {
+            loadSavedWatchFaces(context, treeUri)
+        }
+        previewItem = previewItem?.let { current -> items.find { it.id == current.id } }
+        loading = false
+    }
+
+    val handleDelete: (SavedWatchFaceItem) -> Unit = { item ->
+        if (confirmDeleteId == item.id) {
+            confirmDeleteId = null
+            scope.launch {
+                val deleted = withContext(Dispatchers.IO) { deleteWatchFace(context, item) }
+                if (deleted) {
+                    WatchFacePreviewCache.removePrefix(item.id)
+                    if (previewItem?.id == item.id) previewItem = null
+                    refreshTick++
+                }
+            }
+        } else {
+            confirmDeleteId = item.id
+        }
+    }
+
+    previewItem?.let { current ->
+        WatchFacePreviewDialog(
+            item = current,
+            confirmingDelete = confirmDeleteId == current.id,
+            onShare = { shareWatchFace(context, current) },
+            onDeleteClick = { handleDelete(current) },
+            onDismiss = {
+                confirmDeleteId = null
+                previewItem = null
+            },
+        )
+    }
+
+    return WatchFaceLibraryState(
+        loading = loading,
+        items = items,
+        confirmDeleteId = confirmDeleteId,
+        previewItem = previewItem,
+        onRefresh = { refreshTick++ },
+        onShare = { item -> shareWatchFace(context, item) },
+        onDeleteClick = handleDelete,
+        onOpenPreview = { item ->
+            confirmDeleteId = null
+            previewItem = item
+        },
+        onDismissPreview = {
+            confirmDeleteId = null
+            previewItem = null
+        },
+    )
+}
+
+/**
+ * Watch-face auto-save, designer-channel local install, and lazy-rendered saved .hwt library page.
  * Adapts to the active COUI or Miuix interface style via shared InterfaceComponents.
  */
 internal fun LazyListScope.watchFacePage(
     state: WatchLinkUiState,
+    library: WatchFaceLibraryState,
     onForceTrialEnable: (Boolean) -> Unit,
     onDumpEnable: (Boolean) -> Unit,
     onAutoInstallEnable: (Boolean) -> Unit,
@@ -78,12 +200,14 @@ internal fun LazyListScope.watchFacePage(
     val dir = state.effectiveWatchFaceDumpDir
     val dumpOn = state.effectiveWatchFaceDumpEnabled
     val autoInstallOn = state.effectiveWatchFaceAutoInstallEnabled
+    val fastInstallOn = state.effectiveWatchFaceFastInstallEnabled
     val remoteReady = state.scope?.remotePrefsSupported() == true
 
     item("watchface-status") {
         Card(Modifier.fillMaxWidth()) {
             val statusTitle = when {
                 !remoteReady && !state.watchFaceSaving -> "远程配置暂不可用"
+                dumpOn && autoInstallOn && fastInstallOn -> "极速自动保存与安装已就绪"
                 dumpOn && autoInstallOn -> "自动保存与本地安装已就绪"
                 dumpOn -> "仅自动保存模式已开启"
                 else -> "表盘试用保存未开启"
@@ -91,6 +215,8 @@ internal fun LazyListScope.watchFacePage(
             val statusSummary = when {
                 !remoteReady && !state.watchFaceSaving ->
                     "请在 LSPosed 中启用 WatchLink 并勾选华为运动健康"
+                dumpOn && autoInstallOn && fastInstallOn ->
+                    "捕获后跳过首遍试用传输，直接装入本地槽位 000000001"
                 dumpOn && autoInstallOn ->
                     "试用时自动解密保存 .hwt，并通过开发者通道装入本地槽位 000000001"
                 dumpOn ->
@@ -98,10 +224,52 @@ internal fun LazyListScope.watchFacePage(
                 else ->
                     "开启后可在试用表盘时自动转存 .hwt 并安装为永久本地表盘"
             }
-            BasicComponent(
-                title = statusTitle,
-                summary = statusSummary,
-            )
+            val (pillText, pillColors) = when {
+                !remoteReady && !state.watchFaceSaving -> "待配置" to WatchLinkPalette.warningPillColors()
+                dumpOn && autoInstallOn && fastInstallOn -> "极速直装" to WatchLinkPalette.experimentalPillColors()
+                dumpOn && autoInstallOn -> "自动安装" to WatchLinkPalette.activePillColors()
+                dumpOn -> "仅保存" to WatchLinkPalette.infoPillColors()
+                else -> "未开启" to WatchLinkPalette.neutralPillColors()
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                FeatureIconBadge(
+                    icon = WatchLinkIcons.WatchFace,
+                    tint = WatchLinkPalette.accentFor(WatchLinkPage.WATCH_FACE),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = statusTitle,
+                            color = InterfaceColors.onSurface,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        StatusPill(
+                            text = pillText,
+                            background = pillColors.first,
+                            contentColor = pillColors.second,
+                        )
+                    }
+                    Text(
+                        text = statusSummary,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            }
             HorizontalDivider()
             BasicComponent(
                 title = "当前保存目录",
@@ -145,10 +313,12 @@ internal fun LazyListScope.watchFacePage(
                     ExpandableSection(visible = autoInstallOn) {
                         Column(Modifier.fillMaxWidth()) {
                             HorizontalDivider()
-                            SwitchRow(
-                                title = "极速直装（实验）",
+                            TaggedSwitchRow(
+                                title = "极速直装",
+                                tag = "实验",
+                                tagColors = WatchLinkPalette.experimentalPillColors(),
                                 summary = "捕获表盘后跳过第一遍试用蓝牙传输，直接推送到本地槽位，速度更快、更省电；如遇异常请关闭恢复标准模式",
-                                checked = state.effectiveWatchFaceFastInstallEnabled,
+                                checked = fastInstallOn,
                                 enabled = canSave,
                                 onCheckedChange = onFastInstallEnable,
                             )
@@ -166,8 +336,43 @@ internal fun LazyListScope.watchFacePage(
     }
 
     item("watchface-library-title") { SectionTitle("已保存表盘库") }
-    item("watchface-library-card") {
-        WatchFaceLibraryCard(treeUri = dir)
+    item("watchface-library-header") {
+        Card(Modifier.fillMaxWidth()) {
+            val headerSummary = when {
+                dir.isBlank() -> "请先在上方选择内部存储保存目录，即可在此直接浏览、预览、分享或管理已保存的 .hwt 表盘"
+                library.loading -> "正在扫描已保存的表盘文件..."
+                library.items.isEmpty() -> "当前目录暂无 .hwt 表盘文件，在运动健康试用表盘后会自动出现在此处"
+                else -> "共 ${library.items.size} 个表盘 · 合计 ${formatSize(library.totalSizeBytes)}（轻触缩略图可查看大图）"
+            }
+            BasicComponent(
+                title = "本地 .hwt 列表",
+                summary = headerSummary,
+                endActions = {
+                    if (dir.isNotBlank()) {
+                        TextButton(
+                            text = "刷新",
+                            onClick = library.onRefresh,
+                            enabled = !library.loading,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    items(
+        items = library.items,
+        key = { it.id },
+    ) { item ->
+        Card(Modifier.fillMaxWidth()) {
+            SavedWatchFaceRow(
+                item = item,
+                confirmingDelete = library.confirmDeleteId == item.id,
+                onPreviewClick = { library.onOpenPreview(item) },
+                onShare = { library.onShare(item) },
+                onDeleteClick = { library.onDeleteClick(item) },
+            )
+        }
     }
 
     item("watchface-advanced-title") { SectionTitle("高级与兼容选项") }
@@ -181,6 +386,55 @@ internal fun LazyListScope.watchFacePage(
 
     item("watchface-guide-card") {
         WatchFaceGuideCard()
+    }
+}
+
+@Composable
+private fun TaggedSwitchRow(
+    title: String,
+    tag: String,
+    tagColors: Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>,
+    summary: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = if (enabled) InterfaceColors.onSurface else InterfaceColors.onSurface.copy(alpha = 0.45f),
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                StatusPill(
+                    text = tag,
+                    background = tagColors.first,
+                    contentColor = tagColors.second,
+                )
+            }
+            Text(
+                text = summary,
+                color = if (enabled) InterfaceColors.onSurfaceVariantSummary
+                else InterfaceColors.onSurfaceVariantSummary.copy(alpha = 0.45f),
+                fontSize = 12.5.sp,
+            )
+        }
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -227,69 +481,10 @@ private fun WatchFaceDumpDirRow(
 }
 
 @Composable
-private fun WatchFaceLibraryCard(treeUri: String) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var refreshTick by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<SavedWatchFaceItem>>(emptyList()) }
-    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(treeUri, refreshTick) {
-        loading = true
-        confirmDeleteId = null
-        items = withContext(Dispatchers.IO) {
-            loadSavedWatchFaces(context, treeUri)
-        }
-        loading = false
-    }
-
-    Card(Modifier.fillMaxWidth()) {
-        val headerSummary = when {
-            treeUri.isBlank() -> "请先在上方选择内部存储保存目录，即可在此直接浏览、分享或管理已保存的 .hwt 表盘"
-            loading -> "正在扫描已保存的表盘文件..."
-            items.isEmpty() -> "当前目录暂无 .hwt 表盘文件，在运动健康试用表盘后会自动出现在此处"
-            else -> "共找到 ${items.size} 个本地表盘文件（按保存时间倒序）"
-        }
-        BasicComponent(
-            title = "本地 .hwt 列表",
-            summary = headerSummary,
-            endActions = {
-                if (treeUri.isNotBlank()) {
-                    TextButton(
-                        text = "刷新",
-                        onClick = { refreshTick++ },
-                        enabled = !loading,
-                    )
-                }
-            },
-        )
-        items.forEach { item ->
-            HorizontalDivider()
-            SavedWatchFaceRow(
-                item = item,
-                confirmingDelete = confirmDeleteId == item.id,
-                onShare = { shareWatchFace(context, item) },
-                onDeleteClick = {
-                    if (confirmDeleteId == item.id) {
-                        confirmDeleteId = null
-                        scope.launch {
-                            val deleted = withContext(Dispatchers.IO) { deleteWatchFace(context, item) }
-                            if (deleted) refreshTick++
-                        }
-                    } else {
-                        confirmDeleteId = item.id
-                    }
-                },
-            )
-        }
-    }
-}
-
-@Composable
 private fun SavedWatchFaceRow(
     item: SavedWatchFaceItem,
     confirmingDelete: Boolean,
+    onPreviewClick: () -> Unit,
     onShare: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -300,7 +495,9 @@ private fun SavedWatchFaceRow(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onPreviewClick),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (item.preview != null) {
@@ -360,13 +557,13 @@ private fun SavedWatchFaceRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (item.documentUri != null) {
-                SavedWatchFaceActionChip(
+                ActionChip(
                     label = "分享",
                     accentColor = InterfaceColors.primary,
                     onClick = onShare,
                 )
             }
-            SavedWatchFaceActionChip(
+            ActionChip(
                 label = if (confirmingDelete) "确认删除" else "删除",
                 accentColor = if (confirmingDelete) InterfaceColors.error else InterfaceColors.onSurfaceVariantSummary,
                 onClick = onDeleteClick,
@@ -376,25 +573,113 @@ private fun SavedWatchFaceRow(
 }
 
 @Composable
-private fun SavedWatchFaceActionChip(
-    label: String,
-    accentColor: Color,
-    onClick: () -> Unit,
+private fun WatchFacePreviewDialog(
+    item: SavedWatchFaceItem,
+    confirmingDelete: Boolean,
+    onShare: () -> Unit,
+    onDeleteClick: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(InterfaceColors.surfaceContainerHighest)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = accentColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-        )
+    val context = LocalContext.current
+    var hdBitmap by remember(item.id) { mutableStateOf<Bitmap?>(item.preview) }
+
+    LaunchedEffect(item.id) {
+        val loaded = withContext(Dispatchers.IO) { loadHighResPreview(context, item) }
+        if (loaded != null) hdBitmap = loaded
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val bmp = hdBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.displayTitle,
+                        modifier = Modifier
+                            .size(180.dp)
+                            .clip(RoundedCornerShape(24.dp)),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(140.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(InterfaceColors.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "暂无预览图",
+                            color = InterfaceColors.onSurfaceVariantSummary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = item.displayTitle,
+                        color = InterfaceColors.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val meta = buildString {
+                        if (item.version.isNotBlank()) {
+                            append("v")
+                            append(item.version)
+                            append(" · ")
+                        }
+                        append(formatSize(item.sizeBytes))
+                    }
+                    Text(
+                        text = meta,
+                        color = InterfaceColors.onSurfaceVariantSummary,
+                        fontSize = 12.5.sp,
+                    )
+                    if (item.fileName != item.displayTitle) {
+                        Text(
+                            text = item.fileName,
+                            color = InterfaceColors.onSurfaceVariantSummary.copy(alpha = 0.8f),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (item.documentUri != null) {
+                        ActionChip(
+                            label = "分享",
+                            accentColor = InterfaceColors.primary,
+                            onClick = onShare,
+                        )
+                    }
+                    ActionChip(
+                        label = if (confirmingDelete) "确认删除" else "删除",
+                        accentColor = if (confirmingDelete) InterfaceColors.error else InterfaceColors.onSurfaceVariantSummary,
+                        onClick = onDeleteClick,
+                    )
+                    ActionChip(
+                        label = "关闭",
+                        accentColor = InterfaceColors.onSurface,
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -420,8 +705,10 @@ private fun WatchFaceAdvancedCard(
         ExpandableSection(visible = expanded) {
             Column(Modifier.fillMaxWidth()) {
                 HorizontalDivider()
-                SwitchRow(
+                TaggedSwitchRow(
                     title = "强制启用试用",
+                    tag = "兼容",
+                    tagColors = WatchLinkPalette.warningPillColors(),
                     summary = "强制表盘市场显示试用按钮并改写试用安装为普通安装。仅用于无试用按钮的特殊场景；与自动本地安装同时开启容易触发 100014 错误，日常建议关闭。",
                     checked = forceTrialEnabled,
                     enabled = canSave,
@@ -470,9 +757,19 @@ private fun loadSavedWatchFaces(context: Context, treeUriString: String): List<S
     val dir = WatchFaceFileCatalog.resolveTreeDirectory(treeUriString) ?: return emptyList()
     if (!dir.isDirectory || !dir.canRead()) return emptyList()
     return WatchFaceFileCatalog.listSavedWatchFaces(dir).map { entry ->
-        val preview = WatchFaceFileCatalog.readPreviewBytes(entry.file())?.let { decodeThumbnail(it) }
+        val id = entry.file().absolutePath
+        val cacheKey = WatchFacePreviewCache.keyOf(id, entry.sizeBytes(), entry.lastModifiedMillis())
+        val cached = WatchFacePreviewCache.get(cacheKey)
+        val preview = if (cached != null) {
+            cached.thumbnail
+        } else {
+            val decoded = WatchFaceFileCatalog.readPreviewBytes(entry.file())?.let { decodeSampledBitmap(it, 192) }
+            val meta = WatchFaceFileCatalog.HwtMetadata(entry.displayTitle(), entry.version())
+            WatchFacePreviewCache.put(cacheKey, WatchFacePreviewCache.Entry(meta, decoded))
+            decoded
+        }
         SavedWatchFaceItem(
-            id = entry.file().absolutePath,
+            id = id,
             fileName = entry.fileName(),
             displayTitle = entry.displayTitle(),
             version = entry.version(),
@@ -509,7 +806,15 @@ private fun loadFromSafTree(context: Context, treeUriString: String): List<Saved
                 val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
                 val modified = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                val (meta, preview) = readMetadataAndPreview(context, docUri)
+                val cacheKey = WatchFacePreviewCache.keyOf(docId, size, modified)
+                val cached = WatchFacePreviewCache.get(cacheKey)
+                val (meta, preview) = if (cached != null) {
+                    cached.metadata to cached.thumbnail
+                } else {
+                    val parsed = readMetadataAndPreview(context, docUri, 192)
+                    WatchFacePreviewCache.put(cacheKey, WatchFacePreviewCache.Entry(parsed.first, parsed.second))
+                    parsed
+                }
                 val displayTitle = meta.title().ifBlank { fileName.removeSuffix(".hwt") }
                 result += SavedWatchFaceItem(
                     id = docId,
@@ -528,9 +833,20 @@ private fun loadFromSafTree(context: Context, treeUriString: String): List<Saved
     }.getOrDefault(emptyList())
 }
 
+private fun loadHighResPreview(context: Context, item: SavedWatchFaceItem): Bitmap? {
+    item.documentUri?.let { uri ->
+        return readMetadataAndPreview(context, uri, 512).second
+    }
+    item.localFile?.let { file ->
+        return WatchFaceFileCatalog.readPreviewBytes(file)?.let { decodeSampledBitmap(it, 512) }
+    }
+    return null
+}
+
 private fun readMetadataAndPreview(
     context: Context,
     docUri: Uri,
+    maxDimPx: Int,
 ): Pair<WatchFaceFileCatalog.HwtMetadata, Bitmap?> {
     var meta = WatchFaceFileCatalog.HwtMetadata.EMPTY
     var bestPreviewScore = -1
@@ -561,7 +877,7 @@ private fun readMetadataAndPreview(
             }
         }
     }
-    return meta to bestPreviewBytes?.let { decodeThumbnail(it) }
+    return meta to bestPreviewBytes?.let { decodeSampledBitmap(it, maxDimPx) }
 }
 
 private fun previewEntryScore(lower: String): Int {
@@ -591,11 +907,11 @@ private fun readStreamBounded(stream: ZipInputStream, maxBytes: Int): ByteArray?
     return out.toByteArray()
 }
 
-private fun decodeThumbnail(bytes: ByteArray): Bitmap? = runCatching {
+private fun decodeSampledBitmap(bytes: ByteArray, maxDimPx: Int): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
-    while (bounds.outWidth / sample > 192 || bounds.outHeight / sample > 192) {
+    while (bounds.outWidth / sample > maxDimPx || bounds.outHeight / sample > maxDimPx) {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
