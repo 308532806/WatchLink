@@ -40,6 +40,7 @@ public final class WatchLinkModule extends XposedModule {
     private volatile OHealthUiBridge oHealthUiBridge;
     private volatile OHealthHrvBridge oHealthHrvBridge;
     private volatile InCallWatchAudioBridge inCallWatchAudioBridge;
+    private volatile HealthWatchCallHfpBridge healthWatchCallHfpBridge;
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
@@ -119,6 +120,9 @@ public final class WatchLinkModule extends XposedModule {
             purificationBridge = purification;
             purification.install(null);
             if (isHealthMain || isHealthAuxiliary) return;
+            if (profile.isReminderProcess(processName)) {
+healthWatchCallHfpBridge = HealthWatchCallHfpBridge.install(this, loader, openRemotePreferences());
+}
         }
         if (!isDaemon && !isMyDevicesCards && (profile == TargetProfile.CLOCK || profile == TargetProfile.CALENDAR
                 || profile == TargetProfile.UMS || profile == TargetProfile.HEALTH)) {
@@ -204,6 +208,7 @@ public final class WatchLinkModule extends XposedModule {
         if (healthSyncBridge != null) { healthSyncBridge.close(); healthSyncBridge = null; }
         if (oHealthHrvBridge != null) { oHealthHrvBridge.close(); oHealthHrvBridge = null; }
         if (inCallWatchAudioBridge != null) { inCallWatchAudioBridge.close(); inCallWatchAudioBridge = null; }
+if (healthWatchCallHfpBridge != null) { healthWatchCallHfpBridge.close(); healthWatchCallHfpBridge = null; }
         if (oHealthUiBridge != null) { oHealthUiBridge.close(); oHealthUiBridge = null; }
         if (healthSyncWatchIdentity != null) { healthSyncWatchIdentity.close(); healthSyncWatchIdentity = null; }
         XposedInterface.HookHandle boot = bootstrapHandle;
@@ -320,6 +325,9 @@ public final class WatchLinkModule extends XposedModule {
             purificationBridge = purification;
             purification.install(hostContext);
             if (isHealthMain || isHealthAuxiliary) return;
+if (profile.isReminderProcess(processName)) {
+healthWatchCallHfpBridge = HealthWatchCallHfpBridge.install(this, savedLoader, openRemotePreferences());
+}
         }
         ProbeLog.info("MODULE_HOT_RELOADED source=" + (isDaemon ? "DAEMON" : profile) + " api=" + getApiVersion());
         if (isDaemon) {
