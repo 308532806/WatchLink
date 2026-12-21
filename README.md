@@ -20,7 +20,7 @@
 
 1. **ColorOS 17 第三方手表通话音频切换**
    - 修复 ColorOS 17 系统通话界面仅允许 OPPO 自家手表切换通话音频的限制，恢复华为等第三方蓝牙手表的通话音频路由切换按钮。
-   - 仅注入系统通话界面（`com.android.incallui`），拦截 `OplusPhoneUtils.isSupportWatchSwitch` 放行已连接的蓝牙免提手表；**不 Hook `system_server`、无需重启手机、零后台线程/定时任务**，并完整保留来电默认听筒接听逻辑。
+   - 仅注入系统通话界面（`com.android.incallui`），拦截 `OplusPhoneUtils.isSupportWatchSwitch` 放行已连接的蓝牙免提手表；**不 Hook `system_server`、无需重启手机、零后台线程/定时任务**，并完整保留来电默认听筒接听逻辑。（自 v0.84.3 起，额外在华为运动健康 `:PhoneService` 中将 `incomingCallMessageExtendToHex` 附加的 HFP 连接设备数 TLV 归零，解决耳机+手表双连时无法切换通话音频的问题。）
 2. **表盘试用自动保存、本地表盘库与极速安装**
    - 点击表盘市场「试用」即自动转存解密后的完整 `.hwt` 文件，支持通过华为运动健康原生开发者通道自动安装为永久本地表盘，并提供**极速安装**模式。
    - 内置可视化**本地表盘库**，支持 64 项 LRU 缩略图缓存、高清预览弹窗、自定义保存目录与惰性 Hook 挂载（关闭开关时零注入开销）。
