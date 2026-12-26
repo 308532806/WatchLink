@@ -51,8 +51,6 @@ public final class WatchLinkModule extends XposedModule {
 
     @Override public void onSystemServerStarting(SystemServerStartingParam param) {
         if (Build.VERSION.SDK_INT < 34) return;
-        ApplicationInfo owner = getModuleApplicationInfo();
-        if (owner == null || owner.uid < 0 || !BuildConfig.APPLICATION_ID.equals(owner.packageName)) return;
         if (!scheduled.compareAndSet(false, true)) return;
         hostLoader = param.getClassLoader();
         systemAthenaSwipeKeepAliveBridge = SystemAthenaSwipeKeepAliveBridge.install(
