@@ -21,6 +21,7 @@ import io.github.watchlink.setup.WatchLinkPrefs
 import io.github.watchlink.ui.AppUpdateStatus
 import io.github.watchlink.ui.AppUpdateUiState
 import io.github.watchlink.ui.AppearanceMode
+import io.github.watchlink.ui.ThemeAccent
 import io.github.watchlink.ui.InterfaceStyle
 import io.github.watchlink.ui.HomeChecks
 import io.github.watchlink.ui.WatchLinkUiState
@@ -55,6 +56,7 @@ import kotlin.coroutines.resume
 internal object WatchLinkController {
     private const val UI_PREFS_NAME = "watchlink_ui_prefs_v1"
     private const val KEY_APPEARANCE_MODE = "appearance_mode"
+    private const val KEY_THEME_ACCENT = "theme_accent"
     private const val KEY_INTERFACE_STYLE = "interface_style"
     private const val KEY_PREDICTIVE_BACK_ENABLED = "predictive_back_enabled"
 
@@ -81,6 +83,7 @@ internal object WatchLinkController {
                 predictiveBackEnabled = uiPrefs.getBoolean(KEY_PREDICTIVE_BACK_ENABLED, true),
                 interfaceStyle = InterfaceStyle.fromPreference(uiPrefs.getString(KEY_INTERFACE_STYLE, null)),
                 appearanceMode = AppearanceMode.fromPreference(uiPrefs.getString(KEY_APPEARANCE_MODE, null)),
+                themeAccent = ThemeAccent.fromPreference(uiPrefs.getString(KEY_THEME_ACCENT, null)),
             )
             initialized = true
         }
@@ -138,6 +141,13 @@ internal object WatchLinkController {
         appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_APPEARANCE_MODE, mode.preferenceValue).apply()
         ui = ui.copy(appearanceMode = mode)
+    }
+
+    fun setThemeAccent(accent: ThemeAccent) {
+        if (ui.themeAccent == accent) return
+        appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_THEME_ACCENT, accent.preferenceValue).apply()
+        ui = ui.copy(themeAccent = accent)
     }
 
     fun setPredictiveBackEnabled(enable: Boolean) {

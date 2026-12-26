@@ -38,7 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.net.Uri
 import io.github.watchlink.BuildConfig
+import io.github.watchlink.WatchLinkController
 import io.github.watchlink.alarm.probe.TargetProfile
 import io.github.watchlink.healthsync.HealthSyncConfig
 import io.github.watchlink.notify.DisconnectNotificationQueue
@@ -97,6 +100,7 @@ internal data class AppUpdateUiState(
 internal data class WatchLinkUiState(
     val interfaceStyle: InterfaceStyle = InterfaceStyle.Default,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    val themeAccent: ThemeAccent = ThemeAccent.Default,
     val clockHost: ClockHostControl.Reply? = null,
     val calendarHost: CalendarHostControl.Reply? = null,
     val healthHost: HealthHostControl.Reply? = null,
@@ -576,7 +580,7 @@ internal fun WatchLinkScreen(
     onInterfaceStyleChange: (InterfaceStyle) -> Unit,
     onAppearanceModeChange: (AppearanceMode) -> Unit,
 ) {
-    InterfaceTheme(state.interfaceStyle, state.appearanceMode) {
+    InterfaceTheme(state.interfaceStyle, state.appearanceMode, state.themeAccent) {
         val scroll = rememberLazyListState()
         InterfaceScaffold(
             title = page.title,
@@ -590,9 +594,18 @@ internal fun WatchLinkScreen(
                     if (currentMsg != null) lastBanner = currentMsg
                     ExpandableSection(visible = currentMsg != null) {
                         lastBanner?.let { message ->
-                            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
-                                Card(Modifier.fillMaxWidth()) {
-                                    BasicComponent(title = message, endActions = { TextButton("知道了", onDismissMessage) })
+                            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)) {
+                                Card(Modifier.fillMaxWidth().clip(RoundedCornerShape(InterfaceDimens.cardCorner))) {
+                                    BasicComponent(
+                                        title = message,
+                                        endActions = {
+                                            ActionChip(
+                                                label = "知道了",
+                                                accentColor = WatchLinkPalette.accentFor(page),
+                                                onClick = onDismissMessage,
+                                            )
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -610,7 +623,7 @@ internal fun WatchLinkScreen(
                         when (page) {
                             WatchLinkPage.APPEARANCE -> {
                                 item("appearance-title") { SectionTitle("界面风格") }
-                                appearancePage(state.interfaceStyle, onInterfaceStyleChange, state.appearanceMode, onAppearanceModeChange)
+                                appearancePage(state.interfaceStyle, onInterfaceStyleChange, state.appearanceMode, onAppearanceModeChange, state.themeAccent, WatchLinkController::setThemeAccent)
                                 item("watch-card-image-title") { SectionTitle("自定义手表卡片图") }
                                 item("watch-card-image") {
                                     WatchImageSettings(state.scope?.remotePrefsSupported() == true,
@@ -766,20 +779,22 @@ private fun LazyListScope.homePage(
     val issues = state.checks?.issues(state.scope).orEmpty()
     item("status") { StatusCard(state, issues) { openPage(WatchLinkPage.DIAGNOSTICS) } }
     val groups = listOf(
-        "消息与提醒" to listOf(
+        "提醒与实况" to listOf(
             WatchLinkPage.REMINDERS to "手机闹钟、倒计时与日历强提醒",
             WatchLinkPage.LIVE to "流体云、实况通知与游戏闪回",
             WatchLinkPage.NOTIFICATIONS to "静默推送、防轰炸、同步清理与断连补发",
         ),
-        "场景与系统" to listOf(
-            WatchLinkPage.SLEEP to "入睡免打扰、停播媒体与短视频",
-            WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
-            WatchLinkPage.MY_DEVICES to "设备空间、通话切换手表音频与 Wi-Fi 同步",
-            WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
+        "连接与设备" to listOf(
+            WatchLinkPage.MY_DEVICES to "设备空间、通话切手表音频、划卡保活与 Wi-Fi 同步",
             WatchLinkPage.WATCH_FACE to "试用表盘自动保存与开发者本地安装",
         ),
-        "应用与诊断" to listOf(
-            WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）与返回手势",
+        "场景与省电" to listOf(
+            WatchLinkPage.SLEEP to "入睡免打扰、停播媒体与短视频",
+            WatchLinkPage.BATTERY to "手机与手表充电、低电量双向提醒",
+            WatchLinkPage.PURIFICATION to "释放闲置进程与精简后台任务",
+        ),
+        "外观与维护" to listOf(
+            WatchLinkPage.APPEARANCE to "界面风格（Miuix / COUI）、主题配色与返回手势",
             WatchLinkPage.GUIDE to "快速配置、作用域说明与常见问题",
             WatchLinkPage.DIAGNOSTICS to "运行状态、待测试功能、热重载与日志导出",
             WatchLinkPage.ABOUT to (state.appUpdate.release?.takeIf { ReleaseUpdateModel.isNewer(it.versionName(), BuildConfig.VERSION_NAME) }
@@ -881,8 +896,20 @@ private fun StatusCard(
             else -> "等待宿主响应"
         }
     }
+    val watchLine = state.healthHost?.takeIf { it.reachable() && it.watchConnected() }?.let { h ->
+        buildList {
+            if (h.watchName().isNotEmpty()) add(h.watchName()) else add("手表已连接")
+            if (h.watchBattery() >= 0) {
+                add(if (h.watchCharging()) "充电中 ${h.watchBattery()}%" else "电量 ${h.watchBattery()}%")
+            }
+        }.joinToString(" · ")
+    }
     val summary = when (level) {
-        SetupLevel.READY -> if (enabledCount > 0) "模块与宿主运行正常 · 轻触查看诊断" else "模块已连接，可按需开启功能"
+        SetupLevel.READY -> when {
+            watchLine != null -> "$watchLine · 轻触查看诊断"
+            enabledCount > 0 -> "模块与宿主运行正常 · 轻触查看诊断"
+            else -> "模块已连接，可按需开启功能"
+        }
         SetupLevel.ATTENTION -> "轻触查看详情与处理建议"
         SetupLevel.MISSING_SCOPE -> "轻触前往配置 LSPosed 作用域"
         SetupLevel.PENDING -> "轻触查看宿主与连接状态"
@@ -897,7 +924,7 @@ private fun StatusCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(InterfaceDimens.cardCorner))
             .background(hero.brush)
             .clickable(
                 role = Role.Button,
@@ -1089,6 +1116,10 @@ private fun LazyListScope.livePage(
                 HorizontalDivider()
                 SwitchRow("独立同步配送流体云", deliverySummary, state.effectiveIndependentDelivery,
                     state.canToggleIndependentDelivery, onIndependentDeliveryEnable)
+            }
+            if (liveEnabled && health?.reachable() == true) {
+                HorizontalDivider()
+                BasicComponent(title = "通道与最近状态", summary = liveDiagnosticsText(health))
             }
             if (liveEnabled && lastSkip.isNotEmpty()) {
                 HorizontalDivider()
@@ -2169,10 +2200,11 @@ private fun LazyListScope.diagnosticsPage(
                     testStateSummary(testState, health.testDispatchMode(), health.testActionSource())
                 },
                 endActions = {
+                    val accentColor = if (LocalAppearanceDark.current) LocalThemeAccent.current.swatchDark else LocalThemeAccent.current.swatchLight
                     if (testRunning) {
-                        TextButton("结束", onCancelTest, enabled = !state.testing)
+                        ActionChip("结束", InterfaceColors.error, onCancelTest, enabled = !state.testing)
                     } else {
-                        TextButton("发送", onStartTest, enabled = !state.testing && health?.reachable() == true)
+                        ActionChip("发送", accentColor, onStartTest, enabled = !state.testing && health?.reachable() == true)
                     }
                 }
             )
@@ -2185,10 +2217,11 @@ private fun LazyListScope.diagnosticsPage(
                     liveTestStateSummary(liveTestState, health.liveDispatchMode())
                 },
                 endActions = {
+                    val accentColor = if (LocalAppearanceDark.current) LocalThemeAccent.current.swatchDark else LocalThemeAccent.current.swatchLight
                     if (liveTestRunning) {
-                        TextButton("结束", onCancelLiveTest, enabled = !state.liveTesting)
+                        ActionChip("结束", InterfaceColors.error, onCancelLiveTest, enabled = !state.liveTesting)
                     } else {
-                        TextButton("发送", onStartLiveTest, enabled = !state.liveTesting && health?.reachable() == true)
+                        ActionChip("发送", accentColor, onStartLiveTest, enabled = !state.liveTesting && health?.reachable() == true)
                     }
                 }
             )
@@ -2572,7 +2605,12 @@ private fun LazyListScope.aboutPage(
             HorizontalDivider()
             Menu("GitHub 项目主页", ReleaseUpdateModel.REPO_URL, onGitHub)
             HorizontalDivider()
-            Menu("作者酷安主页", "查看更新日志与问题反馈", onCoolapk)
+            val ctx = LocalContext.current
+            Menu("上游原项目", ReleaseUpdateModel.UPSTREAM_REPO_URL) {
+                runCatching {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ReleaseUpdateModel.UPSTREAM_REPO_URL)))
+                }
+            }
         }
     }
 }
@@ -2661,12 +2699,13 @@ private fun UpdateCheckSection(
                         .background(InterfaceColors.surfaceContainerHighest),
                 ) {
                     if (fraction > 0f) {
+                        val barColor = if (LocalAppearanceDark.current) LocalThemeAccent.current.swatchDark else LocalThemeAccent.current.swatchLight
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(fraction)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(InterfaceColors.primary),
+                                .background(barColor),
                         )
                     }
                 }

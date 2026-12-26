@@ -589,7 +589,7 @@ private fun WatchFacePreviewDialog(
     }
 
     Dialog(onDismissRequest = onDismiss) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -604,14 +604,14 @@ private fun WatchFacePreviewDialog(
                         contentDescription = item.displayTitle,
                         modifier = Modifier
                             .size(180.dp)
-                            .clip(RoundedCornerShape(24.dp)),
+                            .clip(RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Fit,
                     )
                 } else {
                     Box(
                         modifier = Modifier
                             .size(140.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(InterfaceColors.surfaceContainerHighest),
                         contentAlignment = Alignment.Center,
                     ) {

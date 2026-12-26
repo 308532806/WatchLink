@@ -1,17 +1,28 @@
 package io.github.watchlink.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 
 internal fun LazyListScope.appearancePage(
     selected: InterfaceStyle,
     onSelect: (InterfaceStyle) -> Unit,
     mode: AppearanceMode,
     onModeSelect: (AppearanceMode) -> Unit,
+    accent: ThemeAccent = ThemeAccent.Default,
+    onAccentSelect: (ThemeAccent) -> Unit = {},
 ) {
     item("interface-style") {
         Card(Modifier.fillMaxWidth().selectableGroup()) {
@@ -45,6 +56,37 @@ internal fun LazyListScope.appearancePage(
                         onClick = { onModeSelect(choice) },
                     ),
                     endActions = { RadioIndicator(mode == choice) },
+                )
+            }
+        }
+    }
+    item("theme-accent-title") { SectionTitle("主题配色") }
+    item("theme-accent") {
+        Card(Modifier.fillMaxWidth().selectableGroup()) {
+            ThemeAccent.entries.forEachIndexed { index, choice ->
+                if (index > 0) HorizontalDivider()
+                BasicComponent(
+                    title = choice.title,
+                    summary = choice.summary,
+                    modifier = Modifier.selectable(
+                        selected = accent == choice,
+                        role = Role.RadioButton,
+                        onClick = { onAccentSelect(choice) },
+                    ),
+                    endActions = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (LocalAppearanceDark.current) choice.swatchDark else choice.swatchLight),
+                            )
+                            RadioIndicator(accent == choice)
+                        }
+                    },
                 )
             }
         }

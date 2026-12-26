@@ -13,8 +13,9 @@ import java.util.regex.Pattern;
  * and China-mainland GitHub CDN endpoint builder for WatchLink's on-demand update checker.
  */
 public final class ReleaseUpdateModel {
-    public static final String GITHUB_OWNER = "maimaiguanfan";
+    public static final String GITHUB_OWNER = "308532806";
     public static final String GITHUB_REPO = "WatchLink";
+    public static final String UPSTREAM_REPO_URL = "https://github.com/maimaiguanfan/WatchLink";
     public static final String REPO_URL = "https://github.com/" + GITHUB_OWNER + "/" + GITHUB_REPO;
     public static final String RELEASES_PAGE_URL = REPO_URL + "/releases";
     public static final String LATEST_API_URL =

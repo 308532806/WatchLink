@@ -16,7 +16,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -24,13 +26,28 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 // actual library component and its defaults, including typography and interaction.
 private val LocalInterfaceStyle = staticCompositionLocalOf { InterfaceStyle.Default }
 internal val LocalAppearanceDark = staticCompositionLocalOf { false }
+internal val LocalThemeAccent = staticCompositionLocalOf { ThemeAccent.Default }
 private val useCoui: Boolean
     @Composable get() = LocalInterfaceStyle.current == InterfaceStyle.COUI
 
+internal object InterfaceDimens {
+    val cardCorner: Dp
+        @Composable get() = if (useCoui) 16.dp else 18.dp
+}
+
 @Composable
-internal fun InterfaceTheme(style: InterfaceStyle, mode: AppearanceMode, content: @Composable () -> Unit) {
+internal fun InterfaceTheme(
+    style: InterfaceStyle,
+    mode: AppearanceMode,
+    accent: ThemeAccent = ThemeAccent.Default,
+    content: @Composable () -> Unit,
+) {
     val dark = mode.isDark(isSystemInDarkTheme())
-    CompositionLocalProvider(LocalInterfaceStyle provides style, LocalAppearanceDark provides dark) {
+    CompositionLocalProvider(
+        LocalInterfaceStyle provides style,
+        LocalAppearanceDark provides dark,
+        LocalThemeAccent provides accent,
+    ) {
         if (useCoui) {
             COUITheme(
                 colors = if (dark) io.github.suqi8.coui.kmp.theme.darkColorScheme()

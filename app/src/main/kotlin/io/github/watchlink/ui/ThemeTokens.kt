@@ -40,19 +40,20 @@ internal object WatchLinkPalette {
     @Composable
     fun heroReadyRunning(): HeroStyle {
         val dark = LocalAppearanceDark.current
+        val accent = LocalThemeAccent.current
         return if (dark) {
             HeroStyle(
-                brush = Brush.horizontalGradient(listOf(Color(0xFF103329), Color(0xFF184A3B))),
-                content = Color(0xFFEAF8F3),
-                subContent = Color(0xFFB7DDD0),
-                iconContainer = Color(0xFF5CE0B8).copy(alpha = 0.16f),
-                iconTint = Color(0xFF5CE0B8),
-                badgeContainer = Color(0xFF5CE0B8).copy(alpha = 0.18f),
-                badgeContent = Color(0xFF7BEAC8),
+                brush = Brush.horizontalGradient(listOf(accent.heroDarkStart, accent.heroDarkEnd)),
+                content = Color(0xFFF3F6FA),
+                subContent = Color(0xFFD2DCE8),
+                iconContainer = accent.heroDarkTint.copy(alpha = 0.16f),
+                iconTint = accent.heroDarkTint,
+                badgeContainer = accent.heroDarkTint.copy(alpha = 0.18f),
+                badgeContent = accent.heroDarkBadgeText,
             )
         } else {
             HeroStyle(
-                brush = Brush.horizontalGradient(listOf(Color(0xFF127A5E), Color(0xFF1FA382))),
+                brush = Brush.horizontalGradient(listOf(accent.heroLightStart, accent.heroLightEnd)),
                 content = Color.White,
                 subContent = Color.White.copy(alpha = 0.88f),
                 iconContainer = Color.White.copy(alpha = 0.18f),
@@ -168,10 +169,13 @@ internal object WatchLinkPalette {
     }
 
     @Composable
-    fun activePillColors(): Pair<Color, Color> = if (LocalAppearanceDark.current) {
-        Color(0xFF153A2F) to Color(0xFF5CE0B8)
-    } else {
-        Color(0xFFE6F6EF) to Color(0xFF127A5E)
+    fun activePillColors(): Pair<Color, Color> {
+        val accent = LocalThemeAccent.current
+        return if (LocalAppearanceDark.current) {
+            accent.pillDarkBg to accent.pillDarkText
+        } else {
+            accent.pillLightBg to accent.pillLightText
+        }
     }
 
     @Composable
@@ -254,19 +258,21 @@ internal fun ActionChip(
     accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     backgroundColor: Color = InterfaceColors.surfaceContainerHighest,
 ) {
+    val labelColor = if (enabled) accentColor else InterfaceColors.onSurfaceVariantSummary.copy(alpha = 0.45f)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(backgroundColor)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = accentColor,
+            color = labelColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )

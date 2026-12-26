@@ -790,8 +790,14 @@ public final class PantanalFluidParser {
                     right = appendMissing(firstNonEmptyStr(right, text), left, queue);
             }
             case DELIVERY -> {
-                // Reuse supplied display fields unchanged; synthesize only for structured COMMON_EVENT rows without display text.
-                if (title.isEmpty() && text.isEmpty()) {
+                String etaText = firstNonEmpty(flat, "etaText");
+                if (!etaText.isEmpty() && !display.contains(etaText) && !status.contains(etaText)
+                        && !DELIVERY_ETA.matcher(display + " " + status).find()) {
+                    if (text.isEmpty()) fallbackText = join(status, etaText);
+                    else text = join(text, etaText);
+                } else if (title.isEmpty() && text.isEmpty() && status.isEmpty()
+                        && right.isEmpty() && etaText.isEmpty() && fallbackText.isEmpty()) {
+                    // Reuse supplied display fields unchanged; synthesize only for structured COMMON_EVENT rows without display text.
                     fallbackTitle = firstNonEmptyStr(fallbackTitle, "外卖订单");
                     String eta = formatArrivalClock(flat);
                     String stage = inferStructuredDeliveryStage(progress, eta);
@@ -804,12 +810,6 @@ public final class PantanalFluidParser {
                     }
                     if (fillLeft) left = fallbackTitle;
                     if (fillRight) right = !eta.isEmpty() ? ("预计" + eta) : stage;
-                }
-                String eta = firstNonEmpty(flat, "etaText");
-                if (!eta.isEmpty() && !display.contains(eta) && !status.contains(eta)
-                        && !DELIVERY_ETA.matcher(display + " " + status).find()) {
-                    if (text.isEmpty()) fallbackText = join(fallbackText.isEmpty() ? status : fallbackText, eta);
-                    else text = join(text, eta);
                 }
             }
         }
