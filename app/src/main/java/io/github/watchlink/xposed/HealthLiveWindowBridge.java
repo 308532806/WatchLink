@@ -1034,7 +1034,7 @@ final class HealthLiveWindowBridge {
         if (!featuresActive && !hasState) return;
         delivery.prune(now);
         pumpDelivery();
-        if (featuresActive && Boolean.TRUE.equals(watchConnected)) {
+        if (featuresActive && hasState && Boolean.TRUE.equals(watchConnected)) {
             requestSourceRefresh();
         }
         for (LiveWindowPayload change : pickupSources.expire(SystemClock.elapsedRealtime(), LiveWindowTracker.DEFAULT_ORPHAN_TIMEOUT_MS))
