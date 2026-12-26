@@ -236,7 +236,7 @@ final class HealthPurificationScheduling implements AutoCloseable {
                     else forget("cancel:" + entry.getKey());
                 }
             }
-        }, 300, 300, TimeUnit.SECONDS);
+        }, 1800, 1800, TimeUnit.SECONDS);
     }
 
     private boolean rearmToken(HealthPurificationConfig config) {
