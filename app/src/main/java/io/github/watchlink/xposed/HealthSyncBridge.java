@@ -46,9 +46,11 @@ final class HealthSyncBridge implements AutoCloseable {
     private volatile boolean closed;
     private BroadcastReceiver receiver,sourceRefresh;
     private java.util.concurrent.ScheduledFuture<?> pendingWake,pendingHistory;
+    private java.util.concurrent.ScheduledFuture<?> periodicSync;
     private long pendingWakeAt;
     private String cycleOwner = "";
     private final SharedPreferences.OnSharedPreferenceChangeListener syncChanges = (prefs, key) -> {
+        updatePeriodicSync();
         if (HealthSyncConfig.ENABLED.equals(key) && HealthSyncConfig.mask(prefs) != 0) requestSoon(true);
     };
     private volatile long lastAttempt,lastSourceSignal;
@@ -135,11 +137,23 @@ final class HealthSyncBridge implements AutoCloseable {
             worker.schedule(()->{if(!closed&&HealthSyncConfig.mask(app,settings)!=0)io.github.watchlink.healthsync.HealthSyncWake.send(app);},1500,TimeUnit.MILLISECONDS);
         }};app.registerReceiver(sourceRefresh,new IntentFilter("com.huawei.hihealth.action_data_refresh"),Context.RECEIVER_NOT_EXPORTED);}
         if(!huawei && settings != null) settings.registerOnSharedPreferenceChangeListener(syncChanges);
-        if(!huawei) worker.scheduleWithFixedDelay(()-> {
-            if(closed||HealthSyncConfig.mask(app,settings)==0||!working.compareAndSet(false,true)) return;
-            try { sync(false); } catch(Exception e) { saveStatus(failure(e)); } finally { working.set(false); }
-        },2,15*60,TimeUnit.SECONDS);
+        if (!huawei) updatePeriodicSync();
         ProbeLog.info("HEALTH_SYNC_READY source=" + (huawei ? "HUAWEI" : "OHEALTH"));
+    }
+
+    private synchronized void updatePeriodicSync() {
+        if (closed || huawei || HealthSyncConfig.mask(app, settings) == 0) {
+            if (periodicSync != null) {
+                periodicSync.cancel(false);
+                periodicSync = null;
+            }
+            return;
+        }
+        if (periodicSync != null && !periodicSync.isCancelled() && !periodicSync.isDone()) return;
+        periodicSync = worker.scheduleWithFixedDelay(() -> {
+            if (closed || HealthSyncConfig.mask(app, settings) == 0 || !working.compareAndSet(false, true)) return;
+            try { sync(false); } catch (Exception e) { saveStatus(failure(e)); } finally { working.set(false); }
+        }, 2, 15 * 60, TimeUnit.SECONDS);
     }
 
     private synchronized void requestSoon(boolean userRefresh) {
@@ -352,6 +366,7 @@ final class HealthSyncBridge implements AutoCloseable {
         if (!huawei && settings != null) try { settings.unregisterOnSharedPreferenceChangeListener(syncChanges); } catch (RuntimeException ignored) {}
 
         closed = true;
+        updatePeriodicSync();
         if(phoneSources!=null)phoneSources.close();
         if (receiver != null) try { app.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
         if(sourceRefresh!=null)try{app.unregisterReceiver(sourceRefresh);}catch(RuntimeException ignored){}
