@@ -196,7 +196,7 @@ internal fun WatchLinkHostScreen(
         onCancelTest = { WatchLinkController.runHealthTest(HealthHostControl.CANCEL_TEST) },
         onStartLiveTest = { WatchLinkController.runLiveTest(HealthHostControl.TEST_LIVE_WINDOW) },
         onCancelLiveTest = { WatchLinkController.runLiveTest(HealthHostControl.CANCEL_LIVE_WINDOW) },
-        onShare = { WatchLinkController.prepareDiagnosticsForSave { fileName -> saveDiagnosticsLauncher.launch(fileName) } },
+        onShare = { WatchLinkController.prepareDiagnosticsForSave(activity) { fileName -> saveDiagnosticsLauncher.launch(fileName) } },
         onPredictiveBackEnable = WatchLinkController::setPredictiveBackEnabled,
         onInterfaceStyleChange = WatchLinkController::setInterfaceStyle,
         onAppearanceModeChange = WatchLinkController::setAppearanceMode,
