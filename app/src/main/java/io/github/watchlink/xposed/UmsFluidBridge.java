@@ -42,7 +42,7 @@ final class UmsFluidBridge {
     private static final Uri DECISION_SYSUI_URI =
             Uri.parse("content://com.oplus.pantanal.ums.decision/systemui/services");
     private static final String DECISION_KEY_PREFIX = "ums:";
-    private static final int MAX_PROTO_BYTES = 65_536;
+    private static final int MAX_PROTO_BYTES = 262_144;
     private static final long DEBOUNCE_SYNC_MS = 280L;
 
     private final Context app;
@@ -290,17 +290,20 @@ final class UmsFluidBridge {
             if (c != null) {
                 int service = colIndex(c, "serviceId", "service_id");
                 int instance = colIndex(c, "serviceInstanceId", "service_instance_id");
+                int fallbackInstance = colIndex(c, "instanceId", "instance_id");
                 int host = colIndex(c, "hostPackage", "host_package");
                 int domain = colIndex(c, "domain"), subDomain = colIndex(c, "subDomain", "sub_domain");
                 int business = colIndex(c, "businessData", "business_data"), param = colIndex(c, "param");
                 int available = colIndex(c, "available");
-                if (service >= 0 && instance >= 0) {
+                if (service >= 0 && (instance >= 0 || fallbackInstance >= 0)) {
                     complete = true;
                     // Scan the entire cursor. Historical/unrelated rows consume no card capacity.
                     while (c.moveToNext()) {
                         if (readLong(c, available) == 0) continue;
+                        String instanceValue = readString(c, instance);
+                        if (instanceValue.isEmpty()) instanceValue = readString(c, fallbackInstance);
                         PantanalFluidParser.Capture capture = PantanalFluidParser.captureDecisionRow(
-                                readLong(c, service), readString(c, instance), readString(c, host),
+                                readLong(c, service), instanceValue, readString(c, host),
                                 readString(c, domain), readString(c, subDomain), readString(c, business), readString(c, param));
                         if (capture.payload() != null) capture = new PantanalFluidParser.Capture(capture.stableKey(),
                                 capture.payload().withObservation(now), capture.excluded());
@@ -420,6 +423,7 @@ final class UmsFluidBridge {
             Method m = proto.getClass().getMethod("getData");
             Object v = m.invoke(proto);
             if (v instanceof String s) return s;
+            if (v instanceof byte[] rawBytes) return decodeMaybeCompressed(rawBytes);
             if (v != null) {
                 byte[] bytes = (byte[]) v.getClass().getMethod("toByteArray").invoke(v);
                 return decodeMaybeCompressed(bytes);
@@ -433,6 +437,7 @@ final class UmsFluidBridge {
             Method m = proto.getClass().getMethod(getter);
             Object v = m.invoke(proto);
             if (v == null) return null;
+            if (v instanceof byte[] rawBytes) return decodeMaybeCompressed(rawBytes);
             byte[] bytes = (byte[]) v.getClass().getMethod("toByteArray").invoke(v);
             return decodeMaybeCompressed(bytes);
         } catch (Throwable ignored) {
