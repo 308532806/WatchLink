@@ -38,6 +38,7 @@ final class SystemAthenaSwipeKeepAliveBridge {
     private final CopyOnWriteArrayList<XposedInterface.HookHandle> loaderHandles = new CopyOnWriteArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean killHookInstalled = new AtomicBoolean();
+    private final AtomicBoolean loaderCompleted = new AtomicBoolean();
 
     private SystemAthenaSwipeKeepAliveBridge(XposedModule module, SharedPreferences remotePrefs) {
         this.module = module;
@@ -50,6 +51,7 @@ final class SystemAthenaSwipeKeepAliveBridge {
         SystemAthenaSwipeKeepAliveBridge bridge = new SystemAthenaSwipeKeepAliveBridge(module, remotePrefs);
         bridge.logInfo("ATHENA_SWIPE_KEEPALIVE_INIT loader=" + (systemLoader != null));
         if (systemLoader != null && bridge.tryHookAthena(systemLoader)) {
+            bridge.loaderCompleted.set(true);
             return bridge;
         }
         bridge.armOneShotClassLoaderHook(systemLoader);
@@ -70,15 +72,15 @@ final class SystemAthenaSwipeKeepAliveBridge {
             }
             XposedInterface.HookHandle handle = builder.intercept(chain -> {
                 Object result = chain.proceed();
-                if (closed.get() || killHookInstalled.get() || !(result instanceof ClassLoader cl)) {
+                if (closed.get() || loaderCompleted.get() || !(result instanceof ClassLoader cl)) {
                     return result;
                 }
                 Object self = chain.getThisObject();
                 if (self != null) {
                     try {
                         Object pkg = getPackageName.invoke(self);
-                        if (ATHENA_PKG.equals(pkg) && tryHookAthena(cl)) {
-                            unhookLoaderHandles();
+                        if (ATHENA_PKG.equals(pkg)) {
+                            onAthenaClassLoaderObserved(cl);
                         }
                     } catch (ReflectiveOperationException | RuntimeException ignored) {
                     }
@@ -103,12 +105,12 @@ final class SystemAthenaSwipeKeepAliveBridge {
                 }
                 XposedInterface.HookHandle handle = builder.intercept(chain -> {
                     Object result = chain.proceed();
-                    if (closed.get() || killHookInstalled.get()) return result;
+                    if (closed.get() || loaderCompleted.get()) return result;
                     Object dexPathObj = chain.getArg(0);
                     if (dexPathObj instanceof String dexPath && isAthenaDexPath(dexPath)) {
                         Object self = chain.getThisObject();
-                        if (self instanceof ClassLoader cl && tryHookAthena(cl)) {
-                            unhookLoaderHandles();
+                        if (self instanceof ClassLoader cl) {
+                            onAthenaClassLoaderObserved(cl);
                         }
                     }
                     return result;
@@ -129,12 +131,12 @@ final class SystemAthenaSwipeKeepAliveBridge {
             }
             XposedInterface.HookHandle handle = builder.intercept(chain -> {
                 Object result = chain.proceed();
-                if (closed.get() || killHookInstalled.get()) return result;
+                if (closed.get() || loaderCompleted.get()) return result;
                 Object dexPathObj = chain.getArg(0);
                 if (dexPathObj instanceof String dexPath && isAthenaDexPath(dexPath)) {
                     Object self = chain.getThisObject();
-                    if (self instanceof ClassLoader cl && tryHookAthena(cl)) {
-                        unhookLoaderHandles();
+                    if (self instanceof ClassLoader cl) {
+                        onAthenaClassLoaderObserved(cl);
                     }
                 }
                 return result;
@@ -145,7 +147,21 @@ final class SystemAthenaSwipeKeepAliveBridge {
             logError("ATHENA_SWIPE_KEEPALIVE_ADDDEX_FAILED", error);
         }
 
+        if (killHookInstalled.get() || loaderCompleted.get() || closed.get()) {
+            unhookLoaderHandles();
+            return;
+        }
         logInfo("ATHENA_SWIPE_KEEPALIVE_LOADER_ARMED count=" + loaderHandles.size());
+    }
+
+    private void onAthenaClassLoaderObserved(ClassLoader loader) {
+        if (!loaderCompleted.compareAndSet(false, true)) return;
+        try {
+            tryHookAthena(loader);
+        } finally {
+            // Always detach one-shot loader hooks once Athena.apk is inspected, even on future OTA mismatch.
+            unhookLoaderHandles();
+        }
     }
 
     private boolean tryHookAthena(ClassLoader loader) {
@@ -282,6 +298,7 @@ final class SystemAthenaSwipeKeepAliveBridge {
 
     void close() {
         if (!closed.compareAndSet(false, true)) return;
+        loaderCompleted.set(true);
         unhookLoaderHandles();
         XposedInterface.HookHandle handle = killHandle;
         killHandle = null;
@@ -292,5 +309,6 @@ final class SystemAthenaSwipeKeepAliveBridge {
             }
         }
         killHookInstalled.set(false);
+        athenaLoader = null;
     }
 }
