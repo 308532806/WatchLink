@@ -66,6 +66,7 @@ internal object WatchLinkController {
     private var resumedActivities = 0
     private var pollJob: Job? = null
     private var updateJob: Job? = null
+    private var pendingDiagnosticReport: String? = null
 
     private var currentUi by mutableStateOf(WatchLinkUiState())
     var ui: WatchLinkUiState
@@ -1916,6 +1917,8 @@ internal object WatchLinkController {
             }
         }
     }
+    fun prepareDiagnosticsForSave(onReady: (String) -> Unit) { if (ui.sharing) return; ui = ui.copy(sharing = true); scope.launch { var readyName: String? = null; try { val (report, fileName) = withContext(Dispatchers.IO) { DiagnosticShare.buildReport(appContext) to DiagnosticShare.defaultFileName() }; pendingDiagnosticReport = report; readyName = fileName } catch (e: CancellationException) { pendingDiagnosticReport = null; throw e } catch (_: Exception) { pendingDiagnosticReport = null; ui = ui.copy(message = "未能准备诊断日志，请重试。") } finally { ui = ui.copy(sharing = false) }; if (readyName != null) { onReady(readyName) } } }
+    fun savePreparedDiagnostics(uri: android.net.Uri?) { val report = pendingDiagnosticReport; pendingDiagnosticReport = null; if (uri == null || report == null) return; ui = ui.copy(sharing = true); scope.launch { try { withContext(Dispatchers.IO) { DiagnosticShare.writeReport(appContext, uri, report) }; ui = ui.copy(message = "脱敏诊断日志已保存到所选目录。") } catch (e: CancellationException) { throw e } catch (_: Exception) { ui = ui.copy(message = "保存诊断日志失败，请重试。") } finally { ui = ui.copy(sharing = false) } } }
 
     private fun launchIfAvailable(activity: Activity, intent: Intent): Boolean = try {
         activity.startActivity(intent)
