@@ -281,7 +281,12 @@ final class UmsFluidBridge {
     }
 
     private void syncDecisionSnapshotOnWorker(String requestToken) {
-        if (!installed || !anyLiveFeatureEnabled()) return;
+        if (!installed) return;
+        // Health only sends authenticated REFRESH_V3 when live window is enabled; heal missing UMS local fallback.
+        if (requestToken != null && !settings.isLiveWindowEnabled()) {
+            settings.setLocalLiveWindowFallback(true);
+        }
+        if (!anyLiveFeatureEnabled()) return;
         io.github.watchlink.live.UmsDecisionScan collector = new io.github.watchlink.live.UmsDecisionScan(this::isPayloadEnabled,
                 key -> tracker.isActive(key) || sourcesState.known(key));
         long now = SystemClock.elapsedRealtime();
@@ -301,7 +306,10 @@ final class UmsFluidBridge {
                     while (c.moveToNext()) {
                         if (readLong(c, available) == 0) continue;
                         String instanceValue = readString(c, instance);
-                        if (instanceValue.isEmpty()) instanceValue = readString(c, fallbackInstance);
+                        if (instanceValue.isEmpty() || "0".equals(instanceValue)) {
+                            String fb = readString(c, fallbackInstance);
+                            if (!fb.isEmpty() && !"0".equals(fb)) instanceValue = fb;
+                        }
                         PantanalFluidParser.Capture capture = PantanalFluidParser.captureDecisionRow(
                                 readLong(c, service), instanceValue, readString(c, host),
                                 readString(c, domain), readString(c, subDomain), readString(c, business), readString(c, param));

@@ -328,4 +328,36 @@ public class PantanalFluidParserTest {
         assertTrue(closedGame.get(0).isGameFlashback());
         assertEquals(0, tracker.activeCount());
     }
+
+    @Test public void parsesJdTakeoutStructuredCommonEventDecisionRow() {
+        String param = """
+                {
+                  "eventCode": "14101",
+                  "serviceType": "takeout",
+                  "serviceProvider": "com.jingdong.app.mall",
+                  "eventName": "COMMON_EVENT",
+                  "serviceInstanceId": "481600",
+                  "eventBody": "{\\\"arriveTime\\\":1798279080000,\\\"brand\\\":\\\"京东外卖\\\",\\\"deliveryType\\\":0,\\\"eventType\\\":1,\\\"nodes\\\":\\\"[接单, 取货, 送达]\\\",\\\"progress\\\":75.0,\\\"serviceId\\\":\\\"jdApp\\\",\\\"serviceInstanceId\\\":\\\"481600\\\",\\\"serviceProvider\\\":\\\"com.jingdong.app.mall\\\",\\\"serviceType\\\":\\\"takeout\\\",\\\"status\\\":5}"
+                }
+                """;
+        LiveWindowPayload p = PantanalFluidParser.parseDecisionRow(
+                536878631L, "0", "com.coloros.sceneservice",
+                "", "takeout", "{}", param);
+        assertNotNull(p);
+        assertEquals(LiveWindowPayload.SOURCE_UMS, p.source());
+        assertEquals("ums:536878631:481600", p.stableKey());
+        assertEquals("com.jingdong.app.mall", p.packageName());
+        assertEquals(LiveWindowPayload.EVENT_DELIVERY, p.eventType());
+        assertEquals("京东外卖", p.title());
+        assertTrue(p.text().startsWith("配送中 · 预计 "));
+        assertTrue(p.text().endsWith(" 送达"));
+        assertEquals("京东外卖", p.capsuleTitle());
+        assertTrue(p.capsuleContent().startsWith("预计"));
+        assertEquals(75, p.progress());
+
+        // Promo takeout card with display title must still be rejected.
+        assertNull(PantanalFluidParser.parseDecisionRow(
+                536878695L, "promo-1", "com.coloros.assistantscreen",
+                "", "takeout", "{\"fluidTitle\":\"外卖优惠券\",\"progress\":25}", ""));
+    }
 }

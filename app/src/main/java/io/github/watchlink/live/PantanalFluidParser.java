@@ -1,5 +1,8 @@
 package io.github.watchlink.live;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -29,7 +32,7 @@ public final class PantanalFluidParser {
     }
 
     private static final Set<String> SOURCE_PACKAGE_FIELDS = Set.of(
-            "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "pkgName", "packageName");
+            "hostPackage", "host_package", "launchPackage", "targetPackage", "appPackage", "serviceProvider", "pkgName", "packageName");
 
     private static final Set<String> IDENTITY_FIELDS = Set.of("serviceId", "service_id", "serviceInstanceId", "instanceId");
 
@@ -75,6 +78,7 @@ public final class PantanalFluidParser {
             "com.oplus.pantanal.ums",
             "com.oplus.exsystemservice",
             "com.oplus.sceneservice",
+            "com.coloros.sceneservice",
             "com.oplus.cardservice"
     );
 
@@ -111,6 +115,7 @@ public final class PantanalFluidParser {
             "(?:登机口|检票口|行李转盘|行李盘|站台)\\s*(?:已)?(?:变更为|改为|更改为|调整为|改至|为)?\\s*[:：]?\\s*"
                     + "([A-Za-z]{0,3}\\d{1,4}[A-Za-z]?)(?![A-Za-z0-9])");
     private static final Pattern CLOCK_TEXT = Pattern.compile("(?<!\\d)(?:[01]?\\d|2[0-3])[:：][0-5]\\d(?!\\d)");
+    private static final DateTimeFormatter ETA_CLOCK_FMT = DateTimeFormatter.ofPattern("HH:mm");
 
     private enum SceneKind {
         PICK_UP, TAXI, QUEUE, DELIVERY, FLIGHT, TRAIN, MOVIE, GAME_FLASHBACK, NAVIGATION
@@ -139,12 +144,19 @@ public final class PantanalFluidParser {
             String paramJson) {
         Fields flat = displayLayers(businessDataJson, paramJson);
 
+        String effectiveInstance = safe(serviceInstanceId).trim();
+        if (effectiveInstance.isEmpty() || "0".equals(effectiveInstance)) {
+            String fromFields = flat.ambiguous.contains("serviceInstanceId") ? "" : identifier(flat, "serviceInstanceId");
+            if (!fromFields.isEmpty() && !"0".equals(fromFields)) {
+                effectiveInstance = fromFields;
+            }
+        }
         flat.putIfAbsent("serviceId", serviceId);
-        flat.putIfAbsent("serviceInstanceId", safe(serviceInstanceId));
+        flat.putIfAbsent("serviceInstanceId", effectiveInstance);
         String launchPkg = targetPackage(flat);
         String resolvedPkg = pickDisplayPackage(launchPkg, hostPackage);
-        String stableKey = buildDecisionStableKey(serviceId, serviceInstanceId, resolvedPkg);
-        if (safe(serviceInstanceId).isBlank() && !flat.ambiguous.contains("orderId")) {
+        String stableKey = buildDecisionStableKey(serviceId, effectiveInstance, resolvedPkg);
+        if (effectiveInstance.isBlank() && !flat.ambiguous.contains("orderId")) {
             String order = identifier(flat, "orderId");
             if (!order.isEmpty() && isConcretePackage(resolvedPkg))
                 stableKey = "ums:order:" + DeliveryIdentity.digest(serviceId + "\0" + resolvedPkg + "\0" + order);
@@ -432,7 +444,7 @@ public final class PantanalFluidParser {
 
     private static String targetPackage(Fields flat) {
         String chosen = "";
-        for (String key : List.of("launchPackage", "targetPackage", "appPackage")) {
+        for (String key : List.of("launchPackage", "targetPackage", "appPackage", "serviceProvider")) {
             if (flat.ambiguous.contains(key)) return "";
             String value = firstNonEmpty(flat, key);
             if (!isConcretePackage(value)) continue;
@@ -523,8 +535,8 @@ public final class PantanalFluidParser {
         boolean fillRight = !ums || right.isEmpty();
         String status = firstNonEmpty(flat, "statusText", "etaText");
         String display = title + " " + text;
-        String merchant = firstNonEmpty(flat, "merchantName", "shopName", "appName", "brandName");
-        String fallbackTitle = firstNonEmpty(flat, "appName", "name", "merchantName", "shopName");
+        String merchant = firstNonEmpty(flat, "merchantName", "shopName", "appName", "brandName", "brand");
+        String fallbackTitle = firstNonEmpty(flat, "appName", "name", "merchantName", "shopName", "brandName", "brand");
         String fallbackText = status;
         String pickupIdentity = "";
         int progress = progress(flat);
@@ -624,7 +636,21 @@ public final class PantanalFluidParser {
                     right = appendMissing(firstNonEmptyStr(right, text), left, queue);
             }
             case DELIVERY -> {
-                // Reuse the supplied display and progress fields unchanged.
+                // Reuse supplied display fields unchanged; synthesize only for structured COMMON_EVENT rows without display text.
+                if (title.isEmpty() && text.isEmpty()) {
+                    fallbackTitle = firstNonEmptyStr(fallbackTitle, "外卖订单");
+                    String eta = formatArrivalClock(flat);
+                    String stage = inferStructuredDeliveryStage(progress, eta);
+                    if (!stage.isEmpty() && !eta.isEmpty()) {
+                        fallbackText = stage + " · 预计 " + eta + " 送达";
+                    } else if (!eta.isEmpty()) {
+                        fallbackText = "预计 " + eta + " 送达";
+                    } else {
+                        fallbackText = stage;
+                    }
+                    if (fillLeft) left = fallbackTitle;
+                    if (fillRight) right = !eta.isEmpty() ? ("预计" + eta) : stage;
+                }
             }
         }
         title = firstNonEmptyStr(title, fallbackTitle, left);
@@ -757,11 +783,50 @@ public final class PantanalFluidParser {
                 || waiting && (merchant || containsAny(context, "餐厅", "餐饮", "火锅", "门店"))) return SceneKind.QUEUE;
 
         boolean delivery = DELIVERY_SCENE.matcher(scene).find() || containsAny(context, "外卖", "骑手", "配送", "快递", "派件", "订单");
-        if (delivery && (progress || DeliveryStage.of(text) > 0 || containsAny(context, "已送达", "已签收", "送达中", "派送中"))
+        if (delivery && (progress || DeliveryStage.of(text) > 0 || containsAny(context, "已送达", "已签收", "送达中", "派送中")
+                || hasStructuredDeliveryState(scene, text, flat))
                 || containsAny(context, "骑手已", "骑手正", "骑手距", "骑手即将", "骑手接单", "配送中", "正在配送", "预计送达",
                         "正在派送", "正在备餐", "商家已接单", "正在派件", "派件中", "快递派送", "快递员正", "快递员已",
                         "快递即将送达", "out for delivery", "order is on the way", "order is being prepared")) return SceneKind.DELIVERY;
         return null;
+    }
+
+    private static boolean hasStructuredDeliveryState(String scene, String text, Map<String, Object> flat) {
+        if (flat == null || flat.isEmpty() || !text.isBlank() || !DELIVERY_SCENE.matcher(scene).find()) {
+            return false;
+        }
+        boolean hasSignal = progress(flat) >= 0 || parseEpochMillis(flat, "arriveTime", "etaTime", "expectedArriveTime") > 0;
+        if (!hasSignal) return false;
+        return !firstNonEmpty(flat, "brand", "brandName", "merchantName", "shopName", "serviceProvider").isEmpty()
+                || readNumber(flat, "status") != null;
+    }
+
+    private static String inferStructuredDeliveryStage(int progress, String eta) {
+        if (progress >= 100) return "已送达";
+        if (progress >= 50) return "配送中";
+        if (progress >= 25) return "骑手取货中";
+        if (progress > 0) return "已接单";
+        return "配送中";
+    }
+
+    private static String formatArrivalClock(Map<String, Object> flat) {
+        long ms = parseEpochMillis(flat, "arriveTime", "etaTime", "expectedArriveTime");
+        if (ms <= 0L) return "";
+        try {
+            return Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(ETA_CLOCK_FMT);
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static long parseEpochMillis(Map<String, Object> flat, String... keys) {
+        for (String key : keys) {
+            Double value = readNumber(flat, key);
+            if (value != null && value >= 1_000_000_000_000L && value <= 4_102_444_800_000L) {
+                return value.longValue();
+            }
+        }
+        return -1L;
     }
 
     private static String toSmartEdgeEvent(SceneKind kind) {
