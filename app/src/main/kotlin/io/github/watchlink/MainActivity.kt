@@ -8,6 +8,8 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -83,6 +85,9 @@ internal fun WatchLinkHostScreen(
     page: WatchLinkPage,
 ) {
     val state = WatchLinkController.ui
+    val saveDiagnosticsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        WatchLinkController.savePreparedDiagnostics(uri)
+    }
     val dark = state.appearanceMode.isDark(isSystemInDarkTheme())
     SideEffect {
         activity.enableEdgeToEdge(
@@ -191,7 +196,7 @@ internal fun WatchLinkHostScreen(
         onCancelTest = { WatchLinkController.runHealthTest(HealthHostControl.CANCEL_TEST) },
         onStartLiveTest = { WatchLinkController.runLiveTest(HealthHostControl.TEST_LIVE_WINDOW) },
         onCancelLiveTest = { WatchLinkController.runLiveTest(HealthHostControl.CANCEL_LIVE_WINDOW) },
-        onShare = { WatchLinkController.shareDiagnostics(activity) },
+        onShare = { WatchLinkController.prepareDiagnosticsForSave { fileName -> saveDiagnosticsLauncher.launch(fileName) } },
         onPredictiveBackEnable = WatchLinkController::setPredictiveBackEnabled,
         onInterfaceStyleChange = WatchLinkController::setInterfaceStyle,
         onAppearanceModeChange = WatchLinkController::setAppearanceMode,

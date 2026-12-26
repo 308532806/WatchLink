@@ -111,7 +111,8 @@ final class ClockCountdownBridge extends BroadcastReceiver {
             throws ReflectiveOperationException {
         Class<?> view = installer.target(ClockTimerSymbolResolver.VIEW);
         Class<?> sound = installer.target(ClockTimerSymbolResolver.KLAXON);
-        Method show = installer.method(view, symbols.show(), void.class, false, Context.class, Intent.class);
+        boolean inline = "onStartCommand".equals(symbols.show());
+        Method show = inline ? null : installer.method(view, symbols.show(), void.class, false, Context.class, Intent.class);
         Method viewCommand = installer.method(view, "onStartCommand", int.class, false, Intent.class, int.class, int.class);
         Method soundStart = installer.method(sound, "onStartCommand", int.class, false, Intent.class, int.class, int.class);
         Method destroy = installer.method(sound, "onDestroy", void.class, false);
@@ -125,12 +126,18 @@ final class ClockCountdownBridge extends BroadcastReceiver {
             if (ring != null) ring.stopping = true;
         });
         restartVerified = nativeStop != null && symbols.restart();
-        if (early != null && early.matches(show, null)) { startup = early; return; }
+        if (early != null && show != null && early.matches(show, null)) { startup = early; return; }
         if (early != null) early.close();
-        installer.observe("timer.clock.ringing", show, (chain, result) ->
-                shown(chain.getThisObject(), (Intent) chain.getArg(1)));
+        if (!inline) {
+            installer.observe("timer.clock.ringing", show, (chain, result) ->
+                    shown(chain.getThisObject(), (Intent) chain.getArg(1)));
+        }
         installer.observe("timer.clock.stop", viewCommand, (chain, result) -> {
             Intent intent = (Intent) chain.getArg(0);
+            if (inline && intent != null && "start_timer_action".equals(intent.getAction())) {
+                shown(chain.getThisObject(), intent);
+                return;
+            }
             Ring ring = current;
             if (ring != null && ring.service.get() == chain.getThisObject() && intent != null
                     && "stop_timer_action".equals(intent.getAction()) && klaxonRing != ring) ended(ring);

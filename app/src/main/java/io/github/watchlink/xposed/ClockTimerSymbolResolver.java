@@ -37,7 +37,7 @@ final class ClockTimerSymbolResolver {
     record Symbols(String show, String stop, boolean restart) {}
 
     static Symbols resolve(ApkSymbolCache cache, String[] sources) {
-        String fingerprint = ApkSymbolCache.fingerprint("timer-v2", sources);
+        String fingerprint = ApkSymbolCache.fingerprint("timer-v3", sources);
         Map<String, String> saved = cache.read(fingerprint);
         if (saved.containsKey("show")) return new Symbols(saved.get("show"), saved.getOrDefault("stop", ""),
                 Boolean.parseBoolean(saved.get("restart")));
@@ -86,7 +86,9 @@ final class ClockTimerSymbolResolver {
         }
         ClassDef receiver = types.get(desc(RECEIVER)), full = types.get(desc(FULL));
         boolean restart = receiver != null && full != null && hasRestartContract(receiver, full);
-        return new Symbols(unique(shows), unique(stops), restart);
+        String show = unique(shows);
+        if (show.isEmpty() && hasInlineShow(view)) show = "onStartCommand";
+        return new Symbols(show, unique(stops), restart);
     }
 
     // Follow the success branch of Clock's (Intent)Z validation. Stop at a control-flow boundary.
@@ -124,6 +126,20 @@ final class ClockTimerSymbolResolver {
             }
         }
         return candidates;
+    }
+
+    private static boolean hasInlineShow(ClassDef view) {
+        for (Method start : view.getMethods()) {
+            if (!"onStartCommand".equals(start.getName()) || !start.getParameterTypes().equals(List.of(INTENT, "I", "I"))
+                    || !"I".equals(start.getReturnType())) continue;
+            Set<String> refs = references(start);
+            if (!refs.containsAll(Set.of("start_timer_action", "timer_index", "timer_first_start_time"))) continue;
+            String klaxon = desc(KLAXON);
+            for (String ref : refs) {
+                if (ref.startsWith(CONTEXT + "->startService") || ref.contains(klaxon)) return true;
+            }
+        }
+        return false;
     }
 
     private static boolean validatesRun(ClassDef view, MethodReference target) {
