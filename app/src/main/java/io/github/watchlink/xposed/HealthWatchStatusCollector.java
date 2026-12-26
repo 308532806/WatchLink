@@ -47,7 +47,7 @@ final class HealthWatchStatusCollector {
     static final byte[] BATTERY_QUERY_PAYLOAD = new byte[]{0x01, 0x00};
 
     private static final long BATTERY_STALE_MS = 60_000L;
-    private static final long BATTERY_QUERY_COOLDOWN_MS = 2_500L;
+    private static final long BATTERY_QUERY_COOLDOWN_MS = 15_000L;
     private static final long BATTERY_QUERY_WAIT_MS = 1_200L;
 
     record CachedIdentity(String cardId, String healthId) {
@@ -265,11 +265,11 @@ final class HealthWatchStatusCollector {
     private void queryBatteryDirectAndAwait(String mac, boolean force) {
         if (sender == null || !sender.directFallbackReady()) return;
         long nowElapsed = SystemClock.elapsedRealtime();
-        long minGap = cachedBattery < 0 ? 1_500L : BATTERY_QUERY_COOLDOWN_MS;
+        long minGap = cachedBattery < 0 ? 10_000L : BATTERY_QUERY_COOLDOWN_MS;
         if (!force && lastQueryElapsedMs > 0L && (nowElapsed - lastQueryElapsedMs) < minGap) {
             return;
         }
-        if (force && lastQueryElapsedMs > 0L && (nowElapsed - lastQueryElapsedMs) < 1_000L) {
+        if (force && lastQueryElapsedMs > 0L && (nowElapsed - lastQueryElapsedMs) < 5_000L) {
             return;
         }
         lastQueryElapsedMs = nowElapsed;
