@@ -33,9 +33,10 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private static final String HEALTH = "com.huawei.health";
     private static final String EVENT = BuildConfig.APPLICATION_ID + ".NOTIFICATION_REMOVAL_EVENT";
     private static final long EVENT_FRESH_MS = 15_000;
-    private static final long TARGET_FRESH_MS = 180_000;
+    private static final long TARGET_FRESH_MS = 900_000;
     private static final long POLL_RETRY_MS = 5_000L;
-    private static final long POLL_STEADY_MS = 120_000L;
+    private static final long POLL_RETRY_MAX_MS = 60_000L;
+    private static final long POLL_STEADY_MS = 600_000L;
     private final Context app;
     private final HostSettings settings;
     private final ScheduledExecutorService worker;
@@ -51,6 +52,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
     private final ThreadLocal<Command> inFlight = new ThreadLocal<>();
     private volatile BroadcastReceiver receiver;
     private ScheduledFuture<?> poll;
+    private volatile int consecutiveFastRetries;
     private Method factory, deleteCommand, deleteIdentity, send, dataContent;
     private volatile boolean installed;
     private volatile long responseUntil;
@@ -279,6 +281,7 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
 
     private synchronized void stopPolling() {
         if (poll != null) { poll.cancel(false); poll = null; }
+        consecutiveFastRetries = 0;
     }
 
     private synchronized void scheduleNextPoll(long delayMs) {
@@ -302,7 +305,16 @@ final class HealthNotificationRemovalBridge implements AutoCloseable {
 
     private void reconcileAndSchedule() {
         boolean needsFastRetry = reconcile();
-        scheduleNextPoll(needsFastRetry ? POLL_RETRY_MS : POLL_STEADY_MS);
+        long delayMs;
+        if (needsFastRetry) {
+            int shift = Math.min(consecutiveFastRetries, 4);
+            consecutiveFastRetries = Math.min(consecutiveFastRetries + 1, 4);
+            delayMs = Math.min(POLL_RETRY_MAX_MS, POLL_RETRY_MS << shift);
+        } else {
+            consecutiveFastRetries = 0;
+            delayMs = POLL_STEADY_MS;
+        }
+        scheduleNextPoll(delayMs);
     }
 
     private boolean reconcile() {
