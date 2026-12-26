@@ -23,8 +23,11 @@ import io.github.watchlink.validation.HuaweiReminderService;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
@@ -92,7 +95,11 @@ public final class DiagnosticShare {
         cleanup.run();
     }
 
-    public static Intent prepare(Context context) throws IOException {
+    public static Intent prepare(Context context) throws IOException { Context app = context.getApplicationContext(); return chooser(app, write(app.getCacheDir(), buildReport(app))); }
+     public static String defaultFileName() { return "WatchLink-diagnostics-" + DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault()).format(Instant.now()) + ".txt"; }
+    public static void writeReport(Context context, Uri uri, String report) throws IOException { Context app = context.getApplicationContext(); OutputStream out = null; try { out = app.getContentResolver().openOutputStream(uri, "wt"); } catch (IOException | RuntimeException ignored) {} if (out == null) { out = app.getContentResolver().openOutputStream(uri); } if (out == null) throw new IOException("Cannot open output stream"); try (OutputStream stream = out) { stream.write(report.getBytes(StandardCharsets.UTF_8)); stream.flush(); } }
+    
+    public static String buildReport(Context context) {
         if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("Requires background IO");
         Context app = context.getApplicationContext();
         Map<TargetProfile, String> results = Build.VERSION.SDK_INT >= 34 ? collect(app) : Collections.emptyMap();
@@ -131,7 +138,7 @@ public final class DiagnosticShare {
             };
             section(report, label, version(app, target.packageName), results.get(target), unavailable);
         }
-        return chooser(app, write(app.getCacheDir(), report.toString()));
+        return report.toString();
     }
 
     private static String frameworkSummary(ModuleScope.View scope) {
