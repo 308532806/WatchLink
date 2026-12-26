@@ -51,6 +51,37 @@ public class HostSettingsTest {
         }
     }
 
+    @Test public void independentDeliveryRequiresExplicitRemoteOptInAndRevokesOnClear() {
+        var remote = new MemoryPrefs();
+        var local = new MemoryPrefs();
+        String key = WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY;
+        local.edit().putBoolean(key, true).apply();
+        var phone = new HostSettings(remote, local);
+        var changes = new java.util.ArrayList<Boolean>();
+        phone.onIndependentDeliveryChanged(changes::add);
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED, true).apply();
+        assertFalse(phone.isIndependentDeliveryEnabled());
+        assertFalse(new HostSettings(null, local).isIndependentDeliveryEnabled());
+        assertTrue(changes.isEmpty());
+        remote.edit().putBoolean(key, true).apply();
+        assertTrue(phone.isIndependentDeliveryEnabled());
+        var restarted = new HostSettings(remote, new MemoryPrefs());
+        assertTrue(restarted.isIndependentDeliveryEnabled());
+        restarted.close();
+        remote.edit().putBoolean(key, false).apply();
+        assertFalse(phone.isIndependentDeliveryEnabled());
+        assertTrue(phone.isLiveWindowEnabled());
+        remote.edit().putBoolean(key, true).apply();
+        remote.edit().clear().apply();
+        for (var listener : new HashSet<>(remote.listeners)) listener.onSharedPreferenceChanged(remote, null);
+        assertFalse(phone.isIndependentDeliveryEnabled());
+        assertEquals(java.util.List.of(true, false, true, false), changes);
+        remote.edit().putString(key, "true").apply();
+        assertFalse(phone.isIndependentDeliveryEnabled());
+        phone.close();
+        assertTrue(remote.listeners.isEmpty());
+    }
+
     @Test public void notificationRemovalDefaultsOffAndUpdatesBothHosts() {
         MemoryPrefs remote = new MemoryPrefs();
         MemoryPrefs local = new MemoryPrefs();
@@ -350,6 +381,33 @@ public class HostSettingsTest {
         assertFalse(silentPush.get());
         assertFalse(sleepDnd.get());
         assertFalse(wakeDnd.get());
+    }
+
+    @Test public void stagingMirrorEnablesVersionedCancellationsWithoutRemoteDeletion() {
+        var phone = new HostSettings(null, new MemoryPrefs());
+        var daemonLocal = new MemoryPrefs();
+        var daemon = new HostSettings(null, daemonLocal);
+        assertFalse(daemon.shouldCaptureNotificationEvent(true));
+        phone.setLocalNotifyDisconnectStageFallback(true);
+        daemon.mirrorDisconnectStage(phone.isNotifyDisconnectStageEnabled());
+        assertTrue(daemon.shouldCaptureNotificationEvent(true));
+        assertFalse(daemon.shouldCaptureNotificationEvent(false));
+        assertFalse(daemon.isNotifyRemovalSyncEnabled());
+        var q = new io.github.watchlink.notify.DisconnectNotificationQueue<Long>(t -> t);
+        q.stage("K", 100L, 1, false);
+        assertFalse(q.cancelPosted("K", 0));
+        assertFalse(q.cancelPosted("K", 99));
+        assertTrue(q.cancelPosted("K", 100));
+        var restarted = new HostSettings(null, daemonLocal);
+        assertTrue(restarted.shouldCaptureNotificationEvent(true));
+        phone.setLocalNotifyDisconnectStageFallback(false);
+        restarted.mirrorDisconnectStage(phone.isNotifyDisconnectStageEnabled());
+        assertFalse(restarted.shouldCaptureNotificationEvent(true));
+        var remote = new MemoryPrefs();
+        remote.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, false).apply();
+        var explicitOff = new HostSettings(remote, daemonLocal);
+        explicitOff.mirrorDisconnectStage(true);
+        assertFalse(explicitOff.shouldCaptureNotificationEvent(true));
     }
 
     @Test public void notifyDisconnectStageToggleDefaultsFalseAndNotifiesChanges() {

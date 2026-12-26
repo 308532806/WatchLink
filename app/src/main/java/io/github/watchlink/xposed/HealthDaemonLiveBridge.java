@@ -293,6 +293,7 @@ final class HealthDaemonLiveBridge {
             try { wechatCapture.install(); }
             catch (RuntimeException err) { ProbeLog.failure("WECHAT_CAPTURE_UNAVAILABLE", err); }
             active = true;
+            HealthNotificationRemovalBridge.requestStagingSetting(app);
             listenerDiscovery.request();
             LiveRefreshWire.ready(app);
             ProbeLog.info("DAEMON_LIVE_READY source=DAEMON");
@@ -353,7 +354,13 @@ final class HealthDaemonLiveBridge {
             @Override public void onReceive(Context context, Intent intent) {
                 if (intent == null) return;
                 String action = intent.getAction();
-                if (HealthLiveWindowBridge.DAEMON_SYNC_ACTION.equals(action)) {
+                if (HealthNotificationRemovalBridge.STAGING_SETTING.equals(action)) {
+                    if (getSentFromUid() != android.os.Process.myUid()
+                            || !TargetProfile.HEALTH.packageName.equals(getSentFromPackage())
+                            || !intent.hasExtra("enabled")) return;
+                    boolean enabled = intent.getBooleanExtra("enabled", false);
+                    hostSettings.mirrorDisconnectStage(enabled);
+                } else if (HealthLiveWindowBridge.DAEMON_SYNC_ACTION.equals(action)) {
                     boolean enabled = intent.getBooleanExtra("enabled", false);
                     boolean gameEnabled = intent.getBooleanExtra("gameFlashbackEnabled", false);
                     watchSupported = intent.getBooleanExtra("watchSupported", true);
@@ -397,6 +404,7 @@ final class HealthDaemonLiveBridge {
             }
         };
         IntentFilter filter = new IntentFilter(HealthLiveWindowBridge.DAEMON_SYNC_ACTION);
+        filter.addAction(HealthNotificationRemovalBridge.STAGING_SETTING);
         filter.addAction(HealthSleepDndBridge.DAEMON_DND_ACTION);
         app.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED);
         syncReceiver = r;
@@ -561,11 +569,14 @@ final class HealthDaemonLiveBridge {
             String template = extras == null ? null : extras.getString(Notification.EXTRA_TEMPLATE);
             Object rawOplus = extras == null ? null : extras.get("oplusLiveAlertAppConfig");
             String oplusConfig = rawOplus instanceof String s ? s : null;
+            String oplusCard = charSeq(extras, "oplus.livealert.card");
+            String oplusCapsule = charSeq(extras, "oplus.livealert.capsule");
             boolean ongoing = (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
             String pkg = sbn.getPackageName();
             if (!promoted
                     && (template == null || !template.endsWith("ProgressStyle"))
                     && (oplusConfig == null || oplusConfig.isEmpty())
+                    && oplusCard.isEmpty() && oplusCapsule.isEmpty()
                     && !ongoing) {
                 return null;
             }
@@ -581,7 +592,7 @@ final class HealthDaemonLiveBridge {
             return PantanalFluidParser.parsePromotedNotification(
                     sbn.getKey(), pkg, label, n.flags, promoted, template, oplusConfig,
                     title, text, bigText, subText, shortCrit, progress, progressMax, indet,
-                    charSeq(extras, Notification.EXTRA_TITLE_BIG));
+                    charSeq(extras, Notification.EXTRA_TITLE_BIG), oplusCard, oplusCapsule);
         } catch (Throwable ignored) {
             return null;
         }

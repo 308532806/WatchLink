@@ -24,7 +24,7 @@ final class ClockLiveActions {
     interface Reader {
         ClockNovemberOccurrence capture(Object target) throws ReflectiveOperationException;
         boolean isCurrent(ClockNovemberOccurrence ring);
-        void destroyed(ClockNovemberOccurrence ring, PhoneRingWire.Event start);
+        void destroyed(ClockNovemberOccurrence ring);
         boolean stillRinging(Context app, ClockNovemberOccurrence ring) throws Exception;
     }
 
@@ -150,7 +150,7 @@ final class ClockLiveActions {
         Ring active = current;
         if (active != null && active.service == service) {
             current = null;
-            reader.destroyed(active.occurrence, active.verifiedStart);
+            reader.destroyed(active.occurrence);
         }
     }
 
@@ -209,9 +209,9 @@ final class ClockLiveActions {
     /** Reads only the bound parent title on the Clock worker. Never logs or persists raw alarm labels. */
     String displayTitle(PhoneRingWire.Event event) {
         Ring ring = current;
-        if (!sameService(ring) || !event.equals(ring.verifiedStart)) return null;
+        if (event.forwardOnly() || !sameService(ring) || !event.equals(ring.verifiedStart)) return null;
         try (Cursor row = ring.service.getContentResolver().query(
-                ContentUris.withAppendedId(ClockInventory.ALARMS, ring.occurrence.parent),
+                ContentUris.withAppendedId(ClockInventory.alarms(), ring.occurrence.parent),
                 new String[]{"_id", "uuid", "message"}, null, null, null)) {
             if (row == null || !row.moveToFirst() || row.getCount() != 1
                     || row.getLong(row.getColumnIndexOrThrow("_id")) != ring.occurrence.parent
@@ -244,7 +244,8 @@ final class ClockLiveActions {
         try {
             if (ring != null && ring.claim.alreadyReceived(command)) return;
             if (!localContractVerified || !fresh(command) || ring == null || ring != current || ring.service == null
-                    || ring.verifiedStart == null || !command.key().equals(ring.verifiedStart.key())) {
+                    || ring.verifiedStart == null || !ring.verifiedStart.allowsAction(command.action())
+                    || !command.key().equals(ring.verifiedStart.key())) {
                 ProbeLog.info("CLOCK_ACTION_BINDING_UNAVAILABLE");
                 report(command, "REJECTED");
                 return;

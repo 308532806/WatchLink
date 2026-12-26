@@ -7,6 +7,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Field;
 import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.MethodImplementation;
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
@@ -37,6 +38,7 @@ final class CalendarSymbolResolver {
     static final String SCHEMA = "calendar-v2";
     static final String APPLICATION = "com.coloros.calendar.app.app.OPlusCalendarApplication";
     static final String FORCE_ALERT_SERVICE = "com.android.calendar.alerts.ForceAlertService";
+    static final String INFO = "com.android.calendar.alerts.INotificationInfo";
     static final String LOCK_SCREEN = "com.coloros.calendar.business.forcealertbiz.component.ForceAlertLockScreen";
     static final String FLUID_MANAGER = "com.android.calendar.seedling.notificationfluidcard.FluidSeedingManager";
     static final String FLUID_RINGTONE = "com.android.calendar.seedling.notificationfluidcard.RingtoneAndVibrateManager";
@@ -44,12 +46,15 @@ final class CalendarSymbolResolver {
     private static final String D_APPLICATION = desc(APPLICATION);
     private static final String D_FORCE_ALERT_SERVICE = desc(FORCE_ALERT_SERVICE);
     private static final String D_LOCK_SCREEN = desc(LOCK_SCREEN);
-    private static final String D_NOTIFICATION_INFO = "Lcom/android/calendar/alerts/INotificationInfo;";
+    private static final String D_NOTIFICATION_INFO = desc(INFO);
     private static final String D_CONTEXT = "Landroid/content/Context;";
     private static final String D_APP = "Landroid/app/Application;";
     private static final String D_STRING = "Ljava/lang/String;";
     private static final String D_URI = "Landroid/net/Uri;";
     private static final Pattern DEX = Pattern.compile("classes(?:[2-9]|[1-9][0-9]+)?\\.dex");
+
+    /** Calendar 17.9.0 inlines showForceAlertUI into ForceAlertService.onStartCommand. */
+    record ServiceBinding(String showing, String records, String recordClass, String recordInfo) {}
 
     record Symbols(
             String applicationGetter,
@@ -72,86 +77,63 @@ final class CalendarSymbolResolver {
             String topWindowDismissMethod,
             String topWindowSnoozeMethod,
             boolean actionContractVerified,
-            String serviceRecords,
-            String recordInfo,
-            String recordClass,
-            String serviceShowing,
-            String source) {
-
-        /** Compatibility constructor for the legacy 17.6.x layout. */
-        Symbols(String applicationGetter, String controllerClass, String showUiMethod,
-                String stopRingMethod, String stopRingNoArgMethod, String dataBeanClass,
-                String titleGetter, String targetIdGetter, String fluidCheckInterface,
-                String listenerInterface, String listenerDismissMethod, String listenerSnoozeMethod,
-                String lockScreenDismissMethod, String lockScreenSnoozeMethod, String topWindowClass,
-                String topWindowInstanceField, String topWindowShowingField,
-                String topWindowDismissMethod, String topWindowSnoozeMethod,
-                boolean actionContractVerified, String source) {
-            this(applicationGetter, controllerClass, showUiMethod, stopRingMethod, stopRingNoArgMethod,
-                    dataBeanClass, titleGetter, targetIdGetter, fluidCheckInterface, listenerInterface,
-                    listenerDismissMethod, listenerSnoozeMethod, lockScreenDismissMethod, lockScreenSnoozeMethod,
-                    topWindowClass, topWindowInstanceField, topWindowShowingField, topWindowDismissMethod,
-                    topWindowSnoozeMethod, actionContractVerified, "", "", "", "", source);
-        }
-
-        /** Calendar 17.9+ exposes the active alert through a static service record map. */
-        boolean extended() {
-            return !empty(serviceRecords) && !empty(recordInfo)
-                    && !empty(recordClass) && !empty(serviceShowing);
-        }
+            String source,
+            ServiceBinding service) {
 
         Map<String, String> toMap() {
             Map<String, String> map = new HashMap<>();
-            map.put("applicationGetter", str(applicationGetter));
-            map.put("controllerClass", str(controllerClass));
-            map.put("showUiMethod", str(showUiMethod));
-            map.put("stopRingMethod", str(stopRingMethod));
-            map.put("stopRingNoArgMethod", str(stopRingNoArgMethod));
-            map.put("dataBeanClass", str(dataBeanClass));
-            map.put("titleGetter", str(titleGetter));
-            map.put("targetIdGetter", str(targetIdGetter));
-            map.put("fluidCheckInterface", str(fluidCheckInterface));
-            map.put("listenerInterface", str(listenerInterface));
-            map.put("listenerDismissMethod", str(listenerDismissMethod));
-            map.put("listenerSnoozeMethod", str(listenerSnoozeMethod));
-            map.put("lockScreenDismissMethod", str(lockScreenDismissMethod));
-            map.put("lockScreenSnoozeMethod", str(lockScreenSnoozeMethod));
-            map.put("topWindowClass", str(topWindowClass));
-            map.put("topWindowInstanceField", str(topWindowInstanceField));
-            map.put("topWindowShowingField", str(topWindowShowingField));
-            map.put("topWindowDismissMethod", str(topWindowDismissMethod));
-            map.put("topWindowSnoozeMethod", str(topWindowSnoozeMethod));
+            map.put("applicationGetter", applicationGetter);
+            map.put("controllerClass", controllerClass);
+            map.put("showUiMethod", showUiMethod);
+            map.put("stopRingMethod", stopRingMethod);
+            map.put("stopRingNoArgMethod", stopRingNoArgMethod == null ? "" : stopRingNoArgMethod);
+            map.put("dataBeanClass", dataBeanClass);
+            map.put("titleGetter", titleGetter);
+            map.put("targetIdGetter", targetIdGetter);
+            map.put("fluidCheckInterface", fluidCheckInterface);
+            map.put("listenerInterface", listenerInterface);
+            map.put("listenerDismissMethod", listenerDismissMethod == null ? "" : listenerDismissMethod);
+            map.put("listenerSnoozeMethod", listenerSnoozeMethod == null ? "" : listenerSnoozeMethod);
+            map.put("lockScreenDismissMethod", lockScreenDismissMethod == null ? "" : lockScreenDismissMethod);
+            map.put("lockScreenSnoozeMethod", lockScreenSnoozeMethod == null ? "" : lockScreenSnoozeMethod);
+            map.put("topWindowClass", topWindowClass == null ? "" : topWindowClass);
+            map.put("topWindowInstanceField", topWindowInstanceField == null ? "" : topWindowInstanceField);
+            map.put("topWindowShowingField", topWindowShowingField == null ? "" : topWindowShowingField);
+            map.put("topWindowDismissMethod", topWindowDismissMethod == null ? "" : topWindowDismissMethod);
+            map.put("topWindowSnoozeMethod", topWindowSnoozeMethod == null ? "" : topWindowSnoozeMethod);
             map.put("actionContractVerified", Boolean.toString(actionContractVerified));
-            map.put("serviceRecords", str(serviceRecords));
-            map.put("recordInfo", str(recordInfo));
-            map.put("recordClass", str(recordClass));
-            map.put("serviceShowing", str(serviceShowing));
+            if (service != null) {
+                map.put("serviceShowing", service.showing);
+                map.put("serviceRecords", service.records);
+                map.put("recordClass", service.recordClass);
+                map.put("recordInfo", service.recordInfo);
+            }
             return map;
         }
 
         static Symbols fromCache(Map<String, String> map) {
             if (map == null || map.isEmpty()) return null;
-            String appGet = map.getOrDefault("applicationGetter", "");
+            String appGet = req(map, "applicationGetter");
             String controller = req(map, "controllerClass");
             String showUi = req(map, "showUiMethod");
             String stopRing = req(map, "stopRingMethod");
             String dataBean = req(map, "dataBeanClass");
             String titleGet = req(map, "titleGetter");
             String targetIdGet = req(map, "targetIdGetter");
-            String fluidCheck = map.getOrDefault("fluidCheckInterface", "");
+            String fluidCheck = req(map, "fluidCheckInterface");
             String listener = req(map, "listenerInterface");
-            String serviceRecords = map.getOrDefault("serviceRecords", "");
-            String recordInfo = map.getOrDefault("recordInfo", "");
-            String recordClass = map.getOrDefault("recordClass", "");
-            String serviceShowing = map.getOrDefault("serviceShowing", "");
-            boolean extended = !empty(serviceRecords) && !empty(recordInfo)
-                    && !empty(recordClass) && !empty(serviceShowing);
-            if (!extended && (empty(appGet) || empty(fluidCheck))) {
-                return null;
+            ServiceBinding service = null;
+            if ("onStartCommand".equals(showUi)) {
+                service = new ServiceBinding(req(map, "serviceShowing"), req(map, "serviceRecords"),
+                        req(map, "recordClass"), req(map, "recordInfo"));
+                if (service.showing == null || service.records == null || service.recordClass == null
+                        || service.recordInfo == null) return null;
+                appGet = "";
+                fluidCheck = "";
             }
-            if (controller == null || showUi == null || stopRing == null
+            if (appGet == null || controller == null || showUi == null || stopRing == null
                     || dataBean == null || titleGet == null || targetIdGet == null
-                    || listener == null) {
+                    || fluidCheck == null || listener == null) {
                 return null;
             }
             String stopNoArg = map.getOrDefault("stopRingNoArgMethod", "");
@@ -165,11 +147,10 @@ final class CalendarSymbolResolver {
             String topDismiss = map.getOrDefault("topWindowDismissMethod", "");
             String topSnooze = map.getOrDefault("topWindowSnoozeMethod", "");
             boolean verified = "true".equals(map.get("actionContractVerified"))
-                    && !lDismiss.isEmpty() && !lSnooze.isEmpty()
+                    && (service != null || !stopNoArg.isEmpty()) && !lDismiss.isEmpty() && !lSnooze.isEmpty()
                     && !lockDismiss.isEmpty() && !lockSnooze.isEmpty()
                     && !topClass.isEmpty() && !topInst.isEmpty() && !topShow.isEmpty()
                     && !topDismiss.isEmpty() && !topSnooze.isEmpty();
-            if (!extended) verified = verified && !stopNoArg.isEmpty();
             return new Symbols(appGet, controller, showUi, stopRing,
                     verified ? stopNoArg : "",
                     dataBean, titleGet, targetIdGet, fluidCheck, listener,
@@ -177,20 +158,12 @@ final class CalendarSymbolResolver {
                     verified ? lockDismiss : "", verified ? lockSnooze : "",
                     verified ? topClass : "", verified ? topInst : "", verified ? topShow : "",
                     verified ? topDismiss : "", verified ? topSnooze : "",
-                    verified, serviceRecords, recordInfo, recordClass, serviceShowing, "CACHE");
+                    verified, "CACHE", service);
         }
 
         private static String req(Map<String, String> map, String key) {
             String value = map.get(key);
             return value == null || value.isEmpty() ? null : value;
-        }
-
-        private static boolean empty(String value) {
-            return value == null || value.isEmpty();
-        }
-
-        private static String str(String value) {
-            return value == null ? "" : value;
         }
     }
 
@@ -209,8 +182,6 @@ final class CalendarSymbolResolver {
 
     static Symbols scanApk(String... sources) {
         if (sources == null || sources.length == 0) return null;
-        Symbols extended = scanExtended(sources);
-        if (extended != null) return extended;
         try {
             ClassDef application = null, service = null, lockScreen = null;
             List<DexBackedDexFile> dexes = new ArrayList<>();
@@ -238,11 +209,10 @@ final class CalendarSymbolResolver {
             if (application == null || service == null || lockScreen == null) return null;
 
             String appGetter = findApplicationGetter(application);
-            if (appGetter == null) return null;
-
             // 1. ForceAlertService -> controllerClass.showUiMethod(Context, dataBean, fluidCheck, listener)Z
             MethodReference showCall = findShowForceAlertCall(service);
-            if (showCall == null) return null;
+            if (showCall == null) return inlinedService(service, lockScreen, dexes, sources);
+            if (appGetter == null) return null;
             String controllerDesc = showCall.getDefiningClass();
             String showUiMethod = showCall.getName();
             String dataBeanDesc = showCall.getParameterTypes().get(1).toString();
@@ -269,7 +239,7 @@ final class CalendarSymbolResolver {
             // 4. Verify LockScreen stop/snooze + listener dismiss/snooze + TopWindow dismiss/snooze contracts
             String topWindowDesc = findTopWindowClass(showMethodDef, dataBeanDesc, listenerDesc);
             LockActions lockActions = stopRingNoArgMethod == null ? null
-                    : findLockScreenActions(lockScreen, controllerDesc, stopRingNoArgMethod, listenerDesc);
+                    : findLockScreenActions(lockScreen, controllerDesc, stopRingNoArgMethod, listenerDesc, false);
 
             String listenerDismiss = "", listenerSnooze = "";
             String lockDismiss = "", lockSnooze = "";
@@ -317,369 +287,103 @@ final class CalendarSymbolResolver {
                     topDismiss,
                     topSnooze,
                     contractVerified,
-                    "DEX_SCAN");
+                    "DEX_SCAN", null);
         } catch (IOException | RuntimeException | LinkageError unreadable) {
             return null;
         }
-    }
-
-    private static final String D_SERVICE = desc(FORCE_ALERT_SERVICE);
-    private static final String D_LOCK_SPARSE = "Landroid/util/LongSparseArray;";
-    private static final String D_BOOLEAN = "Z";
-    private static final String D_LONG = "J";
-
-    /**
-     * ColorOS Calendar 17.9+ moved the strong-reminder launch into ForceAlertService.onStartCommand
-     * and stores the active alert in a static LongSparseArray of record objects. Resolve that
-     * layout without assuming any obfuscated short names.
-     */
-    private static Symbols scanExtended(String... sources) {
-        if (sources == null || sources.length == 0) return null;
-        try {
-            List<DexBackedDexFile> dexes = new ArrayList<>();
-            Map<String, ClassDef> classes = new HashMap<>();
-            Set<String> duplicates = new HashSet<>();
-            for (String source : sources) {
-                if (source == null) continue;
-                try (ZipFile archive = new ZipFile(source)) {
-                    Enumeration<? extends ZipEntry> entries = archive.entries();
-                    while (entries.hasMoreElements()) {
-                        ZipEntry entry = entries.nextElement();
-                        if (!DEX.matcher(entry.getName()).matches()) continue;
-                        try (BufferedInputStream in = new BufferedInputStream(archive.getInputStream(entry))) {
-                            DexBackedDexFile dex = DexBackedDexFile.fromInputStream(null, in);
-                            dexes.add(dex);
-                            for (ClassDef type : dex.getClasses()) {
-                                if (classes.put(type.getType(), type) != null) duplicates.add(type.getType());
-                            }
-                        }
-                    }
-                }
-            }
-            if (classes.isEmpty() || duplicates.contains(D_SERVICE) || duplicates.contains(D_LOCK_SCREEN)) {
-                return null;
-            }
-            ClassDef service = classes.get(D_SERVICE);
-            ClassDef lockScreen = classes.get(D_LOCK_SCREEN);
-            ClassDef notificationInfo = classes.get(D_NOTIFICATION_INFO);
-            if (service == null || lockScreen == null || notificationInfo == null) return null;
-            Method onStart = findAnyMethod(service, "onStartCommand",
-                    List.of("Landroid/content/Intent;", "I", "I"), "I");
-            if (onStart == null || onStart.getImplementation() == null
-                    || !containsString(onStart, "showForceAlertUI")) {
-                return null;
-            }
-            MethodReference launch = findLockScreenLaunch(onStart);
-            if (launch == null) return null;
-            String dataBeanDesc = launch.getParameterTypes().get(1).toString();
-            String listenerDesc = launch.getParameterTypes().get(2).toString();
-            if (classes.get(dataBeanDesc) == null || classes.get(listenerDesc) == null) return null;
-
-            String titleGetter = requireNoArgMethod(notificationInfo, "getTitle", D_STRING);
-            String targetIdGetter = requireNoArgMethod(notificationInfo, "getTargetId", D_LONG);
-            if (titleGetter == null || targetIdGetter == null) return null;
-
-            String controllerDesc = null, stopRingMethod = null;
-            for (ClassDef type : classes.values()) {
-                for (Method method : type.getDirectMethods()) {
-                    if (!isStopRingMethod(method)) continue;
-                    if (controllerDesc != null
-                            && (!controllerDesc.equals(type.getType()) || !stopRingMethod.equals(method.getName()))) {
-                        return null;
-                    }
-                    controllerDesc = type.getType();
-                    stopRingMethod = method.getName();
-                }
-            }
-            if (controllerDesc == null) return null;
-            ClassDef controller = classes.get(controllerDesc);
-
-            String serviceShowing = null;
-            String recordClassDesc = null, recordInfo = null;
-            for (Instruction insn : onStart.getImplementation().getInstructions()) {
-                if (!(insn instanceof ReferenceInstruction ref)
-                        || !(ref.getReference() instanceof FieldReference field)) continue;
-                if (controllerDesc.equals(field.getDefiningClass()) && D_BOOLEAN.equals(field.getType())) {
-                    if (serviceShowing != null && !serviceShowing.equals(field.getName())) return null;
-                    serviceShowing = field.getName();
-                }
-                if (D_NOTIFICATION_INFO.equals(field.getType())
-                        && !D_NOTIFICATION_INFO.equals(field.getDefiningClass())) {
-                    if (recordClassDesc != null && (!recordClassDesc.equals(field.getDefiningClass())
-                            || !recordInfo.equals(field.getName()))) return null;
-                    recordClassDesc = field.getDefiningClass();
-                    recordInfo = field.getName();
-                }
-            }
-            if (serviceShowing == null || !hasStaticField(controller, serviceShowing, D_BOOLEAN)) return null;
-
-            String serviceRecords = null;
-            for (Field field : service.getStaticFields()) {
-                if (!D_LOCK_SPARSE.equals(field.getType())) continue;
-                if (serviceRecords != null) return null;
-                serviceRecords = field.getName();
-            }
-            if (serviceRecords == null || recordClassDesc == null || recordInfo == null) return null;
-            ClassDef recordClass = classes.get(recordClassDesc);
-            if (recordClass == null || !hasInstanceField(recordClass, recordInfo, D_NOTIFICATION_INFO)) {
-                return null;
-            }
-
-            LockActions lockActions = findLockScreenActionsV2(
-                    lockScreen, controllerDesc, stopRingMethod, listenerDesc);
-            if (lockActions == null) return null;
-            ExtendedTopWindow top = findTopWindowContractV2(classes, listenerDesc,
-                    lockActions.listenerDismiss, lockActions.listenerSnooze);
-            if (top == null) return null;
-
-            return new Symbols(
-                    "",
-                    toClassName(controllerDesc),
-                    onStart.getName(),
-                    stopRingMethod,
-                    "",
-                    toClassName(dataBeanDesc),
-                    titleGetter,
-                    targetIdGetter,
-                    "",
-                    toClassName(listenerDesc),
-                    lockActions.listenerDismiss,
-                    lockActions.listenerSnooze,
-                    lockActions.lockDismiss,
-                    lockActions.lockSnooze,
-                    toClassName(top.windowDesc),
-                    top.contract.instanceField,
-                    top.contract.showingField,
-                    top.contract.dismissMethod,
-                    top.contract.snoozeMethod,
-                    true,
-                    serviceRecords,
-                    recordInfo,
-                    toClassName(recordClassDesc),
-                    serviceShowing,
-                    "DEX_SCAN");
-        } catch (IOException | RuntimeException | LinkageError unreadable) {
-            return null;
-        }
-    }
-
-    private static Method findAnyMethod(ClassDef owner, String name, List<String> params, String returnType) {
-        for (Method m : owner.getDirectMethods()) {
-            if (matchesMethod(m, name, params, returnType)) return m;
-        }
-        for (Method m : owner.getVirtualMethods()) {
-            if (matchesMethod(m, name, params, returnType)) return m;
-        }
-        return null;
-    }
-
-    private static boolean matchesMethod(Method m, String name, List<String> params, String returnType) {
-        if (!name.equals(m.getName()) || !returnType.equals(m.getReturnType())) return false;
-        List<? extends CharSequence> actual = m.getParameterTypes();
-        if (actual.size() != params.size()) return false;
-        for (int i = 0; i < params.size(); i++) {
-            if (!params.get(i).contentEquals(actual.get(i))) return false;
-        }
-        return true;
-    }
-
-    private static MethodReference findLockScreenLaunch(Method onStart) {
-        MethodReference found = null;
-        for (Instruction insn : onStart.getImplementation().getInstructions()) {
-            Opcode op = insn.getOpcode();
-            if (op != Opcode.INVOKE_STATIC && op != Opcode.INVOKE_STATIC_RANGE) continue;
-            if (!(insn instanceof ReferenceInstruction ref)
-                    || !(ref.getReference() instanceof MethodReference call)) continue;
-            List<? extends CharSequence> params = call.getParameterTypes();
-            if (!D_LOCK_SCREEN.equals(call.getDefiningClass()) || params.size() != 4
-                    || !"V".equals(call.getReturnType()) || !D_CONTEXT.contentEquals(params.get(0))
-                    || !isObjectDesc(params.get(1)) || !isObjectDesc(params.get(2))
-                    || !D_LONG.contentEquals(params.get(3))) continue;
-            if (found != null && !sameMethod(found, call)) return null;
-            found = call;
-        }
-        return found;
-    }
-
-    private static boolean containsString(Method method, String expected) {
-        for (Instruction insn : method.getImplementation().getInstructions()) {
-            if (insn instanceof ReferenceInstruction ref
-                    && ref.getReference() instanceof StringReference text
-                    && expected.equals(text.getString())) return true;
-        }
-        return false;
-    }
-
-    private static String requireNoArgMethod(ClassDef type, String name, String returnType) {
-        for (Method method : type.getMethods()) {
-            if (name.equals(method.getName()) && method.getParameterTypes().isEmpty()
-                    && returnType.equals(method.getReturnType())) {
-                return name;
-            }
-        }
-        return null;
-    }
-
-    private static boolean isStopRingMethod(Method method) {
-        int flags = method.getAccessFlags();
-        if (!AccessFlags.PUBLIC.isSet(flags) || !AccessFlags.STATIC.isSet(flags)) return false;
-        if (method.getImplementation() == null || !"V".equals(method.getReturnType())) return false;
-        List<? extends CharSequence> params = method.getParameterTypes();
-        if (params.size() != 1 || !D_BOOLEAN.contentEquals(params.get(0))) return false;
-        boolean hasLog = false, stopsPlayer = false, cancelsVibrator = false;
-        for (Instruction insn : method.getImplementation().getInstructions()) {
-            if (!(insn instanceof ReferenceInstruction ref)) continue;
-            if (ref.getReference() instanceof StringReference str) {
-                if (str.getString().contains("stopRingtoneAndVibrate")) hasLog = true;
-            } else if (ref.getReference() instanceof MethodReference call) {
-                if ("Landroid/media/MediaPlayer;".equals(call.getDefiningClass())
-                        && "stop".equals(call.getName())) stopsPlayer = true;
-                else if ("Landroid/os/Vibrator;".equals(call.getDefiningClass())
-                        && "cancel".equals(call.getName())) cancelsVibrator = true;
-            }
-        }
-        return hasLog && stopsPlayer && cancelsVibrator;
-    }
-
-    private static boolean hasStaticField(ClassDef type, String name, String fieldType) {
-        for (Field field : type.getStaticFields()) {
-            if (name.equals(field.getName()) && fieldType.equals(field.getType())) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasInstanceField(ClassDef type, String name, String fieldType) {
-        for (Field field : type.getInstanceFields()) {
-            if (name.equals(field.getName()) && fieldType.equals(field.getType())) return true;
-        }
-        return false;
-    }
-
-    private static LockActions findLockScreenActionsV2(ClassDef lockScreen, String controllerDesc,
-                                                       String stopRingMethod, String listenerDesc) {
-        String lockDismiss = null, lockSnooze = null;
-        String listenerDismiss = null, listenerSnooze = null;
-        List<Method> all = new ArrayList<>();
-        for (Method m : lockScreen.getDirectMethods()) all.add(m);
-        for (Method m : lockScreen.getVirtualMethods()) all.add(m);
-        for (Method m : all) {
-            int flags = m.getAccessFlags();
-            if (AccessFlags.STATIC.isSet(flags) || !m.getParameterTypes().isEmpty()
-                    || !"V".equals(m.getReturnType()) || m.getImplementation() == null) continue;
-            boolean hasStopLog = false, hasLaterLog = false, callsStopRing = false, callsFinish = false;
-            Set<String> listenerCalls = new HashSet<>();
-            for (Instruction insn : m.getImplementation().getInstructions()) {
-                if (!(insn instanceof ReferenceInstruction ref)) continue;
-                if (ref.getReference() instanceof StringReference str) {
-                    String text = str.getString();
-                    if ("execute stopAlert".equals(text)) hasStopLog = true;
-                    else if ("execute alertLater".equals(text)) hasLaterLog = true;
-                } else if (ref.getReference() instanceof MethodReference call) {
-                    if (listenerDesc.equals(call.getDefiningClass())
-                            && call.getParameterTypes().isEmpty() && "V".equals(call.getReturnType())) {
-                        listenerCalls.add(call.getName());
-                    } else if (controllerDesc.equals(call.getDefiningClass())
-                            && stopRingMethod.equals(call.getName())
-                            && call.getParameterTypes().size() == 1
-                            && D_BOOLEAN.contentEquals(call.getParameterTypes().get(0))
-                            && "V".equals(call.getReturnType())) {
-                        callsStopRing = true;
-                    } else if ("Landroid/app/Activity;".equals(call.getDefiningClass())
-                            && "finish".equals(call.getName()) && call.getParameterTypes().isEmpty()) {
-                        callsFinish = true;
-                    }
-                }
-            }
-            if (!callsStopRing || !callsFinish || listenerCalls.size() != 1) continue;
-            String listenerMethod = listenerCalls.iterator().next();
-            if (hasStopLog && !hasLaterLog) {
-                if (lockDismiss != null) return null;
-                lockDismiss = m.getName();
-                listenerDismiss = listenerMethod;
-            } else if (hasLaterLog && !hasStopLog) {
-                if (lockSnooze != null) return null;
-                lockSnooze = m.getName();
-                listenerSnooze = listenerMethod;
-            }
-        }
-        if (lockDismiss == null || lockSnooze == null || listenerDismiss == null || listenerSnooze == null
-                || listenerDismiss.equals(listenerSnooze)) {
-            return null;
-        }
-        return new LockActions(lockDismiss, lockSnooze, listenerDismiss, listenerSnooze);
-    }
-
-    private record ExtendedTopWindow(String windowDesc, TopWindowContract contract) {}
-
-    private static ExtendedTopWindow findTopWindowContractV2(Map<String, ClassDef> classes,
-                                                             String listenerDesc,
-                                                             String listenerDismiss,
-                                                             String listenerSnooze) {
-        ExtendedTopWindow found = null;
-        for (ClassDef type : classes.values()) {
-            String instanceField = null, showingField = null;
-            for (Field field : type.getStaticFields()) {
-                if (type.getType().equals(field.getType())) {
-                    if (instanceField != null) { instanceField = null; showingField = null; break; }
-                    instanceField = field.getName();
-                } else if (D_BOOLEAN.equals(field.getType())) {
-                    if (showingField != null) { instanceField = null; showingField = null; break; }
-                    showingField = field.getName();
-                }
-            }
-            if (instanceField == null || showingField == null) continue;
-            String dismissMethod = null, snoozeMethod = null;
-            for (Method m : type.getVirtualMethods()) {
-                int flags = m.getAccessFlags();
-                if (AccessFlags.STATIC.isSet(flags) || !m.getParameterTypes().isEmpty()
-                        || !"V".equals(m.getReturnType()) || m.getImplementation() == null) continue;
-                Set<String> listenerCalls = new HashSet<>();
-                for (Instruction insn : m.getImplementation().getInstructions()) {
-                    if (!(insn instanceof ReferenceInstruction ref)
-                            || !(ref.getReference() instanceof MethodReference call)) continue;
-                    if (call.getParameterTypes().isEmpty() && "V".equals(call.getReturnType())
-                            && isListenerCall(classes, call, listenerDesc)) {
-                        listenerCalls.add(call.getName());
-                    }
-                }
-                if (listenerCalls.size() != 1) continue;
-                String target = listenerCalls.iterator().next();
-                if (listenerDismiss.equals(target)) {
-                    if (dismissMethod != null) { dismissMethod = null; break; }
-                    dismissMethod = m.getName();
-                } else if (listenerSnooze.equals(target)) {
-                    if (snoozeMethod != null) { snoozeMethod = null; break; }
-                    snoozeMethod = m.getName();
-                }
-            }
-            if (dismissMethod == null || snoozeMethod == null || dismissMethod.equals(snoozeMethod)) continue;
-            if (found != null) return null;
-            found = new ExtendedTopWindow(type.getType(),
-                    new TopWindowContract(instanceField, showingField, dismissMethod, snoozeMethod));
-        }
-        return found;
-    }
-
-    private static boolean isListenerCall(Map<String, ClassDef> classes, MethodReference call,
-                                          String listenerDesc) {
-        if (listenerDesc.equals(call.getDefiningClass())) return true;
-        return implementsInterface(classes, classes.get(call.getDefiningClass()), listenerDesc, new HashSet<>());
-    }
-
-    private static boolean implementsInterface(Map<String, ClassDef> classes, ClassDef type,
-                                               String iface, Set<String> seen) {
-        if (type == null || !seen.add(type.getType())) return false;
-        if (type.getType().equals(iface)) return true;
-        for (String itf : type.getInterfaces()) {
-            if (itf.equals(iface)) return true;
-            if (implementsInterface(classes, classes.get(itf), iface, seen)) return true;
-        }
-        return implementsInterface(classes, classes.get(type.getSuperclass()), iface, seen);
     }
 
     private record DataBeanGetters(String titleGetter, String targetIdGetter) {}
     private record LockActions(String lockDismiss, String lockSnooze, String listenerDismiss, String listenerSnooze) {}
     private record TopWindowContract(String instanceField, String showingField, String dismissMethod, String snoozeMethod) {}
+
+    private static Symbols inlinedService(ClassDef service, ClassDef lockScreen, List<DexBackedDexFile> dexes,
+                                         String[] sources) throws IOException {
+        Method command = null;
+        for (Method m : service.getVirtualMethods()) {
+            if (m.getName().equals("onStartCommand") && m.getReturnType().equals("I")
+                    && m.getParameterTypes().equals(List.of("Landroid/content/Intent;", "I", "I"))) command = m;
+        }
+        if (command == null || command.getImplementation() == null || !verifyShowUiMethod(command)) return null;
+
+        FieldReference showing = null, records = null, recordInfo = null;
+        String bean = null, listener = null, concreteListener = null, top = null;
+        boolean infoExtra = false, clear = false, put = false;
+        String array = "Landroid/util/LongSparseArray;";
+        for (Instruction i : command.getImplementation().getInstructions()) {
+            if (!(i instanceof ReferenceInstruction ref)) continue;
+            if (ref.getReference() instanceof StringReference s && s.getString().equals("notification_info")) {
+                infoExtra = true;
+            } else if (ref.getReference() instanceof FieldReference f) {
+                if (i.getOpcode() == Opcode.SPUT_BOOLEAN) {
+                    if (showing != null) return null;
+                    showing = f;
+                } else if (i.getOpcode() == Opcode.SGET_OBJECT && f.getType().equals(array)
+                        && f.getDefiningClass().equals(D_FORCE_ALERT_SERVICE)) {
+                    if (records != null && !records.equals(f)) return null;
+                    records = f;
+                } else if (i.getOpcode() == Opcode.IGET_OBJECT && f.getType().equals(D_NOTIFICATION_INFO)) {
+                    if (recordInfo != null && !recordInfo.equals(f)) return null;
+                    recordInfo = f;
+                }
+            } else if (ref.getReference() instanceof MethodReference call) {
+                List<? extends CharSequence> p = call.getParameterTypes();
+                if (call.getDefiningClass().equals(array)) {
+                    clear |= call.getName().equals("clear") && p.isEmpty();
+                    put |= call.getName().equals("put") && p.equals(List.of("J", "Ljava/lang/Object;"));
+                } else if (call.getDefiningClass().equals(D_LOCK_SCREEN) && i.getOpcode() == Opcode.INVOKE_STATIC
+                        && p.size() == 4 && D_CONTEXT.contentEquals(p.get(0)) && "J".contentEquals(p.get(3))
+                        && call.getReturnType().equals("V")) {
+                    if (bean != null) return null;
+                    bean = p.get(1).toString();
+                    listener = p.get(2).toString();
+                } else if (call.getName().equals("<init>")) {
+                    if (p.equals(List.of(D_FORCE_ALERT_SERVICE, D_STRING, D_NOTIFICATION_INFO))) {
+                        if (concreteListener != null) return null;
+                        concreteListener = call.getDefiningClass();
+                    } else if (bean != null && concreteListener != null
+                            && p.equals(List.of("Landroid/view/ContextThemeWrapper;", bean, concreteListener))) {
+                        if (top != null && !top.equals(call.getDefiningClass())) return null;
+                        top = call.getDefiningClass();
+                    }
+                }
+            }
+        }
+        if (!infoExtra || !clear || !put || records == null || recordInfo == null || showing == null || bean == null)
+            return null;
+        String controller = showing.getDefiningClass();
+        ClassDef type = findClass(dexes, sources, controller);
+        String stop = type == null ? null : findStopRingMethod(type);
+        if (stop == null) return null;
+        // The same UI flag set by the service is updated from stopRingtoneAndVibrate's boolean argument.
+        MethodImplementation body = findDirectMethod(type, stop, List.of("Z"), "V").getImplementation();
+        boolean updatesShowing = false;
+        for (Instruction i : body.getInstructions()) {
+            if (i.getOpcode() == Opcode.SPUT_BOOLEAN && i instanceof ReferenceInstruction ref
+                    && showing.equals(ref.getReference()) && i instanceof OneRegisterInstruction r
+                    && r.getRegisterA() == body.getRegisterCount() - 1) updatesShowing = true;
+        }
+        if (!updatesShowing) return null;
+        ServiceBinding binding = new ServiceBinding(showing.getName(), records.getName(),
+                toClassName(recordInfo.getDefiningClass()), recordInfo.getName());
+        LockActions lock = findLockScreenActions(lockScreen, controller, stop, listener, true);
+        TopWindowContract window = null;
+        if (lock != null && top != null) {
+            ClassDef listenerType = findClass(dexes, sources, concreteListener);
+            ClassDef windowType = findClass(dexes, sources, top);
+            if (listenerType != null && listenerType.getInterfaces().contains(listener) && windowType != null) {
+                window = findTopWindowContract(windowType, concreteListener, lock.listenerDismiss, lock.listenerSnooze);
+            }
+        }
+        boolean controls = window != null;
+        return new Symbols("", toClassName(controller), command.getName(), stop, "", toClassName(bean),
+                "getTitle", "getTargetId", "", toClassName(listener),
+                controls ? lock.listenerDismiss : "", controls ? lock.listenerSnooze : "",
+                controls ? lock.lockDismiss : "", controls ? lock.lockSnooze : "",
+                controls ? toClassName(top) : "", controls ? window.instanceField : "",
+                controls ? window.showingField : "", controls ? window.dismissMethod : "",
+                controls ? window.snoozeMethod : "", controls, "DEX_SCAN", binding);
+    }
 
     private static String findApplicationGetter(ClassDef application) {
         String match = null;
@@ -840,7 +544,7 @@ final class CalendarSymbolResolver {
     }
 
     private static LockActions findLockScreenActions(ClassDef lockScreen, String controllerDesc,
-                                                     String stopNoArgMethod, String listenerDesc) {
+                                                     String stopMethod, String listenerDesc, boolean inlined) {
         String lockDismiss = null, lockSnooze = null;
         String listenerDismiss = null, listenerSnooze = null;
         List<Method> all = new ArrayList<>();
@@ -852,6 +556,7 @@ final class CalendarSymbolResolver {
                     || !"V".equals(m.getReturnType()) || m.getImplementation() == null) continue;
             boolean hasStopLog = false, hasLaterLog = false, callsStopRing = false, callsFinish = false;
             Set<String> listenerCalls = new HashSet<>();
+            Instruction previous = null;
             for (Instruction insn : m.getImplementation().getInstructions()) {
                 if (insn instanceof ReferenceInstruction ref) {
                     if (ref.getReference() instanceof StringReference str) {
@@ -863,14 +568,19 @@ final class CalendarSymbolResolver {
                                 && call.getParameterTypes().isEmpty() && "V".equals(call.getReturnType())) {
                             listenerCalls.add(call.getName());
                         } else if (controllerDesc.equals(call.getDefiningClass())
-                                && stopNoArgMethod.equals(call.getName()) && call.getParameterTypes().isEmpty()) {
-                            callsStopRing = true;
+                                && stopMethod.equals(call.getName()) && "V".equals(call.getReturnType())) {
+                            if (!inlined && call.getParameterTypes().isEmpty()) callsStopRing = true;
+                            if (inlined && call.getParameterTypes().equals(List.of("Z"))) {
+                                if (callsStopRing || !passesFalse(previous, insn)) return null;
+                                callsStopRing = true;
+                            }
                         } else if ("Landroid/app/Activity;".equals(call.getDefiningClass())
                                 && "finish".equals(call.getName()) && call.getParameterTypes().isEmpty()) {
                             callsFinish = true;
                         }
                     }
                 }
+                previous = insn;
             }
             if (!callsStopRing || !callsFinish || listenerCalls.size() != 1) continue;
             String listenerMethod = listenerCalls.iterator().next();
@@ -889,6 +599,14 @@ final class CalendarSymbolResolver {
             return null;
         }
         return new LockActions(lockDismiss, lockSnooze, listenerDismiss, listenerSnooze);
+    }
+
+    static boolean passesFalse(Instruction previous, Instruction call) {
+        return previous != null && previous.getOpcode() == Opcode.CONST_4
+                && previous instanceof NarrowLiteralInstruction n && n.getNarrowLiteral() == 0
+                && previous instanceof OneRegisterInstruction reg && call.getOpcode() == Opcode.INVOKE_STATIC
+                && call instanceof FiveRegisterInstruction invoke && invoke.getRegisterCount() == 1
+                && invoke.getRegisterC() == reg.getRegisterA();
     }
 
     private static TopWindowContract findTopWindowContract(ClassDef topWindow, String listenerDesc,

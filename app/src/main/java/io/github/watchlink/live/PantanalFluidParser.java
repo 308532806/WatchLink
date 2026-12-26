@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
  */
 public final class PantanalFluidParser {
     private static final int FLAG_ONGOING_EVENT = 0x00000002;
+    private static final int FLAG_NO_CLEAR = 0x00000020;
     private static final int FLAG_GROUP_SUMMARY = 0x00000200;
 
     public static final String SOFTWARE_STORE = "com.heytap.market";
@@ -111,11 +112,24 @@ public final class PantanalFluidParser {
             "(?<![a-zA-Z0-9])((?:[A-Z][A-Z0-9]|\\d[A-Z])\\d{3,4})(?![a-zA-Z0-9])", Pattern.CASE_INSENSITIVE);
     private static final Pattern TRAIN_NO_PATTERN = Pattern.compile(
             "(?<![a-zA-Z0-9])([GDCZTKSY]\\d{1,4})(?![a-zA-Z0-9])", Pattern.CASE_INSENSITIVE);
-    private static final Pattern GATE_PATTERN = Pattern.compile(
-            "(?:登机口|检票口|行李转盘|行李盘|站台)\\s*(?:已)?(?:变更为|改为|更改为|调整为|改至|为)?\\s*[:：]?\\s*"
-                    + "([A-Za-z]{0,3}\\d{1,4}[A-Za-z]?)(?![A-Za-z0-9])");
+    private static final String GATE_LABEL = "(?:登机口|检票口|行李转盘|行李盘|站台)";
+    private static final String GATE_NUMBER = "[A-Za-z]{0,3}\\d{1,4}[A-Za-z]?";
+    private static final Pattern GATE_PATTERN = Pattern.compile(GATE_LABEL
+            + "\\s*(?:[由从]\\s*" + GATE_NUMBER + "\\s*)?(?:已)?(?:变更为|改为|更改为|调整为|调整至|改至|为)?\\s*[:：]?\\s*"
+            + "(" + GATE_NUMBER + ")(?![A-Za-z0-9])");
+    private static final Pattern NUMBER_BEFORE_GATE = Pattern.compile(
+            "(?<![A-Za-z0-9])(" + GATE_NUMBER + ")\\s*号?\\s*" + GATE_LABEL);
+    private static final Pattern BARE_GATE = Pattern.compile("(" + GATE_NUMBER + ")");
+    private static final Pattern PLATE = Pattern.compile(
+            "([京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][·. -]?[A-Z0-9]{5,6})(?![A-Z0-9])",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern BARE_CODE = Pattern.compile("(?=[A-Za-z0-9·-]*[0-9])[A-Za-z0-9][A-Za-z0-9·-]{0,127}");
     private static final Pattern CLOCK_TEXT = Pattern.compile("(?<!\\d)(?:[01]?\\d|2[0-3])[:：][0-5]\\d(?!\\d)");
     private static final DateTimeFormatter ETA_CLOCK_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    private static final Pattern DELIVERY_ETA = Pattern.compile(
+            "(?:预计|预估|还需|还有|约)\\s*(?:今天|明天)?\\s*(?:(?:[01]?\\d|2[0-3])[:：][0-5]\\d"
+            + "(?:\\s*[-~至]\\s*(?:[01]?\\d|2[0-3])[:：][0-5]\\d)?|\\d{1,3}\\s*分钟)"
+            + "\\s*(?:后|前|左右|内)?\\s*送达");
 
     private enum SceneKind {
         PICK_UP, TAXI, QUEUE, DELIVERY, FLIGHT, TRAIN, MOVIE, GAME_FLASHBACK, NAVIGATION
@@ -164,7 +178,7 @@ public final class PantanalFluidParser {
         String scene = safe(domain) + " " + safe(subDomain);
         boolean excluded = flat.excludedSource
                 || isExcludedSource(serviceId, hostPackage, launchPkg, subDomain, domain, "", flat)
-                || rejectDisplay(scene, displayEvidence(flat));
+                || rejectDisplay(scene, displayEvidence(flat)) || ambiguousPickup(flat);
         return new Capture(stableKey, excluded ? null : deliveryMetadata(extractFromFields(
                 LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg, scene, flat), flat, hostPackage), excluded);
     }
@@ -214,7 +228,7 @@ public final class PantanalFluidParser {
         }
         boolean excluded = flat.excludedSource || isExcludedPackage(fallbackPackage)
                 || isExcludedSource(serviceId, hostPkg, launchPkg, subDomain, domain, hints, flat)
-                || rejectDisplay(domain + " " + subDomain + " " + hints, displayEvidence(flat));
+                || rejectDisplay(domain + " " + subDomain + " " + hints, displayEvidence(flat)) || ambiguousPickup(flat);
         return new Capture(stableKey, excluded ? null : deliveryMetadata(extractFromFields(
                 LiveWindowPayload.SOURCE_UMS, stableKey, resolvedPkg,
                 domain + " " + subDomain + " " + hints, flat), flat,
@@ -259,20 +273,33 @@ public final class PantanalFluidParser {
             int progress,
             int progressMax,
             boolean progressIndeterminate, String bigTitle) {
+        return parsePromotedNotification(sbnKey, packageName, appLabel, flags, promotedOngoing, templateClass,
+                oplusLiveAlertConfig, title, text, bigText, subText, shortCriticalText, progress, progressMax,
+                progressIndeterminate, bigTitle, null, null);
+    }
+
+    public static LiveWindowPayload parsePromotedNotification(
+            String sbnKey, String packageName, String appLabel, int flags, boolean promotedOngoing,
+            String templateClass, String oplusLiveAlertConfig, String title, String text, String bigText,
+            String subText, String shortCriticalText, int progress, int progressMax, boolean progressIndeterminate,
+            String bigTitle, String oplusCard, String oplusCapsule) {
         if (!nonEmpty(sbnKey) || !nonEmpty(packageName)) return null;
         if ((flags & FLAG_GROUP_SUMMARY) != 0) return null;
         if (EXCLUDED_PACKAGES.contains(packageName.trim().toLowerCase(Locale.US))) return null;
 
         boolean isProgressStyle = templateClass != null && templateClass.endsWith("ProgressStyle");
-        boolean hasOplusLive = oplusLiveAlertConfig != null && oplusLiveAlertConfig.trim().startsWith("{");
+        boolean hasConfig = nonEmpty(oplusLiveAlertConfig) && oplusLiveAlertConfig.trim().startsWith("{");
+        Map<String, Object> split = OplusLiveAlert.presentation(oplusCard, oplusCapsule);
+        boolean hasOplusLive = hasConfig || !split.isEmpty();
         boolean isGamePkg = GAME_FLASHBACK_PACKAGES.contains(packageName.trim().toLowerCase(Locale.US));
         boolean ongoing = (flags & FLAG_ONGOING_EVENT) != 0;
-        if (!promotedOngoing && (!ongoing || (!isProgressStyle && !hasOplusLive && !isGamePkg && !NavigationText.isMapPackage(packageName)))) {
+        if (!promotedOngoing && !hasOplusLive
+                && (!ongoing || (!isProgressStyle && !isGamePkg && !NavigationText.isMapPackage(packageName)))) {
             return null;
         }
 
         String originPackage = packageName;
-        Fields config = hasOplusLive ? parseFields(oplusLiveAlertConfig) : new Fields();
+        Fields config = hasConfig ? parseFields(oplusLiveAlertConfig) : new Fields();
         packageName = pickDisplayPackage(targetPackage(config), originPackage);
         if (config.excludedSource || EXCLUDED_PACKAGES.contains(packageName.toLowerCase(Locale.ROOT))) return null;
         if (!originPackage.equals(packageName)) {
@@ -287,7 +314,23 @@ public final class PantanalFluidParser {
 
         // The current notification beats an older template. Use structure for missing facts only.
         SceneKind current = classifyScene("", packageName, evidence, Map.of());
+        if (!split.isEmpty()) {
+            String presentation = displayEvidence(split);
+            if (rejectDisplay("", presentation)) return null;
+            if (classifyScene("", packageName, presentation, split) == SceneKind.DELIVERY) {
+                DISPLAY_KEYS.forEach(config::remove);
+                config.putAll(split);
+            }
+        }
         SceneKind configured = classifyScene("", packageName, displayEvidence(config), config);
+        if (!promotedOngoing && !ongoing) {
+            // A real vendor delivery template can be posted without Android's ongoing flag.
+            // An empty config, a progress style or a delivery phrase alone cannot opt in.
+            boolean persistent = (flags & FLAG_NO_CLEAR) != 0 && hasConfig && config.containsKey("remindType");
+            boolean template = configured == SceneKind.DELIVERY && hasDisplayText(config);
+            if (current != null && current != SceneKind.DELIVERY) return null;
+            if (!template && !(persistent && current == SceneKind.DELIVERY)) return null;
+        }
         if (current == null && hasCurrentState(evidence)) current = classifyScene("", packageName, evidence, config);
         if (current == null && configured == SceneKind.GAME_FLASHBACK
                 && GameReviveCoordinator.parseRemainingSeconds(evidence) >= 0) current = SceneKind.GAME_FLASHBACK;
@@ -304,11 +347,20 @@ public final class PantanalFluidParser {
                 && NavigationText.isMapPackage(packageName)) && !promotedOngoing && !isProgressStyle && !hasOplusLive) return null;
 
         String body = firstNonEmptyStr(text, bigText, subText, shortCriticalText);
+        if (nonEmpty(bigText) && bigText.contains(body)) body = bigText;
         String capTitle = "", capContent = "";
         if (current == SceneKind.DELIVERY) {
             body = DeliveryStage.currentText(bigText, text, shortCriticalText, subText);
             if (DeliveryStage.of(header) > 0 && DeliveryStage.of(body) > DeliveryStage.of(header)) header = body;
             if (DeliveryStage.of(body) > 0 && DeliveryStage.of(body) < DeliveryStage.of(header)) body = header;
+            // The expanded line may contain only the stage, while the collapsed line has the ETA.
+            if (!DELIVERY_ETA.matcher(header + " " + body).find()) {
+                for (String line : new String[]{text, bigText, subText, shortCriticalText}) {
+                    if (!nonEmpty(line) || !DELIVERY_ETA.matcher(line).find() || DeliveryStage.of(line) > 0) continue;
+                    body = body.equals(header) ? line : join(body, line);
+                    break;
+                }
+            }
             if (nonEmpty(shortCriticalText) && originPackage.equals(packageName)
                     && (DeliveryStage.of(shortCriticalText) == 0 || DeliveryStage.of(shortCriticalText) >= DeliveryStage.of(body))) {
                 capTitle = firstNonEmptyStr(appLabel, header);
@@ -328,14 +380,28 @@ public final class PantanalFluidParser {
             if (configured == current && !containsAny(evidence, "复活", "起飞", "跳伞", "航线")) {
                 capTitle = GameReviveCoordinator.inferActionLabel(displayEvidence(config));
             }
-            for (String part : new String[]{text, bigText, shortCriticalText, subText}) {
+            for (String part : new String[]{body, bigText, shortCriticalText, subText}) {
                 if (GameReviveCoordinator.parseRemainingSeconds(part) >= 0 || GameReviveCoordinator.isCompletionText(part)) {
                     body = part;
                     break;
                 }
             }
-        } else if (nonEmpty(bigText) && (bigText.contains(body) || hasCurrentState(bigText) && !hasCurrentState(body))) {
+        } else if (nonEmpty(bigText) && hasCurrentState(bigText) && !hasCurrentState(body)) {
             body = bigText;
+        }
+
+        // A status may be on the collapsed line and the new location/plate only in
+        // expanded text. Never fill that gap with an older configuration value.
+        if (current == SceneKind.TAXI || current == SceneKind.FLIGHT || current == SceneKind.TRAIN) {
+            boolean taxi = current == SceneKind.TAXI;
+            String shown = header + " " + body;
+            if (taxi ? !PLATE.matcher(shown).find() : gateNumber(shown).isEmpty()) {
+                for (String part : new String[]{bigText, subText, shortCriticalText}) {
+                    if (!nonEmpty(part) || (taxi ? !PLATE.matcher(part).find() : gateNumber(part).isEmpty())) continue;
+                    body = appendMissing(body, header, part);
+                    break;
+                }
+            }
         }
 
         Fields merged = new Fields();
@@ -386,16 +452,55 @@ public final class PantanalFluidParser {
     private static Fields displayLayers(String business, String param) {
         Fields current = parseFields(business);
         Fields fallback = parseFields(param);
-        boolean hasCurrentDisplay = DISPLAY_KEYS.stream().anyMatch(k ->
-                current.get(k) instanceof String value && !value.isBlank());
+        current.excludedSource |= fallback.excludedSource;
+        if (conflictingOrder(current, fallback)) return current;
+        boolean hasCurrentDisplay = hasDisplayText(current);
+        if (hasCurrentDisplay && deliveryDetailsMissing(current, fallback)) {
+            supplementHeading(current, fallback);
+        }
         // Preserve one current presentation schema. A stale fluidTitle must not outrank a new mainContent.
         for (var item : fallback.entrySet()) {
             if (current.containsKey(item.getKey()) || (hasCurrentDisplay && DISPLAY_KEYS.contains(item.getKey()))) continue;
             current.putIfAbsent(item.getKey(), item.getValue());
             if (fallback.ambiguous.contains(item.getKey())) current.ambiguous.add(item.getKey());
         }
-        current.excludedSource |= fallback.excludedSource;
         return current;
+    }
+
+    private static boolean conflictingOrder(Fields a, Fields b) {
+        String order = identifier(a, "orderId"), other = identifier(b, "orderId");
+        return a.ambiguous.contains("orderId") || b.ambiguous.contains("orderId")
+                || !order.isEmpty() && !other.isEmpty() && !order.equals(other);
+    }
+
+    private static boolean hasDisplayText(Map<String, Object> display) {
+        // Numeric progress values are sometimes serialized as strings.
+        for (var entry : display.entrySet()) {
+            if (entry.getValue() instanceof String value && !value.isBlank() && DISPLAY_KEYS.contains(entry.getKey())
+                    && !entry.getKey().toLowerCase(Locale.ROOT).contains("progress")) return true;
+        }
+        return false;
+    }
+
+    private static boolean deliveryDetailsMissing(Map<String, Object> heading, Map<String, Object> detail) {
+        if (primaryTitle(heading).isEmpty() || !primaryText(heading).isEmpty()
+                || !firstNonEmpty(heading, "statusText", "etaText", "capsuleContent", "capsuleContent2",
+                        "capsuleTextRight").isEmpty()) return false;
+        String title = primaryTitle(heading);
+        return !rejectDisplay("", title) && !hasCurrentState(title)
+                && classifyScene("", "", title, Map.of()) == null
+                && classifyScene("", "", displayEvidence(detail), detail) == SceneKind.DELIVERY;
+    }
+
+    private static void supplementHeading(Map<String, Object> heading, Map<String, Object> detail) {
+        String status = primaryTitle(detail);
+        String body = firstNonEmptyStr(primaryText(detail), firstNonEmpty(detail, "statusText", "etaText"));
+        if (!status.isEmpty() && !status.equals(primaryTitle(heading)) && !body.contains(status)) body = join(status, body);
+        if (!body.isEmpty()) heading.put("text", body);
+        for (String key : List.of("capsuleTitle", "capsuleContent", "capsuleContent1", "capsuleContent2",
+                "capsuleTextLeft", "capsuleTextRight")) {
+            if (detail.containsKey(key)) heading.putIfAbsent(key, detail.get(key));
+        }
     }
 
     /** Prefer one shallow presentation object to a mixture of current and nested historical schemas. */
@@ -420,15 +525,25 @@ public final class PantanalFluidParser {
         Iterable<?> children;
         if (node instanceof Map<?, ?> map) {
             Map<String, Object> display = new LinkedHashMap<>();
-            boolean hasText = false;
             for (var item : map.entrySet()) {
                 if (!(item.getKey() instanceof String key) || !DISPLAY_KEYS.contains(key)) continue;
                 Object value = item.getValue();
                 if (value instanceof String text && !text.isBlank() && !looksLikeJsonContainer(text.trim())) {
-                    display.put(key, text); hasText = true;
+                    display.put(key, text);
                 } else if (value instanceof Number || value instanceof Boolean) display.put(key, value);
             }
-            if (hasText) return display;
+            if (hasDisplayText(display)) {
+                // Only inspect known live data wrappers. History, actions and sibling templates
+                // must not replace a current status, cancelled order or pickup code.
+                for (String key : List.of("ui_data", "initData")) {
+                    Map<String, Object> details = displayObject(map.get(key), depth + 1);
+                    if (details != null && deliveryDetailsMissing(display, details)) {
+                        supplementHeading(display, details);
+                        break;
+                    }
+                }
+                return display;
+            }
             children = map.values();
         } else if (node instanceof List<?> list) children = list.subList(0, Math.min(8, list.size()));
         else return null;
@@ -522,12 +637,29 @@ public final class PantanalFluidParser {
         return kind == null ? null : buildPayload(source, stableKey, packageName, kind, flat);
     }
 
+    private static String primaryTitle(Map<String, Object> flat) {
+        return firstNonEmpty(flat, "fluidTitle", "mainContent", "bigCardTitle", "smallCardTitle",
+                "cardTitle", "mainTitle", "title", "primaryText", "extra_title");
+    }
+
+    private static String primaryText(Map<String, Object> flat) {
+        return firstNonEmpty(flat, "fluidContent", "subContent", "bigCardDescription", "smallCardDescription",
+                "cardDescription", "subTitle", "content", "text", "desc", "description", "secondaryText", "extra_content");
+    }
+
+    // A contradictory current code must retire the previous card. A null payload
+    // alone means an incomplete UMS observation and would retain its old code.
+    private static boolean ambiguousPickup(Map<String, Object> flat) {
+        String display = primaryTitle(flat) + " " + primaryText(flat);
+        if (!WatchLiveTextFormatter.labeledCode(display).isEmpty()) return conflictingCodes(display);
+        return conflictingCodes(firstNonEmpty(flat, "capsuleTitle", "capsuleTextLeft", "capsuleContent1")
+                + " " + firstNonEmpty(flat, "capsuleContent", "capsuleTextRight", "capsuleContent2"));
+    }
+
     /** UMS display fields are authoritative. Reconstruct missing presentation only from matching business fields. */
     private static LiveWindowPayload buildPayload(String source, String key, String pkg, SceneKind kind, Map<String, Object> flat) {
-        String title = firstNonEmpty(flat, "fluidTitle", "mainContent", "bigCardTitle", "smallCardTitle",
-                "cardTitle", "mainTitle", "title", "primaryText", "extra_title");
-        String text = firstNonEmpty(flat, "fluidContent", "subContent", "bigCardDescription", "smallCardDescription",
-                "cardDescription", "subTitle", "content", "text", "desc", "description", "secondaryText", "extra_content");
+        String title = primaryTitle(flat);
+        String text = primaryText(flat);
         String left = firstNonEmpty(flat, "capsuleTitle", "capsuleTextLeft", "capsuleContent1");
         String right = firstNonEmpty(flat, "capsuleContent", "capsuleTextRight", "capsuleContent2");
         boolean ums = LiveWindowPayload.SOURCE_UMS.equals(source);
@@ -553,9 +685,8 @@ public final class PantanalFluidParser {
             case NAVIGATION -> {
                 title = firstNonEmptyStr(title, left);
                 text = firstNonEmptyStr(text, status, right);
-                String instruction = NavigationText.capsule(title, text);
-                if (!NavigationText.hasAction(instruction) && !(ums && NavigationText.hasAction(left + " " + right))) return null;
-                if (!ums) left = right = instruction;
+                if (!NavigationText.hasAction(title + " " + text)
+                        && !(ums && NavigationText.hasAction(left + " " + right))) return null;
             }
             case FLIGHT, TRAIN -> {
                 boolean flight = kind == SceneKind.FLIGHT;
@@ -563,10 +694,24 @@ public final class PantanalFluidParser {
                 String stored = flight ? firstNonEmpty(flat, "flightNo", "flightNumber")
                         : firstNonEmpty(flat, "trainNo", "trainNumber");
                 String number = firstNonEmptyStr(journey, stored);
-                String gate = match(GATE_PATTERN, display + " " + status);
+                String gate = gateNumber(display);
+                if (!gate.isEmpty() && conflictsWithGate(status, gate)) status = "";
+                if (gate.isEmpty()) gate = gateNumber(status);
                 boolean changed = !journey.isEmpty() && !stored.isEmpty() && !journey.equalsIgnoreCase(stored);
                 boolean cancelled = containsAny(display + " " + status, "取消", "停运", "停飞");
-                if (gate.isEmpty() && !changed && !cancelled && !containsAny(display + " " + status, "变更", "已改", "待定")) {
+                boolean changing = containsAny(display + " " + status, "变更", "已改", "改为", "调整", "待定");
+                // A concrete source update outranks an older capsule. Preserve a change
+                // announcement verbatim, including the old and new location in context.
+                boolean staleLocation = changed || changing && gate.isEmpty();
+                if (staleGate(left, gate, number, staleLocation)) {
+                    left = "";
+                    fillLeft = true;
+                }
+                if (staleGate(right, gate, number, staleLocation)) {
+                    right = "";
+                    fillRight = true;
+                }
+                if (gate.isEmpty() && !changed && !cancelled && !changing && gateNumber(left + " " + right).isEmpty()) {
                     gate = flight ? identifier(flat, "boardingGate", "gate", "baggageBelt", "carousel", "luggageCarousel")
                             : identifier(flat, "checkPort", "ticketGate", "gate", "platform");
                 }
@@ -576,12 +721,12 @@ public final class PantanalFluidParser {
                     // An old gate or boarding cue must not survive a cancellation.
                     String state = containsAny(status, "取消", "停运", "停飞") ? status
                             : containsAny(text, "取消", "停运", "停飞") ? text : title;
-                    if (!ums || !containsAny(display, "取消", "停运", "停飞") || !gate.isEmpty()) {
+                    if (!containsAny(display, "取消", "停运", "停飞") || !gate.isEmpty()) {
                         title = firstNonEmptyStr(number, state);
                         text = state;
                     }
                     if (!ums || !containsAny(left + " " + right, "取消", "停运", "停飞")
-                            || !match(GATE_PATTERN, left + " " + right).isEmpty()) {
+                            || !gateNumber(left + " " + right).isEmpty()) {
                         left = title;
                         right = text;
                     }
@@ -594,7 +739,14 @@ public final class PantanalFluidParser {
                 }
             }
             case MOVIE, PICK_UP -> {
+                if (conflictingCodes(display)) return null;
                 String present = WatchLiveTextFormatter.labeledCode(display);
+                if (present.isEmpty() && conflictingCodes(left + " " + right)) return null;
+                if (!present.isEmpty() && (conflictingCodes(display + " " + left + " " + right)
+                        || differentBareCode(left, present) || differentBareCode(right, present))) {
+                    left = title;
+                    right = text;
+                }
                 boolean movie = kind == SceneKind.MOVIE;
                 String code = movie ? identifier(flat, "ticketCode", "verifyCode", "pickupCode", "pickUpCode")
                         : identifier(flat, "pickupCode", "pickUpCode", "takeCode", "mealCode", "parcelCode", "orderCode", "verifyCode");
@@ -609,18 +761,20 @@ public final class PantanalFluidParser {
                     fallbackText = join(code, firstNonEmpty(flat, "waitTime", "waitText", "statusText"));
                     if (!code.isEmpty() && !merchant.isEmpty()) pickupIdentity = PickupIdentity.structured(pkg, code, merchant);
                 }
-                if (!code.isEmpty()) {
-                    String capsuleCode = WatchLiveTextFormatter.labeledCode(right);
-                    if (!present.isEmpty() && !capsuleCode.isEmpty() && !present.equalsIgnoreCase(capsuleCode)) {
-                        left = title;
-                        right = text;
-                    } else if (fillRight && present.isEmpty() && !left.contains(code)) {
-                        right = appendMissing(firstNonEmptyStr(right, text), left, code);
-                    }
+                if (!code.isEmpty() && fillRight && present.isEmpty() && !left.contains(code)) {
+                    right = appendMissing(firstNonEmptyStr(right, text), left, code);
                 }
             }
             case TAXI -> {
                 String plate = firstNonEmpty(flat, "plateNumber", "licensePlate", "carNo", "carNumber", "plateNo");
+                String currentPlate = match(PLATE, display);
+                if (!currentPlate.isEmpty()) {
+                    if (differentPlate(left, currentPlate)) left = title;
+                    if (differentPlate(right, currentPlate)) right = text;
+                    if (differentPlate(status, currentPlate)) status = "";
+                }
+                if (!currentPlate.isEmpty() || display.contains("车牌")
+                        || PLATE.matcher(left + " " + right + " " + status).find()) plate = "";
                 fallbackTitle = firstNonEmptyStr(status, fallbackTitle, left, "网约车");
                 fallbackText = join(plate, status);
                 if (fillRight && !plate.isEmpty() && !display.contains(plate) && !text.isEmpty()) {
@@ -651,6 +805,12 @@ public final class PantanalFluidParser {
                     if (fillLeft) left = fallbackTitle;
                     if (fillRight) right = !eta.isEmpty() ? ("预计" + eta) : stage;
                 }
+                String eta = firstNonEmpty(flat, "etaText");
+                if (!eta.isEmpty() && !display.contains(eta) && !status.contains(eta)
+                        && !DELIVERY_ETA.matcher(display + " " + status).find()) {
+                    if (text.isEmpty()) fallbackText = join(fallbackText.isEmpty() ? status : fallbackText, eta);
+                    else text = join(text, eta);
+                }
             }
         }
         title = firstNonEmptyStr(title, fallbackTitle, left);
@@ -673,6 +833,32 @@ public final class PantanalFluidParser {
         return match.find() ? match.group(1) : "";
     }
 
+    private static String gateNumber(String text) {
+        String after = match(GATE_PATTERN, text);
+        return after.isEmpty() ? match(NUMBER_BEFORE_GATE, text) : after;
+    }
+
+    private static boolean conflictsWithGate(String field, String current) {
+        if (current.isEmpty()) return false;
+        String other = BARE_GATE.matcher(field).matches() ? field : gateNumber(field);
+        return !other.isEmpty() && !other.equalsIgnoreCase(current);
+    }
+
+    private static boolean staleGate(String field, String gate, String journey, boolean uncertain) {
+        if (field.isEmpty() || field.equalsIgnoreCase(journey)) return false;
+        if (uncertain && (!gateNumber(field).isEmpty() || BARE_GATE.matcher(field).matches())) return true;
+        return conflictsWithGate(field, gate);
+    }
+
+    private static boolean differentBareCode(String field, String current) {
+        return BARE_CODE.matcher(field).matches() && !field.equalsIgnoreCase(current);
+    }
+
+    private static boolean differentPlate(String field, String current) {
+        String other = match(PLATE, field);
+        return !other.isEmpty() && !other.equalsIgnoreCase(current);
+    }
+
     private static String join(String primary, String detail) {
         return (primary + " " + detail).trim();
     }
@@ -682,7 +868,7 @@ public final class PantanalFluidParser {
     }
 
     private static final List<String> DISPLAY_FIELDS = List.of(
-            "title", "text", "content", "desc", "description", "statusText", "name", "appName",
+            "title", "text", "content", "desc", "description", "statusText", "etaText", "name", "appName",
             "mainTitle", "subTitle", "mainContent", "subContent", "primaryText", "secondaryText",
             "fluidTitle", "fluidContent", "bigCardTitle", "smallCardTitle", "cardTitle",
             "bigCardDescription", "smallCardDescription", "cardDescription", "capsuleTitle",
@@ -734,7 +920,7 @@ public final class PantanalFluidParser {
         boolean airport = containsAny(context, "航班", "登机", "值机", "航站楼", "行李转盘", "行李盘", "起飞", "降落");
         boolean rail = containsAny(context, "检票", "候车", "发车", "站台", "高铁", "动车", "列车", "车次");
         boolean gate = !identifier(flat, "gate", "boardingGate", "checkPort", "ticketGate", "platform", "baggageBelt").isEmpty()
-                || GATE_PATTERN.matcher(text).find();
+                || !gateNumber(text).isEmpty();
         boolean state = gate || containsAny(context, "登机中", "登机口", "正在登机", "即将登机", "开始登机", "起飞", "已降落",
                 "已到达", "值机", "检票", "发车", "候车", "站台", "取消", "停运", "延误", "晚点", "改签", "行李转盘", "行李盘",
                 "到站", "正点", "准点", "预计", "已出发", "已开车") || CLOCK_TEXT.matcher(text).find();
@@ -782,9 +968,13 @@ public final class PantanalFluidParser {
         if (queueNumber && (merchant || waiting || QUEUE_SCENE.matcher(scene).find())
                 || waiting && (merchant || containsAny(context, "餐厅", "餐饮", "火锅", "门店"))) return SceneKind.QUEUE;
 
-        boolean delivery = DELIVERY_SCENE.matcher(scene).find() || containsAny(context, "外卖", "骑手", "配送", "快递", "派件", "订单");
-        if (delivery && (progress || DeliveryStage.of(text) > 0 || containsAny(context, "已送达", "已签收", "送达中", "派送中")
-                || hasStructuredDeliveryState(scene, text, flat))
+        if (containsAny(context, "外卖优惠券", "领取优惠券", "下单立享", "立即下单", "下单预计")) return null;
+        boolean deliveryScene = DELIVERY_SCENE.matcher(scene).find();
+        boolean delivery = deliveryScene || containsAny(context, "外卖", "骑手", "配送", "快递", "派件", "订单");
+        if (DELIVERY_ETA.matcher(text).find() || containsAny(context, "商家备餐中", "商家正在制作", "等待商家接单")
+                || deliveryScene && CLOCK_TEXT.matcher(firstNonEmpty(flat, "etaText")).find()
+                || delivery && (progress || DeliveryStage.of(text) > 0 || containsAny(context, "已送达", "已签收", "送达中", "派送中")
+                        || hasStructuredDeliveryState(scene, text, flat))
                 || containsAny(context, "骑手已", "骑手正", "骑手距", "骑手即将", "骑手接单", "配送中", "正在配送", "预计送达",
                         "正在派送", "正在备餐", "商家已接单", "正在派件", "派件中", "快递派送", "快递员正", "快递员已",
                         "快递即将送达", "out for delivery", "order is on the way", "order is being prepared")) return SceneKind.DELIVERY;
@@ -857,24 +1047,11 @@ public final class PantanalFluidParser {
     private static LiveWindowPayload buildGameFlashbackPayload(
             String source, String stableKey, String packageName,
             String rawTitle, String rawText, String rawCapTitle, String rawCapContent, int progress) {
-        int remainingSec = GameReviveCoordinator.parseRemainingSeconds(rawText, rawTitle, rawCapContent);
-        boolean completed = GameReviveCoordinator.isCompletionText(rawCapContent, rawText, rawTitle);
         String action = GameReviveCoordinator.inferActionLabel(rawTitle, rawText, rawCapTitle, rawCapContent);
-        String fallback = firstNonEmptyStr(rawText, rawTitle, rawCapContent, rawCapTitle);
-        String line = completed
-                ? WatchLiveTextFormatter.compactGameFlashback(action, 0, fallback)
-                : WatchLiveTextFormatter.compactGameFlashback(action, remainingSec, fallback);
-        boolean ums = LiveWindowPayload.SOURCE_UMS.equals(source);
-        String title = ums ? firstNonEmptyStr(rawTitle, line) : line;
-        String text = ums ? firstNonEmptyStr(rawText, line) : line;
-        String capTitle = remainingSec > 0 ? action : firstNonEmptyStr(rawCapTitle, action);
-        String capContent = completed ? "已" + action : remainingSec > 0 ? remainingSec + "秒" : line;
-        if (ums) {
-            capTitle = firstNonEmptyStr(rawCapTitle, rawTitle, capTitle);
-            capContent = firstNonEmptyStr(rawCapContent, rawText, capContent);
-        }
+        String title = firstNonEmptyStr(rawTitle, rawCapTitle, action);
+        String text = firstNonEmptyStr(rawText, rawCapContent, rawTitle);
         LiveWindowPayload payload = new LiveWindowPayload(
-                source, stableKey, packageName, title, text, capTitle, capContent,
+                source, stableKey, packageName, title, text, rawCapTitle, rawCapContent,
                 LiveWindowPayload.EVENT_QUEUE, progress, LiveWindowPayload.OP_CREATE);
         return payload.isValidForOpenOrUpdate() ? payload : null;
     }

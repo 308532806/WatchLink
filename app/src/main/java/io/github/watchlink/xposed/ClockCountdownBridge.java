@@ -22,6 +22,7 @@ import io.github.watchlink.timer.TimerCards;
 import io.github.watchlink.timer.TimerRing;
 import io.github.watchlink.validation.DailyAlarmWire;
 import io.github.watchlink.validation.HuaweiReminderService;
+import io.github.watchlink.validation.PhoneRingWire;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.time.ZoneId;
@@ -82,6 +83,7 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         } else ProbeLog.info("TIMER_CLOCK_UNAVAILABLE");
         var filter = new IntentFilter(DailyAlarmWire.STATUS);
         filter.addAction(DailyAlarmWire.HEALTH_READY);
+        filter.addAction(DailyAlarmWire.TIMER_CARDS);
         app.registerReceiver(this, filter, null, worker, Context.RECEIVER_EXPORTED);
         registered = true;
         settings.onTimerChanged(() -> worker.post(this::configure));
@@ -111,8 +113,9 @@ final class ClockCountdownBridge extends BroadcastReceiver {
             throws ReflectiveOperationException {
         Class<?> view = installer.target(ClockTimerSymbolResolver.VIEW);
         Class<?> sound = installer.target(ClockTimerSymbolResolver.KLAXON);
-        boolean inline = "onStartCommand".equals(symbols.show());
-        Method show = inline ? null : installer.method(view, symbols.show(), void.class, false, Context.class, Intent.class);
+        Method show = symbols.expanded()
+                ? installer.method(view, symbols.show(), void.class, false, view, Intent.class, String.class, String.class)
+                : installer.method(view, symbols.show(), void.class, false, Context.class, Intent.class);
         Method viewCommand = installer.method(view, "onStartCommand", int.class, false, Intent.class, int.class, int.class);
         Method soundStart = installer.method(sound, "onStartCommand", int.class, false, Intent.class, int.class, int.class);
         Method destroy = installer.method(sound, "onDestroy", void.class, false);
@@ -126,18 +129,16 @@ final class ClockCountdownBridge extends BroadcastReceiver {
             if (ring != null) ring.stopping = true;
         });
         restartVerified = nativeStop != null && symbols.restart();
-        if (early != null && show != null && early.matches(show, null)) { startup = early; return; }
+        if (early != null && early.matches(show, null)) { startup = early; return; }
         if (early != null) early.close();
-        if (!inline) {
-            installer.observe("timer.clock.ringing", show, (chain, result) ->
-                    shown(chain.getThisObject(), (Intent) chain.getArg(1)));
-        }
+        installer.observe("timer.clock.ringing", show, (chain, result) -> {
+            Object service = chain.getThisObject();
+            Intent intent = (Intent) chain.getArg(1);
+            if (symbols.expanded() && !matchesDisplay(service, chain.getArg(0), intent, chain.getArg(3))) return;
+            shown(service, intent);
+        });
         installer.observe("timer.clock.stop", viewCommand, (chain, result) -> {
             Intent intent = (Intent) chain.getArg(0);
-            if (inline && intent != null && "start_timer_action".equals(intent.getAction())) {
-                shown(chain.getThisObject(), intent);
-                return;
-            }
             Ring ring = current;
             if (ring != null && ring.service.get() == chain.getThisObject() && intent != null
                     && "stop_timer_action".equals(intent.getAction()) && klaxonRing != ring) ended(ring);
@@ -157,13 +158,18 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         });
     }
 
+    static boolean matchesDisplay(Object service, Object context, Intent intent, Object index) {
+        return service == context && intent != null && index instanceof String id
+                && id.equals(intent.getStringExtra("timer_index"));
+    }
+
     private void shown(Object service, Intent intent) {
         shown(service, intent, System.currentTimeMillis(), SystemClock.elapsedRealtime());
     }
 
     private void shown(Object service, Intent intent, long at, long elapsed) {
         if (closed || !enabled || intent == null || !"start_timer_action".equals(intent.getAction())) return;
-        if (!io.github.watchlink.validation.PhoneRingWire.fresh(at, elapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime())) return;
+        if (!PhoneRingWire.fresh(at, elapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime())) return;
         long id;
         try { id = Long.parseLong(intent.getStringExtra("timer_index")); }
         catch (NumberFormatException invalid) { return; }
@@ -230,11 +236,17 @@ final class ClockCountdownBridge extends BroadcastReceiver {
         if (closed || !enabled || intent == null || !TargetProfile.CLOCK.packageName.equals(intent.getPackage())
                 || intent.getComponent() != null || (intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
                 || !SenderVerifier.verifyReminderSender(app, TargetProfile.HEALTH, getSentFromUid(), getSentFromPackage())) return;
+        if (DailyAlarmWire.TIMER_CARDS.equals(intent.getAction())) {
+            if (observer != null && settings.isTimerEnabled() && settings.isTimerLiveWindowEnabled()
+                    && DailyAlarmWire.inWindow(intent.getLongExtra("at", 0), intent.getLongExtra("elapsed", -1),
+                            PhoneRingWire.MAX_AGE)) refresh(true);
+            return;
+        }
         Ring ring = dispatched;
         if (DailyAlarmWire.HEALTH_READY.equals(intent.getAction())) {
             if (observer != null) refresh(true);
             if (ring != null && current == ring && !ring.acknowledged && !ring.stopping
-                    && io.github.watchlink.validation.PhoneRingWire.fresh(ring.event.wall(), ring.event.elapsed(),
+                    && PhoneRingWire.fresh(ring.event.wall(), ring.event.elapsed(),
                             System.currentTimeMillis(), SystemClock.elapsedRealtime())) open(ring);
             return;
         }

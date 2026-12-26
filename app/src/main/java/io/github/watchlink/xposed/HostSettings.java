@@ -21,6 +21,7 @@ final class HostSettings {
     private volatile Runnable calendarDisabledCallback;
     private volatile Consumer<Boolean> wifiAutoSyncChangedCallback;
     private volatile Consumer<Boolean> liveWindowChangedCallback;
+    private volatile Consumer<Boolean> independentDeliveryChangedCallback;
     private volatile Consumer<Boolean> gameFlashbackChangedCallback;
     private volatile Consumer<Integer> gameFlashbackLeadSecChangedCallback;
     private volatile Consumer<Boolean> notifyMuteDndChangedCallback;
@@ -52,6 +53,10 @@ final class HostSettings {
         this.local = Objects.requireNonNull(local);
         if (remote != null) {
             remoteListener = (prefs, key) -> {
+                if (key == null || WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY.equals(key)) {
+                    Consumer<Boolean> callback = independentDeliveryChangedCallback;
+                    if (callback != null) callback.accept(isIndependentDeliveryEnabled());
+                }
                 if (key == null || WatchLinkPrefs.KEY_NOTIFY_REMOVAL_SYNC_ENABLED.equals(key)) {
                     Consumer<Boolean> callback = notifyRemovalSyncChangedCallback;
                     if (callback != null) callback.accept(isNotifyRemovalSyncEnabled());
@@ -264,6 +269,15 @@ final class HostSettings {
         return readBoolean(WatchLinkPrefs.KEY_LIVE_WINDOW_ENABLED);
     }
 
+    boolean isIndependentDeliveryEnabled() {
+        // This opt-in relaxes per-app filtering. A stale local copy must not restore a revoked grant.
+        try {
+            return remote != null && remote.getBoolean(WatchLinkPrefs.KEY_INDEPENDENT_DELIVERY, false);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     boolean isGameFlashbackEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_GAME_FLASHBACK_ENABLED);
     }
@@ -318,6 +332,10 @@ final class HostSettings {
 
     boolean isNotifyDisconnectStageEnabled() {
         return readBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED);
+    }
+
+    boolean shouldCaptureNotificationEvent(boolean removed) {
+        return isNotifyRemovalSyncEnabled() || (removed && isNotifyDisconnectStageEnabled());
     }
 
     boolean isNotifyBurstThrottleEnabled() {
@@ -529,6 +547,11 @@ final class HostSettings {
         return local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, enabled).commit();
     }
 
+    /** Daemon's listener must see this before its next callback. Defer disk I/O off the main thread. */
+    void mirrorDisconnectStage(boolean enabled) {
+        local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_DISCONNECT_STAGE_ENABLED, enabled).apply();
+    }
+
     boolean setLocalNotifyBurstThrottleFallback(boolean enabled) {
         return local.edit().putBoolean(WatchLinkPrefs.KEY_NOTIFY_BURST_THROTTLE_ENABLED, enabled).commit();
     }
@@ -618,6 +641,10 @@ final class HostSettings {
 
     void onLiveWindowChanged(Consumer<Boolean> callback) {
         liveWindowChangedCallback = callback;
+    }
+
+    void onIndependentDeliveryChanged(Consumer<Boolean> callback) {
+        independentDeliveryChangedCallback = callback;
     }
 
     void onGameFlashbackChanged(Consumer<Boolean> callback) {
@@ -719,6 +746,7 @@ final class HostSettings {
         calendarDisabledCallback = null;
         wifiAutoSyncChangedCallback = null;
         liveWindowChangedCallback = null;
+        independentDeliveryChangedCallback = null;
         gameFlashbackChangedCallback = null;
         gameFlashbackLeadSecChangedCallback = null;
         notifyMuteDndChangedCallback = null;

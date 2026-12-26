@@ -78,9 +78,10 @@ final class AlarmObserverInstaller {
         CalendarSymbolResolver.Symbols preScannedCalendar = null;
         try {
             Context context = readyApplication;
-            if (context == null && profile == TargetProfile.CLOCK) context = WatchLinkModule.currentHostApplication();
+            if (context == null && (profile == TargetProfile.CLOCK || profile == TargetProfile.CALENDAR))
+                context = WatchLinkModule.currentHostApplication();
             if (context == null) {
-                String appGetter = profile == TargetProfile.CALENDAR ? "t" : "k";
+                String appGetter = null;
                 if (profile == TargetProfile.CLOCK) {
                     preScannedClock = ClockSymbolResolver.scanApk(sources);
                     appGetter = preScannedClock == null ? null : preScannedClock.applicationGetter();
@@ -161,7 +162,7 @@ final class AlarmObserverInstaller {
             } else if (profile == TargetProfile.MY_DEVICES) {
                 MyDevicesBridge bridge = myDevicesBridge;
                 if (bridge == null) {
-                    bridge = MyDevicesBridge.installEarlyHook(module, loader, remotePrefs);
+                    bridge = MyDevicesBridge.installReloadHooks(module, loader, remotePrefs);
                     myDevicesBridge = bridge;
                 }
                 bridge.attachContext(hostContext, settings, this, sources);
@@ -310,12 +311,10 @@ final class AlarmObserverInstaller {
             Class<?> application = target(ClockSymbolResolver.APPLICATION);
             if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Clock application");
             clockApplication = ClockValueAccessor.bind(application, appGetter, application, true);
-        } else if (target == TargetProfile.CALENDAR) {
-            if (appGetter != null && !appGetter.isEmpty()) {
-                Class<?> application = target(CalendarSymbolResolver.APPLICATION);
-                if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Calendar application");
-                getter = staticMethod(application, appGetter, Application.class);
-            }
+        } else if (target == TargetProfile.CALENDAR && appGetter != null && !appGetter.isEmpty()) {
+            Class<?> application = target(CalendarSymbolResolver.APPLICATION);
+            if (!Context.class.isAssignableFrom(application)) throw new NoSuchMethodException("Calendar application");
+            getter = staticMethod(application, appGetter, Application.class);
         } else if (target == TargetProfile.WIRELESS_SETTINGS || target == TargetProfile.UMS
                 || target == TargetProfile.MY_DEVICES) {
             return null;
