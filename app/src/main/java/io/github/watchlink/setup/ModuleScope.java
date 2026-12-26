@@ -588,7 +588,7 @@ public final class ModuleScope {
     public static void writeMyDevicesControlOption(String key, boolean enabled, Consumer<Boolean> callback) {
         if (!WatchLinkPrefs.KEY_MYDEVICES_PIN.equals(key)
                 && !WatchLinkPrefs.KEY_MYDEVICES_PULL_REFRESH.equals(key)
-                && !WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED.equals(key))
+                && !WatchLinkPrefs.KEY_INCALL_WATCH_AUDIO_ENABLED.equals(key) && !WatchLinkPrefs.KEY_HEALTH_SWIPE_KEEPALIVE_ENABLED.equals(key))
             throw new IllegalArgumentException("Unknown control option");
         writeRemoteBoolean(key, enabled, callback);
     }

@@ -1867,6 +1867,27 @@ private fun LazyListScope.myDevicesPage(
             }
         }
     }
+    val swipeKeepAliveEnabled = state.pendingToggles[WatchLinkPrefs.KEY_HEALTH_SWIPE_KEEPALIVE_ENABLED]
+        ?: (scope?.settings()?.toggle(WatchLinkPrefs.KEY_HEALTH_SWIPE_KEEPALIVE_ENABLED) == true)
+    item("health-swipe-keepalive-title") { SectionTitle("划卡保活") }
+    item("health-swipe-keepalive-card") {
+        Card(Modifier.fillMaxWidth()) {
+            SwitchRow(
+                title = "划卡保留手表连接",
+                summary = "拦截 ColorOS 划卡清理对华为运动健康蓝牙/守护进程（:PhoneService / :DaemonService）的强杀；主界面进程照常释放内存",
+                checked = swipeKeepAliveEnabled,
+                enabled = scope?.remotePrefsSupported() == true && !state.myDevicesCardSaving,
+                onCheckedChange = { onControlOption(WatchLinkPrefs.KEY_HEALTH_SWIPE_KEEPALIVE_ENABLED, it) },
+            )
+            ExpandableSection(visible = swipeKeepAliveEnabled) {
+                HorizontalDivider()
+                BasicComponent(
+                    title = "生效条件",
+                    summary = "需在 LSPosed 中勾选「系统框架 (android)」作用域，首次勾选后重启手机生效",
+                )
+            }
+        }
+    }
 }
 
 private fun LazyListScope.wifiPage(

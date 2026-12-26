@@ -41,11 +41,20 @@ public final class WatchLinkModule extends XposedModule {
     private volatile OHealthHrvBridge oHealthHrvBridge;
     private volatile InCallWatchAudioBridge inCallWatchAudioBridge;
     private volatile HealthWatchCallHfpBridge healthWatchCallHfpBridge;
+    private volatile SystemAthenaSwipeKeepAliveBridge systemAthenaSwipeKeepAliveBridge;
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
-        if (param.isSystemServer()) return;
+        if (param.isSystemServer()) { processName = "system_server"; return; }
         processName = param.getProcessName();
+    }
+
+    @Override public void onSystemServerStarting(SystemServerStartingParam param) {
+        if (Build.VERSION.SDK_INT < 34) return;
+        if (!scheduled.compareAndSet(false, true)) return;
+        hostLoader = param.getClassLoader();
+        systemAthenaSwipeKeepAliveBridge = SystemAthenaSwipeKeepAliveBridge.install(
+                this, hostLoader, openRemotePreferences());
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
@@ -209,6 +218,12 @@ healthWatchCallHfpBridge = HealthWatchCallHfpBridge.install(this, loader, openRe
         if (oHealthHrvBridge != null) { oHealthHrvBridge.close(); oHealthHrvBridge = null; }
         if (inCallWatchAudioBridge != null) { inCallWatchAudioBridge.close(); inCallWatchAudioBridge = null; }
 if (healthWatchCallHfpBridge != null) { healthWatchCallHfpBridge.close(); healthWatchCallHfpBridge = null; }
+        if (systemAthenaSwipeKeepAliveBridge != null) {
+            ClassLoader captured = systemAthenaSwipeKeepAliveBridge.capturedLoader();
+            if (captured != null) hostLoader = captured;
+            systemAthenaSwipeKeepAliveBridge.close();
+            systemAthenaSwipeKeepAliveBridge = null;
+        }
         if (oHealthUiBridge != null) { oHealthUiBridge.close(); oHealthUiBridge = null; }
         if (healthSyncWatchIdentity != null) { healthSyncWatchIdentity.close(); healthSyncWatchIdentity = null; }
         XposedInterface.HookHandle boot = bootstrapHandle;
@@ -265,7 +280,20 @@ if (healthWatchCallHfpBridge != null) { healthWatchCallHfpBridge.close(); health
                 try { handle.unhook(); } catch (RuntimeException ignored) {}
             }
         }
-        if (param.isSystemServer() || Build.VERSION.SDK_INT < 34) return;
+        if (Build.VERSION.SDK_INT < 34) return;
+        if (param.isSystemServer()) {
+            processName = "system_server";
+            Object rawSys = param.getSavedInstanceState();
+            ClassLoader savedSysLoader = null;
+            if (rawSys instanceof Object[] saved && saved.length >= 4 && saved[3] instanceof ClassLoader cl) {
+                savedSysLoader = cl;
+            }
+            hostLoader = savedSysLoader != null ? savedSysLoader : WatchLinkModule.class.getClassLoader();
+            scheduled.set(true);
+            systemAthenaSwipeKeepAliveBridge = SystemAthenaSwipeKeepAliveBridge.install(
+                    this, hostLoader, openRemotePreferences());
+            return;
+        }
         processName = param.getProcessName();
         if (!TargetProfile.hostsModule(processName)) return;
 

@@ -219,7 +219,7 @@ public class ModuleScopeTest {
         String myDevices = TargetProfile.MY_DEVICES.packageName;
         String ohealth = "com.heytap.health";
         String incall = "com.android.incallui";
-        assertEquals(Set.of(clock, calendar, health, wireless, ums, myDevices, ohealth, incall), Set.copyOf(declared));
+        assertEquals(Set.of(clock, calendar, health, wireless, ums, myDevices, ohealth, incall, "system"), Set.copyOf(declared));
         assertFalse(declared.contains("com.android.systemui"));
         assertEquals(List.of(clock, health), ModuleScope.missingFrom(List.of()));
         assertEquals(List.of(clock), ModuleScope.missingFrom(List.of(health)));
